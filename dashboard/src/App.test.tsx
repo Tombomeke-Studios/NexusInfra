@@ -69,6 +69,36 @@ describe('app shell', () => {
     expect(screen.getByRole('button', { name: 'Menu' })).toHaveAttribute('aria-expanded', 'false');
   });
 
+  // The phone menu is two lists: the pages, then the bar's own actions under a
+  // divider. jsdom applies no CSS, so this covers the grouping the layout hangs
+  // on; the alignment itself was checked in a real browser at phone size.
+  it('keeps the account actions apart from the page links', async () => {
+    setToken('tok');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () =>
+            url.endsWith('/me')
+              ? { id: 'u1', email: 'liam@example.com', displayName: 'LiamS', platformRole: 'user', createdAt: '' }
+              : [],
+        } as Response),
+      ),
+    );
+    renderAt('/servers');
+
+    const account = await screen.findByRole('link', { name: /LiamS/ });
+    const group = account.closest('.appbar__account');
+    expect(group).not.toBeNull();
+    expect(account).toHaveTextContent('liam@example.com');
+    for (const name of [/switch to (light|dark) theme/i, 'Open the intro tour', 'Sign out']) {
+      expect(group).toContainElement(screen.getByRole('button', { name }));
+    }
+    expect(screen.getByRole('navigation', { name: 'Primary' })).not.toContainElement(account);
+  });
+
   it('routes to the servers page', () => {
     setToken('tok');
     renderAt('/servers');

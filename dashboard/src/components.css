@@ -807,6 +807,7 @@ a.appbar__brand:focus-visible {
    shows as overflow — which is what folds it — instead of a two-line label or a
    theme toggle squashed to a sliver. */
 .appbar:not(.appbar--compact) .appbar__menu > *,
+.appbar:not(.appbar--compact) .appbar__account > *,
 .appbar > .appbar__brand {
   flex-shrink: 0;
 }
@@ -815,6 +816,80 @@ a.appbar__brand:focus-visible {
 }
 .appbar .navlink {
   white-space: nowrap;
+}
+/* The account group: no box in the full bar, so it lays out as before. */
+.appbar__account {
+  display: contents;
+}
+/* Two classes, so it outranks .navlink's own size further down the file. */
+.appbar .appbar__user {
+  font-size: 0.82rem;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.appbar__user-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.appbar__user-email,
+.theme-toggle__label {
+  display: none;
+}
+/* In the phone menu the actions are a second list under a divider, and every
+   row lines up with the page links: left-aligned, same height and padding.
+   Buttons centre their content by default, which is what made Help and Sign
+   out drift to the middle while the links stayed left. */
+.appbar--compact .appbar__menu.is-open .appbar__account {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+.appbar--compact .appbar__menu.is-open .appbar__account > * {
+  justify-content: flex-start;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  background: transparent;
+  font-size: 0.92rem;
+  font-weight: 550;
+  color: var(--color-text-muted);
+}
+.appbar--compact .appbar__menu.is-open .appbar__account > *:hover {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.appbar--compact .appbar__menu.is-open .appbar__account > .navlink.active {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.appbar--compact .appbar__menu.is-open .theme-toggle {
+  gap: var(--space-2);
+}
+.appbar--compact .appbar__menu.is-open .theme-toggle__label {
+  display: inline;
+}
+.appbar--compact .appbar__menu.is-open .appbar__user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+}
+.appbar--compact .appbar__menu.is-open .appbar__user-email {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--color-text-subtle);
+}
+.appbar--compact .appbar__menu.is-open .appbar__signout {
+  margin-top: var(--space-2);
 }
 .navlink {
   padding: var(--space-2) var(--space-3);

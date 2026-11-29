@@ -146,25 +146,30 @@ export function Layout() {
             </NavLink>
           )}
         </nav>
-        <ThemeToggle />
-        <button className="btn btn--ghost btn--sm" onClick={() => setIntroOpen(true)} data-ripple aria-label="Open the intro tour" title="Intro & help">
-          Help
-        </button>
-        {user && (
-          <NavLink
-            to="/account"
-            className="navlink"
-            data-ripple
-            style={{ fontSize: '0.82rem', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-            title={`${user.email} · ${user.platformRole} — open your account`}
-          >
-            {user.displayName}
-          </NavLink>
-        )}
-        <button className="btn btn--ghost btn--sm" onClick={signOut} data-ripple>
-          <IconLogout size={16} />
-          Sign out
-        </button>
+        {/* The bar's own actions. In the full bar this group is not a box (it
+            lays out as before); in the phone menu it is a second, divided list. */}
+        <div className="appbar__account">
+          <ThemeToggle />
+          <button className="btn btn--ghost btn--sm" onClick={() => setIntroOpen(true)} data-ripple aria-label="Open the intro tour" title="Intro & help">
+            Help
+          </button>
+          {user && (
+            <NavLink
+              to="/account"
+              className="navlink appbar__user"
+              data-ripple
+              title={`${user.email} · ${user.platformRole} — open your account`}
+            >
+              <span className="appbar__user-name">{user.displayName}</span>
+              {/* Only shown in the phone menu, where a bare name does not read as a link. */}
+              <span className="appbar__user-email">{user.email}</span>
+            </NavLink>
+          )}
+          <button className="btn btn--ghost btn--sm appbar__signout" onClick={signOut} data-ripple>
+            <IconLogout size={16} />
+            Sign out
+          </button>
+        </div>
         </div>
       </header>
       {stale && (
