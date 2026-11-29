@@ -193,7 +193,9 @@ function DialogHost({ pending, onSettle }: { pending: Pending; onSettle: (value:
                 value={value}
                 {...(secret
                   ? { type: reveal ? 'text' : 'password', autoComplete: 'new-password', spellCheck: false, autoCapitalize: 'off' }
-                  : {})}
+                  : // A rename is a new value, not a form entry worth recalling —
+                    // without this Firefox offers whatever was typed in any prompt before.
+                    { autoComplete: 'off' })}
                 placeholder={pending.options.placeholder}
                 onChange={(e) => {
                   setValue(e.target.value);

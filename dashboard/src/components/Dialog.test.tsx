@@ -143,6 +143,14 @@ describe('prompt dialog', () => {
     await open();
     expect(await screen.findByLabelText('Folder name')).toHaveValue('old-name');
   });
+
+  // Firefox otherwise offers whatever was once typed into any prompt — an old
+  // folder name as the suggestion for renaming a team.
+  it('asks the browser not to suggest earlier entries', async () => {
+    render(<Result options={OPTIONS} kind="prompt" />);
+    await open();
+    expect(await screen.findByLabelText('Folder name')).toHaveAttribute('autocomplete', 'off');
+  });
 });
 
 describe('without a provider', () => {
@@ -203,6 +211,13 @@ describe('prompt dialog — secret (password) mode', () => {
     expect(save).toBeEnabled();
     await userEvent.click(save);
     expect(document.title).toBe(JSON.stringify('long-enough-1'));
+  });
+
+  it('marks both fields as a new password, not as something to recall', async () => {
+    render(<Result options={OPTIONS} kind="prompt" />);
+    await open();
+    expect(await screen.findByLabelText('New password')).toHaveAttribute('autocomplete', 'new-password');
+    expect(screen.getByLabelText('Confirm password')).toHaveAttribute('autocomplete', 'new-password');
   });
 
   it('can reveal the passwords so they can be read out', async () => {
