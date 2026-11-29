@@ -92,7 +92,7 @@ export function Account() {
   };
 
   return (
-    <div style={{ maxWidth: 640, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page page--narrow">
       <h1 style={{ fontSize: '1.4rem', marginBottom: 6 }}>Account</h1>
       <p className="subtle" style={{ marginBottom: 24, fontSize: '.88rem' }}>
         The account you are signed in as, and your password.

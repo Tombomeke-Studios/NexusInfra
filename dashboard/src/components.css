@@ -111,10 +111,30 @@
 }
 
 /* ── Layout helpers ─────────────────────────────────────────────────────── */
+/* The one page wrapper. Pick a width with a modifier rather than an inline
+   maxWidth, so pages of the same kind line up:
+     --narrow  640   single forms and settings (Account, Preferences, /new)
+     --medium  820   lists of people (Users, Teams)
+     --wide    960   reports (System, Billing)
+     (default) 1080  dashboards and detail pages
+     --full    1320  wide tables (Servers) */
 .page {
   max-width: 1080px;
   margin: 0 auto;
-  padding: var(--space-6) var(--space-5);
+  padding: var(--space-6) var(--space-5) var(--space-8);
+  animation: rise 320ms var(--ease-out) both;
+}
+.page--narrow {
+  max-width: 640px;
+}
+.page--medium {
+  max-width: 820px;
+}
+.page--wide {
+  max-width: 960px;
+}
+.page--full {
+  max-width: 1320px;
 }
 .page__head {
   display: flex;

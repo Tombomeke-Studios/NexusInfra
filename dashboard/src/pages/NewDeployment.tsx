@@ -227,7 +227,7 @@ export function NewDeployment() {
   const overCapacity = overRam || overCpu;
 
   return (
-    <div style={{ maxWidth: 640, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page page--narrow">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
         <h1 style={{ fontSize: '1.4rem' }}>New Deployment</h1>
       </div>

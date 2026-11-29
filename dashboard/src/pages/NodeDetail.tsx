@@ -73,7 +73,7 @@ export function NodeDetail() {
   if (!node) return <div className="page"><div className="empty">Node not found.</div></div>;
 
   return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', padding: '24px 24px 48px', animation: 'rise 300ms var(--ease-out) both' }}>
+    <div className="page">
       <button className="btn btn--ghost btn--sm" data-ripple onClick={() => navigate('/')} style={{ marginBottom: 18 }}>← Overview</button>
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', marginBottom: 22 }}>

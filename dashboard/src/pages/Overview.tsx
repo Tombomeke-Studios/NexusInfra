@@ -138,7 +138,7 @@ export function Overview() {
     });
 
   return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
         <h1 style={{ fontSize: '1.4rem' }}>Overview</h1>
       </div>

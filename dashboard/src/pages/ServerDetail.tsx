@@ -185,7 +185,7 @@ export function ServerDetail() {
   const activeTab = visibleTabs.includes(tab) ? tab : visibleTabs[0];
 
   return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', padding: '24px 24px 48px', animation: 'rise 300ms var(--ease-out) both' }}>
+    <div className="page">
       <button className="btn btn--ghost btn--sm" data-ripple onClick={() => navigate('/servers')} style={{ marginBottom: 18 }}>
         ← All servers
       </button>

@@ -144,7 +144,7 @@ export function Customers() {
   const { billingTestTools } = useEdition();
 
   return (
-    <div style={{ maxWidth: 1100, margin: '0 auto', padding: '24px 24px 48px', animation: 'rise 300ms var(--ease-out) both' }}>
+    <div className="page">
       <h1 style={{ marginBottom: 6 }}>Customers</h1>
       <p className="subtle" style={{ marginTop: 0, marginBottom: 20 }}>
         Everyone with an account here, what they are on and what they have used this month — and the plans they choose between.

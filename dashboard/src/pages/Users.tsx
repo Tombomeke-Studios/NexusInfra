@@ -102,7 +102,7 @@ export function Users() {
   };
 
   return (
-    <div style={{ maxWidth: 820, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page page--medium">
       <h1 style={{ fontSize: '1.4rem', marginBottom: 6 }}>Accounts</h1>
       <p className="subtle" style={{ marginBottom: 24, fontSize: '.88rem' }}>
         Everyone who can sign in to this panel. In the community edition this is the only way in — people
