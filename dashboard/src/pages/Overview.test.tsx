@@ -146,6 +146,12 @@ describe('Overview', () => {
     });
   });
 
+  // A screen reader lists every card's ✕ — "Remove node" five times says nothing.
+  it('names the node on its remove button', async () => {
+    render(<Overview />, { wrapper: MemoryRouter });
+    expect(await screen.findByRole('button', { name: 'Remove node node-local' })).toBeInTheDocument();
+  });
+
   it('reads the drain state from the API rather than from local state', async () => {
     fetchMock.mockImplementation((url: string) =>
       Promise.resolve({

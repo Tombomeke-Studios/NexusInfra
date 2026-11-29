@@ -277,7 +277,7 @@ export function Overview() {
                     <button
                       className="icon-btn"
                       data-ripple
-                      aria-label="Remove node"
+                      aria-label={`Remove node ${n.name}`}
                       onClick={() => removeNode(n.id, n.name)}
                       style={{ width: 26, height: 26 }}
                     >
