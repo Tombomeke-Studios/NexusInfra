@@ -38,6 +38,15 @@ describe('app shell', () => {
     expect(screen.getByRole('link', { name: 'Servers' })).toBeInTheDocument();
   });
 
+  it('takes you to the Overview from the NexusInfra brand', async () => {
+    setToken('tok');
+    renderAt('/teams');
+    const brand = screen.getByRole('link', { name: 'NexusInfra' });
+    expect(brand).toHaveAttribute('href', '/');
+    await userEvent.click(brand);
+    expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
+  });
+
   // #247: on a phone the nav folds behind a Menu button. jsdom applies no media
   // queries, so this covers the state and what it tells assistive technology.
   it('opens and closes the menu, and says which it is', async () => {

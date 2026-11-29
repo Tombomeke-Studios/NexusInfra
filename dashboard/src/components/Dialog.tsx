@@ -52,6 +52,15 @@ export interface PromptOptions {
   confirmLabel?: string;
   /** Return a problem to refuse, or null to accept. Runs as the person types. */
   validate?: (value: string) => string | null;
+  /**
+   * The value is a password. The field is masked, kept out of the browser's
+   * saved-password autofill, and asked for twice: the dialog only accepts once
+   * both entries match. A show/hide toggle is offered, because whoever sets a
+   * password for somebody else has to read it out to them.
+   */
+  secret?: boolean;
+  /** Label of the repeat field when `secret` is set. */
+  confirmFieldLabel?: string;
 }
 
 interface DialogApi {
@@ -120,8 +129,13 @@ function DialogHost({ pending, onSettle }: { pending: Pending; onSettle: (value:
   const inputRef = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(pending.kind === 'prompt' ? (pending.options.initialValue ?? '') : '');
   const [touched, setTouched] = useState(false);
+  const [repeat, setRepeat] = useState('');
+  const [repeatTouched, setRepeatTouched] = useState(false);
+  const [reveal, setReveal] = useState(false);
 
+  const secret = pending.kind === 'prompt' && pending.options.secret === true;
   const problem = pending.kind === 'prompt' ? (pending.options.validate?.(value) ?? null) : null;
+  const mismatch = secret && value !== repeat ? 'The two passwords do not match' : null;
   // Tab stays inside (#247); focusing in and restoring are handled below.
   useFocusTrap(panelRef, true, { autoFocus: false, restore: false });
 
@@ -151,7 +165,8 @@ function DialogHost({ pending, onSettle }: { pending: Pending; onSettle: (value:
     e.preventDefault();
     if (pending.kind === 'confirm') return onSettle(true);
     setTouched(true);
-    if (problem) return;
+    setRepeatTouched(true);
+    if (problem || mismatch) return;
     onSettle(value);
   };
 
@@ -176,6 +191,9 @@ function DialogHost({ pending, onSettle }: { pending: Pending; onSettle: (value:
                 ref={inputRef}
                 className="input"
                 value={value}
+                {...(secret
+                  ? { type: reveal ? 'text' : 'password', autoComplete: 'new-password', spellCheck: false, autoCapitalize: 'off' }
+                  : {})}
                 placeholder={pending.options.placeholder}
                 onChange={(e) => {
                   setValue(e.target.value);
@@ -190,6 +208,42 @@ function DialogHost({ pending, onSettle }: { pending: Pending; onSettle: (value:
                 </span>
               )}
             </label>
+          )}
+
+          {pending.kind === 'prompt' && secret && (
+            <>
+              <label className="field" style={{ display: 'block', marginTop: 12 }}>
+                <span className="field__label">{pending.options.confirmFieldLabel ?? 'Confirm password'}</span>
+                <input
+                  className="input"
+                  type={reveal ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  value={repeat}
+                  onChange={(e) => {
+                    setRepeat(e.target.value);
+                    setRepeatTouched(true);
+                  }}
+                  aria-label={pending.options.confirmFieldLabel ?? 'Confirm password'}
+                  aria-invalid={repeatTouched && mismatch ? true : undefined}
+                />
+                {repeatTouched && repeat !== '' && mismatch && (
+                  <span role="alert" className="field__hint" style={{ color: 'var(--color-danger)' }}>
+                    {mismatch}
+                  </span>
+                )}
+              </label>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                style={{ marginTop: 8 }}
+                aria-pressed={reveal}
+                onClick={() => setReveal((v) => !v)}
+              >
+                {reveal ? 'Hide passwords' : 'Show passwords'}
+              </button>
+            </>
           )}
 
           <div className="dialog-actions">
@@ -209,7 +263,9 @@ function DialogHost({ pending, onSettle }: { pending: Pending; onSettle: (value:
               className={`btn btn--sm ${danger ? 'btn--danger-solid' : 'btn--primary'}`}
               data-ripple
               data-burst={danger ? 'danger' : 'primary'}
-              disabled={pending.kind === 'prompt' && touched && problem !== null}
+              // A password is only accepted once it is valid and typed the same
+              // twice, so the button says so up front instead of after a click.
+              disabled={pending.kind === 'prompt' && (secret ? problem !== null || mismatch !== null : touched && problem !== null)}
               {...(danger ? {} : { 'data-autofocus': true })}
             >
               {confirmLabel}

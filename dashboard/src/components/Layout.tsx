@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { getCurrentUser, logoutSession, type CurrentUser } from '../api';
 import { logout } from '../session';
 import { useEdition } from '../edition';
@@ -89,10 +89,12 @@ export function Layout() {
   return (
     <div>
       <header ref={headerRef} className={`appbar${fit.compact ? ' appbar--compact' : ''}`}>
-        <span className="appbar__brand">
+        {/* The brand goes home, as it does on most sites — a real link, so the
+            keyboard, middle-click and "open in new tab" all work. */}
+        <Link to="/" className="appbar__brand" title="Go to Overview">
           <IconHexagon size={20} />
           NexusInfra
-        </span>
+        </Link>
         <button
           type="button"
           className="btn btn--ghost btn--sm appbar__menu-toggle"

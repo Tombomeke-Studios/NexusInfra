@@ -166,3 +166,60 @@ describe('without a provider', () => {
     expect(document.title).toBe('[false,null]');
   });
 });
+
+describe('prompt dialog — secret (password) mode', () => {
+  const OPTIONS: PromptOptions = {
+    title: 'Set a password',
+    label: 'New password',
+    confirmLabel: 'Save',
+    secret: true,
+    validate: (v) => (v.length >= 8 ? null : 'At least 8 characters'),
+  };
+
+  it('masks both fields and keeps Save disabled until they are valid and match', async () => {
+    render(<Result options={OPTIONS} kind="prompt" />);
+    await open();
+
+    const first = await screen.findByLabelText('New password');
+    const second = screen.getByLabelText('Confirm password');
+    expect(first).toHaveAttribute('type', 'password');
+    expect(second).toHaveAttribute('type', 'password');
+
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    await userEvent.type(first, 'short');
+    await userEvent.type(second, 'short');
+    expect(save).toBeDisabled();
+
+    await userEvent.clear(first);
+    await userEvent.clear(second);
+    await userEvent.type(first, 'long-enough-1');
+    await userEvent.type(second, 'long-enough-2');
+    expect(screen.getByText(/do not match/i)).toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    await userEvent.clear(second);
+    await userEvent.type(second, 'long-enough-1');
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    expect(document.title).toBe(JSON.stringify('long-enough-1'));
+  });
+
+  it('can reveal the passwords so they can be read out', async () => {
+    render(<Result options={OPTIONS} kind="prompt" />);
+    await open();
+
+    const toggle = await screen.findByRole('button', { name: 'Show passwords' });
+    await userEvent.click(toggle);
+    expect(screen.getByLabelText('New password')).toHaveAttribute('type', 'text');
+    expect(screen.getByLabelText('Confirm password')).toHaveAttribute('type', 'text');
+    expect(screen.getByRole('button', { name: 'Hide passwords' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('leaves an ordinary prompt as a single visible field', async () => {
+    render(<Result options={{ title: 'Rename', label: 'Name' }} kind="prompt" />);
+    await open();
+    expect(await screen.findByLabelText('Name')).not.toHaveAttribute('type', 'password');
+    expect(screen.queryByLabelText('Confirm password')).not.toBeInTheDocument();
+  });
+});

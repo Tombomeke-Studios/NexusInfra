@@ -724,6 +724,14 @@ input[type='range']::-moz-range-thumb {
 .appbar__brand svg {
   color: var(--color-primary);
 }
+a.appbar__brand {
+  text-decoration: none;
+  border-radius: var(--radius-sm, 6px);
+}
+a.appbar__brand:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
 .appbar__nav {
   display: flex;
   gap: var(--space-1);
@@ -929,6 +937,12 @@ input[type='range']::-moz-range-thumb {
   cursor: pointer;
 }
 .name-btn:hover {
+  text-decoration: underline;
+}
+.node-card--link {
+  cursor: pointer;
+}
+.node-card--link:hover .name-btn {
   text-decoration: underline;
 }
 

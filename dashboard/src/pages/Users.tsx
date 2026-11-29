@@ -66,7 +66,9 @@ export function Users() {
       title: `Reset the password for ${user.email}`,
       message: 'They are signed out everywhere and should change it once they are back in. Tell it to them yourself — the panel has no mail server to send it through.',
       label: 'New password',
+      confirmFieldLabel: 'Confirm new password',
       confirmLabel: 'Reset password',
+      secret: true,
       // The API is the real gate; saying so here saves a round trip and tells
       // them which rule they broke while they can still see the field.
       validate: (value) => (value.length >= 8 ? null : 'At least 8 characters'),

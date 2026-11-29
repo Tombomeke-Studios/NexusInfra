@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { Overview } from './Overview';
 
 // Overview loads nodes + deployments from the API; the mocked fetch answers by
@@ -111,6 +111,39 @@ describe('Overview', () => {
     const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/nodes/node-local/maintenance') && o?.method === 'PATCH');
     expect(call).toBeDefined();
     expect(JSON.parse(call![1].body as string)).toEqual({ maintenance: true });
+  });
+
+  // Only the name opened a node; the rest of the card looked clickable and was not.
+  describe('node card navigation', () => {
+    const renderWithRoutes = () =>
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route path="/" element={<Overview />} />
+            <Route path="/nodes/:id" element={<p>node detail page</p>} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+    it('opens the node when the card itself is clicked', async () => {
+      renderWithRoutes();
+      await screen.findByText('node-local');
+      await userEvent.click(screen.getAllByText('Live CPU')[0]);
+      expect(await screen.findByText('node detail page')).toBeInTheDocument();
+    });
+
+    it('still opens the node from its name', async () => {
+      renderWithRoutes();
+      await userEvent.click(await screen.findByRole('button', { name: 'node-local' }));
+      expect(await screen.findByText('node detail page')).toBeInTheDocument();
+    });
+
+    it('does not navigate away when a control on the card is used', async () => {
+      renderWithRoutes();
+      await userEvent.click(await screen.findByRole('button', { name: /enter maintenance/i }));
+      expect(screen.queryByText('node detail page')).not.toBeInTheDocument();
+      expect(screen.getByText('node-local')).toBeInTheDocument();
+    });
   });
 
   it('reads the drain state from the API rather than from local state', async () => {

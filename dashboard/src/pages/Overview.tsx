@@ -236,7 +236,21 @@ export function Overview() {
             )
           );
           return (
-            <article key={n.id} className="card node-card" style={{ ['--i']: i } as CSSProperties}>
+            <article
+              key={n.id}
+              className="card node-card node-card--link"
+              style={{ ['--i']: i } as CSSProperties}
+              // The whole card opens the node, not only its name. The card's own
+              // controls (remove, maintenance) keep their action: a click on any
+              // of them is left to that control. Keyboard and screen-reader
+              // users reach the node through the name button, so the card does
+              // not become one big nested button.
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('button, a, input, select, textarea, label')) return;
+                if (window.getSelection()?.toString()) return; // selecting text, not navigating
+                navigate(`/nodes/${n.id}`);
+              }}
+            >
               <div style={{ padding: 20 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18, gap: 8 }}>
                   <button className="name-btn" data-ripple onClick={() => navigate(`/nodes/${n.id}`)} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700, fontSize: '1rem' }}>{n.name}</button>
