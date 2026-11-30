@@ -16,6 +16,7 @@ import { digestOf, type ImageFacts } from './images.js';
 import { DEPLOYMENT_LABEL, pathsToPersist, volumeMounts, volumeNameFor, type VolumeMount } from './volumes.js';
 import type { TerminalSession } from './terminal.js';
 import type { ContainerEvent } from './agent.js';
+import { createCpuSampler } from './cpuLoad.js';
 
 // NodeResources is the shared event-payload type (shared/src/events.ts) — the
 // host snapshot reported to the Control Room via the node heartbeat.
@@ -776,15 +777,5 @@ export class DockerodeRuntime implements ContainerRuntime {
   }
 }
 
-// Instantaneous CPU utilisation across all cores from os.cpus() time counters.
-function cpuPercent(): number {
-  const cpus = os.cpus();
-  let idle = 0;
-  let total = 0;
-  for (const cpu of cpus) {
-    for (const t of Object.values(cpu.times)) total += t;
-    idle += cpu.times.idle;
-  }
-  if (total === 0) return 0;
-  return Math.round((1 - idle / total) * 1000) / 10;
-}
+// The node's CPU load since the previous heartbeat, across all cores (cpuLoad.ts).
+const cpuPercent = createCpuSampler(() => os.cpus());
