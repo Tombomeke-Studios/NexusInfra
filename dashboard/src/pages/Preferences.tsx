@@ -21,7 +21,7 @@ export function Preferences() {
   };
 
   return (
-    <div style={{ maxWidth: 640, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page page--narrow">
       <h1 style={{ fontSize: '1.4rem', marginBottom: 6 }}>Preferences</h1>
       <p className="subtle" style={{ marginBottom: 24, fontSize: '.88rem' }}>
         Tailor the panel to how you work. These defaults pre-fill the New Deployment form.

@@ -300,7 +300,7 @@ export function Billing() {
   if (error) return <div className="page"><p role="alert" className="alert alert--error">{error}</p></div>;
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto', padding: '24px 24px 48px', animation: 'rise 300ms var(--ease-out) both' }}>
+    <div className="page page--wide">
       <h1 style={{ marginBottom: 6 }}>Billing</h1>
       <p className="subtle" style={{ marginTop: 0, marginBottom: 12 }}>
         Prepaid credit funds your usage. Top up via FinVault; usage is charged at the end of each monthly cycle, and

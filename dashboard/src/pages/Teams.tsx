@@ -159,7 +159,8 @@ export function Teams() {
   };
 
   return (
-    <section>
+    // Same centred column as Accounts — without it the page ran edge to edge.
+    <section className="page page--medium">
       <header style={{ marginBottom: 18 }}>
         <h1>
           Teams

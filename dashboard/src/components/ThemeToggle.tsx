@@ -15,13 +15,16 @@ export function ThemeToggle() {
 
   return (
     <button
-      className="icon-btn"
+      className="icon-btn theme-toggle"
       onClick={toggle}
       data-ripple
       aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
       title="Toggle theme"
     >
       {theme === 'dark' ? <IconSun /> : <IconMoon />}
+      {/* Hidden in the full bar, where the icon stands alone; spelled out in the
+          phone menu, where the button is a full-width row like its neighbours. */}
+      <span className="theme-toggle__label">{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
     </button>
   );
 }

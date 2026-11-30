@@ -38,7 +38,7 @@ export function System() {
   const warnings = report?.features.filter((f) => f.state === 'warning') ?? [];
 
   return (
-    <div style={{ maxWidth: 960, margin: '0 auto', padding: '24px 24px 48px' }}>
+    <div className="page page--wide">
       <h1 style={{ marginBottom: 6 }}>System</h1>
       <p className="subtle" style={{ marginTop: 0 }}>
         Which release each part of this installation runs, and which optional features are on. Features are turned on by
