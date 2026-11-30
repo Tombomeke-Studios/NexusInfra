@@ -63,17 +63,19 @@ export function diskCard(usedGb: number | null, totalGb: number | null): StatCar
   return memoryCard(usedGb * 1024, totalGb * 1024);
 }
 
-/** What has been promised to servers: "2 / 8 cores · 6 GB / 8 GB". Parts whose total is unknown are left out. */
-export function committedLine(cap: {
-  cpuCoresCommitted: number;
-  cpuCoresTotal: number | null;
-  ramCommittedMb: number;
-  ramTotalMb: number | null;
-}): string {
-  const parts: string[] = [];
-  if (cap.cpuCoresTotal) parts.push(`${formatCores(cap.cpuCoresCommitted).replace(/\.0$/, '')} / ${cap.cpuCoresTotal} cores`);
-  if (cap.ramTotalMb) parts.push(`${formatBytes(cap.ramCommittedMb * MB)} / ${formatBytes(cap.ramTotalMb * MB)}`);
-  return parts.join(' · ');
+// What has been promised to servers (the sum of their caps), as amounts. Null
+// when the node has not reported the total, so the card can fall back.
+
+/** "2 / 8 cores" committed. */
+export function committedCpu(cap: { cpuCoresCommitted: number; cpuCoresTotal: number | null }): string | null {
+  if (!cap.cpuCoresTotal) return null;
+  return `${formatCores(cap.cpuCoresCommitted).replace(/\.0$/, '')} / ${cap.cpuCoresTotal} cores`;
+}
+
+/** "6 GB / 8 GB" committed. */
+export function committedRam(cap: { ramCommittedMb: number; ramTotalMb: number | null }): string | null {
+  if (!cap.ramTotalMb) return null;
+  return `${formatBytes(cap.ramCommittedMb * MB)} / ${formatBytes(cap.ramTotalMb * MB)}`;
 }
 
 export interface FleetMeter extends StatCard {

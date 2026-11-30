@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cpuCard, memoryCard, networkCard, nodeCpuCard, nodeMemoryCard, diskCard, committedLine, fleetUsage } from './statsView';
+import { cpuCard, memoryCard, networkCard, nodeCpuCard, nodeMemoryCard, diskCard, committedCpu, committedRam, fleetUsage } from './statsView';
 
 describe('server stat cards', () => {
   it('shows CPU as cores busy out of cores available, and the share of the machine', () => {
@@ -47,8 +47,14 @@ describe('node stat cards', () => {
   });
 
   it('states what is promised to servers as amounts', () => {
-    expect(committedLine({ cpuCoresCommitted: 2, cpuCoresTotal: 8, ramCommittedMb: 6144, ramTotalMb: 8192 })).toBe('2 / 8 cores · 6 GB / 8 GB');
-    expect(committedLine({ cpuCoresCommitted: 1.5, cpuCoresTotal: 4, ramCommittedMb: 0, ramTotalMb: null })).toBe('1.5 / 4 cores');
+    expect(committedCpu({ cpuCoresCommitted: 2, cpuCoresTotal: 8 })).toBe('2 / 8 cores');
+    expect(committedCpu({ cpuCoresCommitted: 1.5, cpuCoresTotal: 4 })).toBe('1.5 / 4 cores');
+    expect(committedRam({ ramCommittedMb: 3993.6, ramTotalMb: 7924 })).toBe('3.9 GB / 7.7 GB');
+  });
+
+  it('says nothing about a total the node has not reported', () => {
+    expect(committedCpu({ cpuCoresCommitted: 0, cpuCoresTotal: null })).toBeNull();
+    expect(committedRam({ ramCommittedMb: 0, ramTotalMb: null })).toBeNull();
   });
 
   it('adds the fleet up as one machine instead of averaging percentages', () => {
