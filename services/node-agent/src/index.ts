@@ -10,6 +10,7 @@ import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
 import { createBackupRouter } from './bkRoutes.js';
 import { createExecRouter } from './execRoutes.js';
+import { createConsoleRouter } from './consoleRoutes.js';
 import { createImportRouter, importRoot } from './imports.js';
 import { createDataRouter } from './volumes.js';
 import { createDiskUsageCache, createDiskUsageRouter } from './diskUsage.js';
@@ -178,6 +179,8 @@ app.use(createBackupRouter(runtime));
 
 // ── HTTP: console (#68) — one-shot command exec in a container ────────────────
 app.use(createExecRouter(runtime));
+// Console input — a line to the server process's stdin, like its own terminal.
+app.use(createConsoleRouter(runtime));
 
 // Directory imports (#268) — off unless IMPORT_ROOT is set on this node. The
 // Orchestrator asks here before creating a deployment, because only this process

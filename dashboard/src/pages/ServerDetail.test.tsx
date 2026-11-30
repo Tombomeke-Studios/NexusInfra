@@ -819,3 +819,66 @@ describe('ServerDetail primary port (#233)', () => {
     expect(screen.queryByRole('button', { name: /Make .* the primary port/ })).not.toBeInTheDocument();
   });
 });
+
+// The console's input used to run as `sh -c` in the container, so a game command
+// like `op realyy` answered "sh: 1: op: not found". It now goes to the server's
+// own console (stdin); a shell is the Terminal tab.
+describe('ServerDetail console input', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function renderConsole(consoleReply: { status: number; body: unknown }) {
+    const calls: { url: string; body: unknown }[] = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith('/deployments/dep-1/console')) {
+        calls.push({ url: path, body: JSON.parse(String(init?.body)) });
+        const { status, body } = consoleReply;
+        return Promise.resolve({ ok: status < 400, status, statusText: 'x', json: async () => body } as Response);
+      }
+      const body = path.includes('/deployments/dep-1') && !path.includes('/deployments/dep-1/') ? { ...BASE, role: 'owner' } : [];
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    return calls;
+  }
+
+  it('sends what is typed to the server’s console, not to a shell', async () => {
+    const calls = renderConsole({ status: 200, body: { sent: true } });
+    const input = await screen.findByLabelText('Console command');
+    await userEvent.type(input, 'op realyy{Enter}');
+
+    await waitFor(() => expect(calls).toEqual([{ url: expect.stringContaining('/deployments/dep-1/console'), body: { line: 'op realyy' } }]));
+    expect(screen.getByText('> op realyy')).toBeInTheDocument();
+    expect(input).toHaveValue('');
+  });
+
+  it('says how to enable input on a server created before it existed', async () => {
+    renderConsole({ status: 409, body: { error: 'created before console input', code: 'no-stdin' } });
+    await userEvent.type(await screen.findByLabelText('Console command'), 'list{Enter}');
+    expect(await screen.findByText(/stop and start it once/)).toBeInTheDocument();
+  });
+
+  it('brings back earlier lines with the up arrow', async () => {
+    renderConsole({ status: 200, body: { sent: true } });
+    const input = await screen.findByLabelText('Console command');
+    await userEvent.type(input, 'say one{Enter}');
+    await userEvent.type(input, 'say two{Enter}');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(input).toHaveValue('say two');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(input).toHaveValue('say one');
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    expect(input).toHaveValue('');
+  });
+});

@@ -212,6 +212,7 @@ is the migrations directory.
 |---|---|
 | `shared/src/events.ts` | Event union, envelope, AES-256-GCM payload encryption — **wire-compatible with FinVault** (same algorithm, KDF salt, envelope shape) |
 | `shared/src/rabbitmq.ts` | Connect/publish/consume helpers targeting the shared `finvault.events` topic exchange + `finvault.events.dlx`. `createBroker` (#448) keeps the connection alive: a lost connection or channel is reopened with backoff (`reconnectDelayMs`, 1 s → 30 s) and **every registered consumer is set up again**; a publish while disconnected answers `false` at once. `publishOptions(eventType)`: heartbeats non-persistent with a 10 s expiry, everything else persistent. `currentRabbitChannel()` for passive checks — never hold a channel across calls, it dies with the broker's next restart |
+| `shared/src/keepAlive.ts` | `keepAlive(beat, ms)` (unref'd interval, a throwing beat is ignored) + `SSE_KEEP_ALIVE` comment line + `KEEP_ALIVE_MS` (25 s) — keeps console log/stats streams and the terminal open through idle-closing proxies |
 | `shared/src/heartbeat.ts` | `startHeartbeat(name)` (service pulse) + `startNodeHeartbeat(nodeId, collectResources, {agentUrl})` (node pulse, resources every 5s, advertises the agent URL for #171); both take an injectable publisher |
 | `shared/src/edition.ts` | Open-core edition flag: `Edition` type + `resolveEdition`/`getEdition`/`isHosted` (reads `NEXUS_EDITION`, defaults `community`) |
 | `shared/src/edition.ts` | The open-core flag. **The image decides**: `getBuildEdition()` reads a stamp baked into the image, which outranks `NEXUS_EDITION`; `assertEditionIsRunnable()` exits on a mismatch. No stamp (running from source) → the env decides (#189) |
@@ -259,6 +260,7 @@ is the migrations directory.
 | `src/queryRoutes.ts` | The sockets (`net`/`dgram`, one hard deadline per question, A2S challenge round) + internal `GET /query?protocol=&port=` → `online` with what the game said, or `offline` with why. Asks `QUERY_HOST` → `host.docker.internal` → `127.0.0.1`: **loopback in the agent's container is the container**, so the compose files map the name to the host gateway (a bundle test keeps it there) |
 | `src/link.ts` | The agent's half of the agent link (#416): `linkConfigFromEnv` (`AGENT_LINK_URL`/`_TOKEN`/`_ALLOW_INSECURE`; `wss://` unless loopback or the opt-in — a wrong one stops the agent), `nextRetryMs` (1 s doubling to 30 s), `startAgentLink`, and `answerStream`, which pipes an OPEN to `127.0.0.1:<PORT>` and **nothing else** |
 | `src/execRoutes.ts` | `createExecRouter` — internal console HTTP: one-shot `sh -c` command exec in a container (#68) |
+| `src/consoleRoutes.ts` | `createConsoleRouter` + pure `consoleLineProblem` — a line typed into the server process's **stdin** (`runtime.sendInput`), how a game command reaches the game. Containers are created with `OpenStdin: true, StdinOnce: false, Tty: false`; one created before that answers `409 no-stdin` (stop + start recreates it — `restart` does not) |
 | `src/terminal.ts` | `attachTerminal` — pure bridge wiring a WebSocket to an interactive TTY session (`runtime.execInteractive`); JSON `input`/`resize` frames in, raw output out (#71) |
 | `src/internalAuth.ts` | `requireInternalToken` (Express) + `upgradeAuthorized` (WS handshake) — every internal route/upgrade needs the shared token; `/health` stays open (#169) |
 | `src/agent.ts` | Command handling: consumes server.start/stop/restart/update for this node, publishes server.started/stopped/crashed; dependency-injected for testing (index.ts injects the outbox-backed publisher). `handleContainerEvent` (#332) reports containers that die or come back **without being asked** — fed by `runtime.watchContainers` (Docker events); a container the agent removed is gone when it looks, and its own restarts are marked only while they run |
@@ -476,6 +478,13 @@ is the migrations directory.
   needs overlaying in the wrapper too.
 - **Every compose service takes `logging: *logging`** (the 10 MB × 3 cap) — `deploy/bundles.test.ts`
   fails a service without it.
+- **The console's input is the server's stdin, not a shell.** `POST /deployments/:id/console` →
+  agent `sendInput` (attach stdin, write the line, detach). `StdinOnce` must stay `false`: with `true`,
+  detaching closes the process's stdin and a game server reading it sees EOF. The shell is the
+  Terminal tab; `/exec` stays for scripts.
+- **Long-lived streams send keep-alives** (`keepAlive` in `shared/src/keepAlive.ts`): SSE comments
+  every 25 s on logs/stats (agent and orchestrator), WebSocket pings on the terminal. Cloudflare drops
+  a connection idle for 100 s, Node's fetch a body stalled for 300 s.
 - Consumers `nack` without requeue on error → message dead-letters to `finvault.events.dlq` (3-retry
   semantics live at the broker level, not in code).
 - **`publishRabbitEvent` returns `false` and drops the event when the broker is unreachable.** For any

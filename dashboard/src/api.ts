@@ -1262,6 +1262,16 @@ export interface ExecResult {
   exitCode: number;
 }
 
+/**
+ * Type a line into the server process's own console (its stdin) — `op someone`
+ * on a game server. The answer arrives in the log stream, like on the server's
+ * own terminal. Refused with `code: 'no-stdin'` for a server created before
+ * console input existed; a stop and start fixes that.
+ */
+export function sendConsoleLine(id: string, line: string): Promise<{ sent: true }> {
+  return request(`/deployments/${id}/console`, { method: 'POST', body: JSON.stringify({ line }) });
+}
+
 /** Run a one-shot command in the running container and return its output. */
 export function execCommand(id: string, command: string): Promise<ExecResult> {
   return request(`/deployments/${id}/exec`, { method: 'POST', body: JSON.stringify({ command }) });

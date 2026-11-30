@@ -1386,6 +1386,12 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // ── Console (#68) — run a one-shot command in the running container ─────────
   router.post('/deployments/:id/exec', requirePermission('console.exec'), (req, res) => withContainer(req, res, (c, a) => agentFetch(`${a}/exec/${c}`, asJson('POST', req.body))));
+  // A line typed into the server process itself (stdin) — `op someone` on a game
+  // server — where /exec runs a shell. Same permission: whoever may run commands in
+  // the container may type into its console. The agent checks the line.
+  router.post('/deployments/:id/console', requirePermission('console.exec'), (req, res) =>
+    withContainer(req, res, (c, a) => agentFetch(`${a}/console/${c}`, asJson('POST', { line: (req.body ?? {}).line })))
+  );
 
   // ── Managed databases (#109) ────────────────────────────────────────────────
   // A database is its own engine container the owning node starts, with generated

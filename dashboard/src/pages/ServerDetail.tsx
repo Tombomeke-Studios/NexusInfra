@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   getDeployment,
@@ -12,7 +12,7 @@ import {
   killDeployment,
   streamLogs,
   streamStats,
-  execCommand,
+  sendConsoleLine,
   listFiles,
   readFile,
   writeFile,
@@ -408,8 +408,8 @@ const clock = () => {
 const lineColor = (t: string) =>
   /error|fatal|exit code|oomkilled|panic/i.test(t) ? '#f85149' : /warn|slow|overload|can't keep up/i.test(t) ? '#e3b341' : '#c9d1d9';
 
-// Single-quote a value for safe embedding in the `sh -c` string we build.
-const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+/** How many sent lines the console remembers for the up/down arrows. */
+const CONSOLE_HISTORY = 50;
 
 // Interactive terminal tab (#71): a full xterm.js shell over the exec WebSocket.
 // Only meaningful while the server runs; a fresh terminal is mounted per session.
@@ -429,7 +429,8 @@ function TerminalTab({ id, running }: { id: string; running: boolean }) {
 
 function ConsoleTab({ id, running, containerId }: { id: string; running: boolean; containerId: string | null }) {
   const [cmd, setCmd] = useState('');
-  const [cwd, setCwd] = useState('/'); // tracked client-side so cd persists + shows
+  const [sentLines, setSentLines] = useState<string[]>([]);
+  const [recall, setRecall] = useState<number | null>(null); // index into sentLines while browsing with ↑/↓
   const [log, setLog] = useState<LogLine[]>([]);
   const seqRef = useRef(0);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -469,36 +470,42 @@ function ConsoleTab({ id, running, containerId }: { id: string; running: boolean
     if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
   }, [log]);
 
-  // Run the command via real `docker exec` (#68). Each call is a fresh `sh -c`, so
-  // we prepend `cd <cwd> &&` to make the tracked working directory stick, and treat
-  // `cd` specially: run it, then read back `pwd` to update the prompt. A full
-  // persistent PTY is #71.
+  // What is typed goes to the server process itself — its stdin, as on its own
+  // terminal — so `op someone` reaches Minecraft. It used to run as `sh -c` in the
+  // container, which answered "op: not found"; a shell is the Terminal tab. The
+  // server's answer arrives through the log stream above, not as a reply here.
   const send = async () => {
-    const c = cmd.trim();
-    if (!c) return;
-    append(`${cwd} $ ${c}`, '#7ee787');
+    const line = cmd.trim();
+    if (!line) return;
+    append(`> ${line}`, '#7ee787');
     setCmd('');
+    setRecall(null);
+    setSentLines((h) => [...h.filter((l) => l !== line), line].slice(-CONSOLE_HISTORY));
     if (!running) {
-      append('server is not running', '#e3b341');
+      append('— the server is not running —', '#e3b341');
       return;
     }
-    // A `cd` (alone or with a target): resolve the new directory and update cwd.
-    const cdMatch = /^cd(\s+(.*))?$/.exec(c);
     try {
-      if (cdMatch) {
-        const target = (cdMatch[2] ?? '').trim();
-        const r = await execCommand(id, `cd ${shQuote(cwd)} && cd ${target ? shQuote(target) : ''} && pwd`);
-        if (r.exitCode === 0) setCwd(r.stdout.trim() || '/');
-        else append((r.stderr || `cd: ${target}: no such directory`).replace(/\n$/, ''), '#f85149');
-        return;
-      }
-      const { stdout, stderr, exitCode } = await execCommand(id, `cd ${shQuote(cwd)} && ${c}`);
-      const out = (stdout + (stderr ? (stdout ? '\n' : '') + stderr : '')).replace(/\n$/, '');
-      if (out) for (const line of out.split('\n')) append(line, exitCode === 0 ? '#c9d1d9' : '#f85149');
-      if (exitCode !== 0) append(`exit code ${exitCode}`, '#e3b341');
+      await sendConsoleLine(id, line);
     } catch (e) {
-      append(e instanceof Error ? e.message : 'command failed', '#f85149');
+      if (e instanceof ApiError && e.body?.code === 'no-stdin') {
+        append('— this server was created before console input existed: stop and start it once, then try again —', '#e3b341');
+      } else {
+        append(`— not sent: ${e instanceof Error ? e.message : 'the node agent could not be reached'} —`, '#f85149');
+      }
     }
+  };
+
+  // ↑/↓ walk back through what was sent, like a shell's history.
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') return void send();
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    if (!sentLines.length) return;
+    e.preventDefault();
+    const last = sentLines.length - 1;
+    const next = e.key === 'ArrowUp' ? (recall === null ? last : Math.max(0, recall - 1)) : recall === null ? null : recall + 1 > last ? null : recall + 1;
+    setRecall(next);
+    setCmd(next === null ? '' : sentLines[next]);
   };
 
   return (
@@ -521,11 +528,10 @@ function ConsoleTab({ id, running, containerId }: { id: string; running: boolean
         ))}
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-        <span className="mono" title={cwd} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 10px', maxWidth: 220, color: 'var(--color-text-subtle)', border: '1px solid var(--color-border-strong)', borderRight: 'none', borderRadius: 'var(--radius) 0 0 var(--radius)', background: 'var(--color-surface)', fontSize: '.8rem', whiteSpace: 'nowrap', overflow: 'hidden' }}>
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', direction: 'rtl' }}>{cwd}</span>
-          <span style={{ color: 'var(--color-primary)' }}>$</span>
+        <span className="mono" aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', padding: '0 10px', color: 'var(--color-primary)', border: '1px solid var(--color-border-strong)', borderRight: 'none', borderRadius: 'var(--radius) 0 0 var(--radius)', background: 'var(--color-surface)', fontSize: '.85rem' }}>
+          &gt;
         </span>
-        <input className="input mono" value={cmd} onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void send()} placeholder="run a shell command (ls, ps, cat logs/…) and press Enter" style={{ borderLeft: 'none', borderRadius: 0, fontSize: '.85rem' }} />
+        <input className="input mono" aria-label="Console command" autoComplete="off" spellCheck={false} value={cmd} onChange={(e) => setCmd(e.target.value)} onKeyDown={onKeyDown} placeholder="a server command (say hello, op name, list…) — a shell is in the Terminal tab" style={{ borderLeft: 'none', borderRadius: 0, fontSize: '.85rem' }} />
         <button className="btn btn--primary" data-ripple onClick={() => void send()} style={{ borderRadius: '0 var(--radius) var(--radius) 0' }}>Send</button>
       </div>
     </>

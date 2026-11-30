@@ -876,6 +876,30 @@ describe('deployment API', () => {
     expect((await request(app).post('/deployments/nope/exec').send({ command: 'ls' })).status).toBe(404);
   });
 
+  it('gates console input on the deployment being running', async () => {
+    await seedHealthyNode(repo);
+    const created = await request(app).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
+    expect((await request(app).post(`/deployments/${created.body.id}/console`).send({ line: 'list' })).status).toBe(409);
+    expect((await request(app).post('/deployments/nope/console').send({ line: 'list' })).status).toBe(404);
+  });
+
+  it('passes console input to the agent that owns the container', async () => {
+    await seedHealthyNode(repo);
+    const created = await request(app).post('/deployments').send({ name: 'mc', dockerImage: 'itzg/minecraft-server' });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'running', containerId: 'c-mc' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '{"sent":true}' } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const res = await request(app).post(`/deployments/${created.body.id}/console`).send({ line: 'op realyy', extra: 'dropped' });
+      expect(res.status).toBe(200);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/console\/c-mc$/);
+      expect(JSON.parse(String(init.body))).toEqual({ line: 'op realyy' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('gates file management on the deployment being running', async () => {
     await seedHealthyNode(repo);
     const created = await request(app).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
@@ -1678,6 +1702,7 @@ describe('per-server authorization', () => {
     it('cannot read files or run commands', async () => {
       expect((await request(guestApp).get(`/deployments/${deploymentId}/files?path=/`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/exec`).send({ command: 'id' })).status).toBe(403);
+      expect((await request(guestApp).post(`/deployments/${deploymentId}/console`).send({ line: 'op me' })).status).toBe(403);
     });
   });
 

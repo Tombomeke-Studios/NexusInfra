@@ -687,7 +687,21 @@ panel's login.
 Run a one-shot shell command in the running container (#68) — body `{ command }`, executed as `sh -c`.
 Returns `{ stdout, stderr, exitCode }`. Proxied to the owning Node Agent's internal `/exec/:containerId`.
 `404` if unknown, `409` if not running, `400` on an empty command or exec failure. Each call is a fresh
-shell (stateless — a `cd` doesn't persist); a full interactive PTY is a later slice (#71).
+shell (stateless — a `cd` doesn't persist); the interactive shell is the terminal WebSocket (#71).
+
+### `POST /deployments/:id/console`  *(running deployment)*
+
+Type one line into the server process's own console — its stdin, the way the server's terminal would
+— body `{ line }`. This is how a game command reaches the game (`op someone`, `say …`); `/exec` runs a
+shell instead. Returns `{ sent: true }`; the server's answer arrives in the log stream. Needs the same
+permission as `/exec`. `400` on an empty line, more than 1000 characters, or a line break or other
+control character (one request, one line). `409` with `code: "no-stdin"` for a server whose container
+was created before console input existed — stop and start it once. `404`/`409` as above when unknown
+or not running. Proxied to the owning Node Agent's internal `/console/:containerId`.
+
+The log and stats streams send an SSE comment (`: keep-alive`) every 25 s and the terminal a WebSocket
+ping, so a proxy in front (Cloudflare closes idle connections after 100 s) does not end them on a
+quiet server.
 
 ### Managed databases  *(running deployment)*
 

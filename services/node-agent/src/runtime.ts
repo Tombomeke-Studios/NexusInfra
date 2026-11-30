@@ -120,6 +120,15 @@ export interface ContainerRuntime {
   // ── Interactive terminal (#71) — a TTY shell in the container ─────────────────
   /** Open an interactive shell (TTY) in the container; returns a bidirectional session. */
   execInteractive(containerId: string, opts: { cols?: number; rows?: number }): TerminalSession;
+
+  // ── Console input — a line to the server process itself ───────────────────────
+  /**
+   * Write `line` to the container's main process on stdin, the way a game
+   * server's own console is typed into (`op someone`, `say …`). `no-stdin` when
+   * the container was created without stdin open — every container created
+   * before console input existed; a stop and start recreates it with it.
+   */
+  sendInput(containerId: string, line: string): Promise<'sent' | 'no-stdin'>;
 }
 
 /**
@@ -206,6 +215,12 @@ export class DockerodeRuntime implements ContainerRuntime {
       // else on the host, rather than guessing from names (#244), and so a deleted
       // server's leftovers can be found by id (#324).
       Labels: { [MANAGED_LABEL]: 'true', ...(spec.deploymentId ? { [DEPLOYMENT_LABEL]: spec.deploymentId } : {}) },
+      // Stdin open, so the console can type into the server process the way its
+      // own terminal would (sendInput). StdinOnce false: it stays open between
+      // lines. No TTY — logs stay plain lines, not terminal escape sequences.
+      OpenStdin: true,
+      StdinOnce: false,
+      Tty: false,
       HostConfig: {
         PortBindings: portBindings,
         ...limits,
@@ -569,6 +584,21 @@ export class DockerodeRuntime implements ContainerRuntime {
   // Interactive shell (#71). With Tty:true the hijacked duplex stream is the raw
   // terminal — no stdout/stderr demuxing. Docker exec is set up asynchronously; a
   // small outbound queue holds keystrokes typed before the stream is ready.
+  async sendInput(containerId: string, line: string): Promise<'sent' | 'no-stdin'> {
+    const container = this.docker.getContainer(containerId);
+    const info = (await container.inspect()) as { Config?: { OpenStdin?: boolean } };
+    if (!info.Config?.OpenStdin) return 'no-stdin';
+    // Attach to stdin only, write the line, detach. The container keeps its stdin
+    // open after we let go (StdinOnce is false), so the next line can follow.
+    const stream = (await container.attach({ stream: true, stdin: true, hijack: true })) as NodeJS.ReadWriteStream;
+    await new Promise<void>((resolve, reject) => {
+      stream.once('error', reject);
+      stream.write(`${line}\n`, (err) => (err ? reject(err) : resolve()));
+    });
+    stream.end();
+    return 'sent';
+  }
+
   execInteractive(containerId: string, opts: { cols?: number; rows?: number }): TerminalSession {
     const dataCbs: ((data: string) => void)[] = [];
     const exitCbs: (() => void)[] = [];

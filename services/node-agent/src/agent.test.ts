@@ -91,6 +91,9 @@ class FakeRuntime implements ContainerRuntime {
   execInteractive() {
     return { write() {}, resize() {}, onData() {}, onExit() {}, close() {} };
   }
+  async sendInput(): Promise<'sent' | 'no-stdin'> {
+    return 'sent';
+  }
 }
 
 const NODE_ID = 'node-1';
