@@ -159,12 +159,14 @@ describe('resolveRole', () => {
 describe('the team permission matrix (#224)', () => {
   it('gives a member sight of the team and nothing more', () => {
     expect(canOnTeam('member', 'team.view')).toBe(true);
+    expect(canOnTeam('member', 'team.rename')).toBe(false);
     expect(canOnTeam('member', 'team.members.manage')).toBe(false);
     expect(canOnTeam('member', 'team.delete')).toBe(false);
   });
 
   it('gives the owner everything a member has, and the rest', () => {
     for (const permission of TEAM_PERMISSIONS.member) expect(canOnTeam('owner', permission)).toBe(true);
+    expect(canOnTeam('owner', 'team.rename')).toBe(true);
     expect(canOnTeam('owner', 'team.members.manage')).toBe(true);
     expect(canOnTeam('owner', 'team.delete')).toBe(true);
   });

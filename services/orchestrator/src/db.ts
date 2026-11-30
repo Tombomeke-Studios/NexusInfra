@@ -35,6 +35,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   TeamMemberRecord,
   TeamMemberView,
   TeamRecord,
+  TeamServerView,
   UpdateServerScheduleInput,
   UpsertNodeInput,
   UserRecord,
@@ -399,6 +400,21 @@ export class PrismaRepository implements Repository {
       orderBy: { createdAt: 'asc' },
     });
     return rows.map(toTeamRecord);
+  }
+
+  async renameTeam(id: string, name: string): Promise<TeamRecord | null> {
+    // updateMany, not update: a missing row is an answer here, not an exception.
+    const { count } = await this.client.team.updateMany({ where: { id }, data: { name } });
+    return count ? this.getTeam(id) : null;
+  }
+
+  async listTeamServers(teamId: string): Promise<TeamServerView[]> {
+    const rows = await this.client.deployment.findMany({
+      where: { serverConfig: { teamId } },
+      include: { serverConfig: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map((d) => ({ id: d.id, name: d.serverConfig.name, status: d.status, ownerId: d.serverConfig.userId }));
   }
 
   async deleteTeam(id: string): Promise<void> {

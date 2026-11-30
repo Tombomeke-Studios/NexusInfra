@@ -20,20 +20,55 @@ import {
   teamAccessOf,
   teamGuard,
 } from './accessGuard.js';
-import type { Repository } from './types.js';
+import type { Repository, TeamRecord, TeamSummary } from './types.js';
+
+/** Longest team name accepted, counted in characters as a person sees them. */
+export const TEAM_NAME_MAX = 64;
+
+/**
+ * A team name as typed → the name to store, or why it is refused. Pure.
+ *
+ * Trimmed, required, at most {@link TEAM_NAME_MAX} characters, and no control
+ * characters: the name is shown to every member and in every server's Settings
+ * tab, and a newline or a bidi override in it would be a way to spoof what a
+ * team is called.
+ */
+export function parseTeamName(raw: unknown): { name: string } | { error: string } {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name) return { error: 'a team name is required' };
+  if (Array.from(name).length > TEAM_NAME_MAX) return { error: `a team name can be at most ${TEAM_NAME_MAX} characters` };
+  // C0/C1 controls plus the bidi embedding, override and isolate characters —
+  // matching control characters is the point, as in eggs.ts.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(name)) {
+    return { error: 'a team name cannot contain control characters' };
+  }
+  return { name };
+}
 
 export function createTeamRouter(deps: { repo: Repository }): Router {
   const { repo } = deps;
   const router = Router();
 
+  // The figures beside each name on the Teams page. One team is a handful of
+  // reads; a person is in few teams, so this stays per team rather than growing
+  // a bespoke aggregate query in both repositories.
+  const summarize = async (team: TeamRecord, userId: string): Promise<TeamSummary> => {
+    const [members, servers] = await Promise.all([repo.listTeamMembers(team.id), repo.listTeamServers(team.id)]);
+    const yourRole = team.ownerId === userId ? 'owner' : (members.find((m) => m.userId === userId)?.role ?? 'viewer');
+    return { ...team, memberCount: members.length, serverCount: servers.length, yourRole };
+  };
+
   router.get('/teams', async (req: Request, res: Response) => {
-    res.json(await repo.listTeamsForUser(principalOf(req).id));
+    const userId = principalOf(req).id;
+    const teams = await repo.listTeamsForUser(userId);
+    res.json(await Promise.all(teams.map((t) => summarize(t, userId))));
   });
 
   router.post('/teams', async (req: Request, res: Response) => {
-    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    if (!name) return res.status(400).json({ error: 'a team name is required' });
-    const team = await repo.createTeam({ id: randomUUID(), name, ownerId: principalOf(req).id });
+    const parsed = parseTeamName(req.body?.name);
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+    const team = await repo.createTeam({ id: randomUUID(), name: parsed.name, ownerId: principalOf(req).id });
     return res.status(201).json(team);
   });
 
@@ -44,8 +79,23 @@ export function createTeamRouter(deps: { repo: Repository }): Router {
 
   router.get('/teams/:id', requireTeamPermission('team.view'), async (req: Request, res: Response) => {
     const { team } = teamAccessOf(req);
-    res.json({ ...team, members: await repo.listTeamMembers(team.id) });
+    const [members, servers] = await Promise.all([repo.listTeamMembers(team.id), repo.listTeamServers(team.id)]);
+    // Every member may see which servers the team holds: membership already
+    // grants a role on each of them, so the list tells them nothing new.
+    res.json({ ...team, members, servers });
   });
+
+  router.patch(
+    '/teams/:id',
+    requireTeamPermission('team.rename', 'only the team owner can rename it'),
+    async (req: Request, res: Response) => {
+      const parsed = parseTeamName(req.body?.name);
+      if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+      const team = await repo.renameTeam(teamAccessOf(req).team.id, parsed.name);
+      if (!team) return res.status(404).json({ error: 'team not found' });
+      return res.json(team);
+    },
+  );
 
   router.delete(
     '/teams/:id',

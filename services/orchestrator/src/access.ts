@@ -122,14 +122,15 @@ export function strongestRole(...roles: Array<Role | null | undefined>): Role | 
 /** How the caller stands to one team. */
 export type TeamRelation = 'member' | 'owner';
 
-export type TeamPermission = 'team.view' | 'team.members.manage' | 'team.delete';
+export type TeamPermission = 'team.view' | 'team.rename' | 'team.members.manage' | 'team.delete';
 
 const TEAM_MEMBER: readonly TeamPermission[] = ['team.view'];
 
 // Membership grants access to every server the team holds, present and future,
 // so adding someone is effectively granting on the owner's behalf — it stays
-// with the person who created the team, as does dissolving it.
-const TEAM_OWNER: readonly TeamPermission[] = [...TEAM_MEMBER, 'team.members.manage', 'team.delete'];
+// with the person who created the team, as does dissolving it. Renaming too:
+// the name is what every member sees the shared servers under.
+const TEAM_OWNER: readonly TeamPermission[] = [...TEAM_MEMBER, 'team.rename', 'team.members.manage', 'team.delete'];
 
 export const TEAM_PERMISSIONS: Record<TeamRelation, readonly TeamPermission[]> = {
   member: TEAM_MEMBER,

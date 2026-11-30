@@ -247,6 +247,24 @@ export interface TeamMemberRecord {
   createdAt: string;
 }
 
+/** A server a team holds — what the Teams page lists under it. */
+export interface TeamServerView {
+  /** The deployment id, which is what the server's page is addressed by. */
+  id: string;
+  name: string;
+  status: string;
+  /** The account that owns it; only they (or a platform admin) may detach it. */
+  ownerId: string;
+}
+
+/** A team with the figures the Teams list shows beside its name. */
+export interface TeamSummary extends TeamRecord {
+  memberCount: number;
+  serverCount: number;
+  /** The caller's standing: `owner`, or the server role their membership gives. */
+  yourRole: string;
+}
+
 /** A member joined with the account behind it — what the Teams page renders. */
 export interface TeamMemberView extends TeamMemberRecord {
   email: string;
@@ -477,7 +495,11 @@ export interface Repository {
   getTeam(id: string): Promise<TeamRecord | null>;
   /** Teams this person owns or belongs to. */
   listTeamsForUser(userId: string): Promise<TeamRecord[]>;
+  /** Give a team a new name; null when there is no such team. */
+  renameTeam(id: string, name: string): Promise<TeamRecord | null>;
   deleteTeam(id: string): Promise<void>;
+  /** The servers shared with a team, newest first. */
+  listTeamServers(teamId: string): Promise<TeamServerView[]>;
   addTeamMember(input: { teamId: string; userId: string; role: string }): Promise<TeamMemberRecord>;
   listTeamMembers(teamId: string): Promise<TeamMemberView[]>;
   /** This person's standing in one team, if they belong to it — the authorization lookup. */

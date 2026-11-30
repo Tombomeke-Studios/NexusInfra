@@ -29,6 +29,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   TeamMemberRecord,
   TeamMemberView,
   TeamRecord,
+  TeamServerView,
   UpdateServerScheduleInput,
   UpsertNodeInput,
   UserRecord,
@@ -102,6 +103,20 @@ export class InMemoryRepository implements Repository {
   async listTeamsForUser(userId: string): Promise<TeamRecord[]> {
     const memberOf = new Set([...this.teamMembers.values()].filter((m) => m.userId === userId).map((m) => m.teamId));
     return [...this.teams.values()].filter((t) => t.ownerId === userId || memberOf.has(t.id));
+  }
+
+  async renameTeam(id: string, name: string): Promise<TeamRecord | null> {
+    const team = this.teams.get(id);
+    if (!team) return null;
+    const renamed = { ...team, name };
+    this.teams.set(id, renamed);
+    return renamed;
+  }
+
+  async listTeamServers(teamId: string): Promise<TeamServerView[]> {
+    return (await this.listDeployments())
+      .filter((d) => d.teamId === teamId)
+      .map((d) => ({ id: d.id, name: d.name, status: d.status, ownerId: d.userId }));
   }
 
   async deleteTeam(id: string): Promise<void> {
