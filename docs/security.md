@@ -129,6 +129,11 @@ changing a password ends every *other* one, and a person can see where they are 
 of it. A token naming no session is refused outright, because an unrevocable token is what this
 replaced.
 
+The check lives in one place, `checkSessionToken` in `services/orchestrator/src/auth.ts`, and every
+way in uses it — the HTTP middleware and the terminal's WebSocket handshake. The handshake used to
+verify only the signature, so a session that had been signed out, ended from another device, or
+cleared by a password change could still open a **root shell** until its token expired.
+
 ### Password reset by email (#344)
 
 The other half of #226: somebody who forgot their password can have a link mailed to them, where the
@@ -246,7 +251,8 @@ Design decisions worth stating explicitly:
 - **Sensitive reads are treated as management, not viewing** — database credentials and the list of
   who else has access are not visible to an operator.
 - **The interactive terminal is authorized, not merely authenticated.** It opens a root shell inside
-  the container, so it requires console access on that specific server.
+  the container, so it requires a live session (not just a validly signed token) and console access
+  on that specific server (`authorizeTerminal` in `services/orchestrator/src/terminalAuth.ts`).
 - **Billing follows the owner.** Usage accrues to whoever owns the server, never to the person who
   pressed Start.
 

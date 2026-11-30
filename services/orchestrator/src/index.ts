@@ -4,11 +4,10 @@ import cors from 'cors';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
 import { PrismaRepository, assertDatabaseMigrated, useWriteAheadLog } from './db.js';
-import { agentFetch, createApiRouter, resolveContainerTarget } from './api.js';
+import { agentFetch, createApiRouter } from './api.js';
 import { catchAsync, errorHandler, installProcessGuards } from './errorBoundary.js';
 import { resolveAgentUrl } from './agentUrl.js';
-import { verifyToken } from './auth.js';
-import { can, resolveRole } from './access.js';
+import { authorizeTerminal } from './terminalAuth.js';
 import { pipeSockets, toWsUrl, type DuplexSocket } from './wsProxy.js';
 import { agentLinks, authorizeLink, linkConnection, linkNodeOf } from './agentLink.js';
 import { createBillingProxyRouter } from './billingProxy.js';
@@ -336,43 +335,21 @@ server.on('upgrade', async (req, socket, head) => {
   const match = /^\/deployments\/([^/]+)\/terminal$/.exec(url.pathname);
   if (!match) return socket.destroy();
 
-  // Authentication: the JWT rides as a query param (browsers can't set WS
-  // headers on the handshake).
-  //
-  // Only a JWT. An API token (#228) is not accepted here and is not meant to be:
-  // this opens an interactive root shell, the method-based scope rule would read
-  // the upgrade as a safe GET, and a script has `POST /exec` for the thing it
-  // actually needs.
-  const token = url.searchParams.get('token');
-  if (!token) return socket.destroy();
-  let principal;
+  // The JWT rides as a query param (browsers can't set WS headers on the
+  // handshake). Token, live session, second factor and console access on this
+  // server are all checked in terminalAuth.ts; any failure closes the socket
+  // without saying why.
+  let allowed;
   try {
-    principal = verifyToken(token);
+    allowed = await authorizeTerminal({ repo, totpRequired: isTotpRequired }, url.searchParams.get('token'), match[1]);
   } catch {
-    return socket.destroy();
+    allowed = null;
   }
-
-  // A second factor, where the installation requires one (#229). This is the
-  // most dangerous surface in the panel — a root shell — so it is not a place to
-  // honour a token minted before the code was ever asked for.
-  if (isTotpRequired() && principal.mfa !== true) return socket.destroy();
-
-  const detail = await repo.getDeployment(match[1]);
-  const target = resolveContainerTarget(detail);
-  if (target.status !== 200) return socket.destroy();
-
-  // Authorization: this opens a root shell inside the container, so holding a
-  // valid token is not enough — the caller needs console access on *this*
-  // server. Every failure closes the socket without saying why.
-  const caller = await repo.getUser(principal.id);
-  const share = caller ? await repo.getSubuserFor(detail!.id, caller.email) : null;
-  const grant = share?.status === 'active' && share.userId === principal.id ? share : null;
-  const membership = detail!.teamId ? await repo.getTeamMember(detail!.teamId, principal.id) : null;
-  const role = resolveRole({ principal, ownerId: detail!.userId, teamId: detail!.teamId, grant, membership });
-  if (!can(role, 'console.connect')) return socket.destroy();
+  if (!allowed) return socket.destroy();
+  const { detail, containerId } = allowed;
 
   // Dial the agent that actually owns this deployment (#171).
-  const agentUrl = await agentUrlFor(detail!.nodeId);
+  const agentUrl = await agentUrlFor(detail.nodeId);
   const cols = url.searchParams.get('cols') ?? '80';
   const rows = url.searchParams.get('rows') ?? '24';
   wss.handleUpgrade(req, socket, head, (clientWs) => {
@@ -384,7 +361,7 @@ server.on('upgrade', async (req, socket, head) => {
     const linkedNode = linkNodeOf(agentUrl);
     const createConnection = linkedNode !== null ? linkConnection(agentLinks, linkedNode) : undefined;
     if (createConnection === null) return clientWs.close(1011, 'node has no agent link');
-    const upstream = new WebSocket(`${toWsUrl(agentUrl)}/terminal/${target.containerId}?cols=${cols}&rows=${rows}`, {
+    const upstream = new WebSocket(`${toWsUrl(agentUrl)}/terminal/${containerId}?cols=${cols}&rows=${rows}`, {
       headers: { [INTERNAL_TOKEN_HEADER]: getInternalToken() },
       ...(createConnection ? { createConnection: createConnection as unknown as typeof import('net').createConnection } : {}),
     });
