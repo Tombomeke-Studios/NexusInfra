@@ -1442,8 +1442,7 @@ a.appbar__brand:focus-visible {
   border-color: var(--color-danger-solid);
   color: var(--color-danger-fg);
   transform: scale(1.05);
-  /* A white ring keeps the solid button distinct from the deep red behind it. */
-  box-shadow: 0 0 0 2px var(--color-danger-fg), 0 6px 16px color-mix(in srgb, var(--color-danger-solid) 40%, transparent);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-danger-solid) 40%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .danger-zone .btn--danger:hover:not(:disabled),
