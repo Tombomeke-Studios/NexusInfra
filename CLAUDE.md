@@ -379,6 +379,7 @@ is the migrations directory.
 | `src/proximity.ts` | `usePointerProximity` — a callback ref that keeps a CSS variable at how close a mouse/pen is to an element inside it (0 → 1, eased; set on the style, never React state). Pure `proximity`/`zoneReach` are unit-tested. Drives the Teams danger zone's deepening red |
 | `src/permissions.ts` | The panel's copy of the server permission matrix (#178) — `can`/`permissionsFor`/`ROLE_LABELS`. **Mirrors `orchestrator/src/access.ts`; change both together.** An absent role means full access, so an owner is never locked out of their own server |
 | `src/prefs.ts` | Persisted client preferences (localStorage): first-run intro flag + customisable New Deployment defaults (`getDeploymentDefaults`) |
+| `src/components/Loading.tsx` · `public/favicon.svg` | `<Loading />` — "Loading…" as a quiet status line (`.loading`), never the `.empty` block (a guard test checks every page). The favicon is the app bar's hexagon (a test checks the path matches `IconHexagon`) |
 | `src/statsView.ts` | Pure wording of the server page's stat cards: `cpuCard` ("1.5 / 4 cores" — `cpuPercent` is **per core**, as `docker stats`), `memoryCard` ("1.4 GB / 4 GB"), `networkCard` (rate + in/out totals) |
 | `src/pages/Preferences.tsx` | Preferences page — edit/save/reset the New Deployment defaults |
 | `src/pages/VerifyEmail.tsx` | Where the mailed confirmation link lands (#367) — public; spends the token exactly once, even under StrictMode's double effect |

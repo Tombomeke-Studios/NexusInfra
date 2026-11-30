@@ -17,6 +17,7 @@ import {
 import { useEdition } from '../edition';
 import { EMPTY_PLAN_FORM, formToPlan, hourly, money, parseAdjustment, planToForm, type PlanForm } from '../billingAdmin';
 import { useToast } from '../components/Toast';
+import { Loading } from '../components/Loading';
 
 // Customers (#369) — the provider's side of the hosted edition: who has an
 // account, what they are on, what they have and what they have used; and the
@@ -163,7 +164,7 @@ export function Customers() {
 
       <div className="card" style={{ ...tableCard, marginBottom: 28 }}>
         {accounts === null ? (
-          <div className="empty">Loading…</div>
+          <Loading />
         ) : accounts.length === 0 ? (
           <div className="empty">No accounts to show.</div>
         ) : (

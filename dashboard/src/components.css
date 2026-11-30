@@ -1469,3 +1469,12 @@ a.appbar__brand:focus-visible {
   margin: 2px 0 0;
   font-size: 0.82rem;
 }
+
+/* "Loading…" — a quiet line where the content will be, not the large
+   .empty block (components/Loading.tsx). */
+.loading {
+  margin: 0;
+  padding: var(--space-4) 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}

@@ -83,6 +83,7 @@ import { Terminal } from '../components/Terminal';
 import { SftpDetails } from '../components/SftpDetails';
 import { ResourcesEditor } from '../components/ResourcesEditor';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
+import { Loading } from '../components/Loading';
 
 // Server detail — ported from the redesign, and now backed end to end: header
 // actions, live stats, logs, terminal, files, databases, backups, schedules,
@@ -174,7 +175,7 @@ export function ServerDetail() {
   };
 
   if (error) return <div className="page"><p role="alert" className="alert alert--error">{error}</p></div>;
-  if (!d) return <div className="page"><div className="empty">Loading…</div></div>;
+  if (!d) return <div className="page"><Loading /></div>;
 
   const isGame = isGameServer(d);
   const running = d.status === 'running';
@@ -686,7 +687,7 @@ function FilesTab({ id, running }: { id: string; running: boolean }) {
           </div>
         ))}
         {!loading && entries.length === 0 && !error && <div className="empty">This folder is empty.</div>}
-        {loading && <div className="empty">Loading…</div>}
+        {loading && <Loading />}
       </div>
     </>
   );
@@ -1126,7 +1127,7 @@ function ActivityTab({ id }: { id: string }) {
       </strong>
       {error && <p role="alert" className="alert alert--error" style={{ marginBottom: 12 }}>{error}</p>}
       {events === null ? (
-        <div className="card" style={{ padding: 22 }}><div className="empty">Loading…</div></div>
+        <Loading />
       ) : events.length === 0 ? (
         <div className="card" style={{ padding: 22 }}><div className="empty">Nothing has happened to this server yet.</div></div>
       ) : (

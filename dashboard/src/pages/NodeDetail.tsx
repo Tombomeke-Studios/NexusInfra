@@ -6,6 +6,7 @@ import { InfoHint } from '../components/InfoHint';
 import { StatusBadge } from '../components/StatusBadge';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
+import { Loading } from '../components/Loading';
 
 // Node detail (#125): a per-node view with live CPU/RAM meters, a session-scoped
 // resource-history sparkline, the deployments hosted on it, and deregister. History
@@ -69,7 +70,7 @@ export function NodeDetail() {
   };
 
   if (error) return <div className="page"><p role="alert" className="alert alert--error">{error}</p></div>;
-  if (!loaded) return <div className="page"><div className="empty">Loading…</div></div>;
+  if (!loaded) return <div className="page"><Loading /></div>;
   if (!node) return <div className="page"><div className="empty">Node not found.</div></div>;
 
   return (
