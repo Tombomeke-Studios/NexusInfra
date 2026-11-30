@@ -1409,6 +1409,22 @@ a.appbar__brand:focus-visible {
 .danger-zone:has(:focus-visible) .subtle {
   color: color-mix(in srgb, var(--color-text-muted) 50%, var(--color-text));
 }
+/* On the button itself the red jumps well past what the approach reaches
+   (24% → 42%): arriving should feel like a step, not one more increment. The
+   text darkens further to stay at AA on it — title 5.9:1 / 5.4:1, explanation
+   6.6:1 / 6.4:1 (light / dark). */
+.danger-zone:has(.btn--danger:hover:not(:disabled)) {
+  background: color-mix(in srgb, var(--color-danger) 42%, transparent);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--color-danger) 38%, transparent);
+  transition: transform 220ms var(--ease-out), box-shadow 160ms var(--ease-out), border-color var(--transition),
+    background 160ms var(--ease-out);
+}
+.danger-zone:has(.btn--danger:hover:not(:disabled)) .danger-zone__title {
+  color: color-mix(in srgb, var(--color-danger) 40%, var(--color-text));
+}
+.danger-zone:has(.btn--danger:hover:not(:disabled)) .subtle {
+  color: color-mix(in srgb, var(--color-text-muted) 25%, var(--color-text));
+}
 @media (prefers-reduced-motion: reduce) {
   .danger-zone:hover {
     transform: none;
@@ -1426,7 +1442,8 @@ a.appbar__brand:focus-visible {
   border-color: var(--color-danger-solid);
   color: var(--color-danger-fg);
   transform: scale(1.05);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-danger-solid) 40%, transparent);
+  /* A white ring keeps the solid button distinct from the deep red behind it. */
+  box-shadow: 0 0 0 2px var(--color-danger-fg), 0 6px 16px color-mix(in srgb, var(--color-danger-solid) 40%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .danger-zone .btn--danger:hover:not(:disabled),
