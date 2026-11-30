@@ -1,5 +1,5 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, publishRabbitEvent, type EventEnvelope, type NexusInfraEvent } from 'shared';
+import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, publishRabbitEvent, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
 import { generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
@@ -1309,10 +1309,19 @@ export function createApiRouter(deps: ApiDeps): Router {
     });
 
     const controller = new AbortController();
-    req.on('close', () => controller.abort());
+    // A quiet server logs nothing for minutes; without this a proxy in front
+    // (Cloudflare: 100 s) closes the stream as idle (shared/src/keepAlive.ts).
+    const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+    req.on('close', () => {
+      stopKeepAlive();
+      controller.abort();
+    });
     try {
       const upstream = await agentFetch(`${agentUrl}/${kind}/${target.containerId}`, { signal: controller.signal });
-      if (!upstream.body) return res.end();
+      if (!upstream.body) {
+        stopKeepAlive();
+        return res.end();
+      }
       const reader = upstream.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
@@ -1322,6 +1331,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     } catch {
       // client disconnected or upstream closed
     }
+    stopKeepAlive();
     res.end();
   };
 

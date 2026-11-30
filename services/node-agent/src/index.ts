@@ -2,7 +2,7 @@ import os from 'os';
 import { createServer } from 'http';
 import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
+import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive, SSE_KEEP_ALIVE } from 'shared';
 import { requireInternalToken, upgradeAuthorized } from './internalAuth.js';
 import { DockerodeRuntime } from './runtime.js';
 import { createAgent } from './agent.js';
@@ -137,7 +137,13 @@ app.get('/logs/:containerId', (req, res) => {
     'X-Accel-Buffering': 'no',
   });
   const stop = runtime.logs(req.params.containerId, (line) => res.write(`data: ${line.replace(/\n/g, ' ')}\n\n`));
-  req.on('close', () => stop());
+  // A quiet container sends nothing for minutes; the orchestrator's fetch gives up
+  // on a body that stalls for 300 s (shared/src/keepAlive.ts).
+  const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+  req.on('close', () => {
+    stopKeepAlive();
+    stop();
+  });
 });
 
 // ── HTTP: container resource stats stream (SSE) ───────────────────────────────
@@ -151,7 +157,13 @@ app.get('/stats/:containerId', (req, res) => {
     'X-Accel-Buffering': 'no',
   });
   const stop = runtime.stats(req.params.containerId, (stats) => res.write(`data: ${JSON.stringify(stats)}\n\n`));
-  req.on('close', () => stop());
+  // A quiet container sends nothing for minutes; the orchestrator's fetch gives up
+  // on a body that stalls for 300 s (shared/src/keepAlive.ts).
+  const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+  req.on('close', () => {
+    stopKeepAlive();
+    stop();
+  });
 });
 
 // ── HTTP: container file management (#108) ────────────────────────────────────
