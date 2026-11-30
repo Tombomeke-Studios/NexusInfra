@@ -9,6 +9,16 @@ describe('parseDockerStats', () => {
     });
     // (100/1000) * 4 * 100 = 40
     expect(s.cpuPercent).toBe(40);
+    expect(s.onlineCpus).toBe(4);
+  });
+
+  // Per core, like `docker stats`: two of four cores fully busy is 200, not 50.
+  it('counts CPU per core, so it can pass 100 on a multi-core host', () => {
+    const s = parseDockerStats({
+      cpu_stats: { cpu_usage: { total_usage: 1500 }, system_cpu_usage: 3000, online_cpus: 4 },
+      precpu_stats: { cpu_usage: { total_usage: 1000 }, system_cpu_usage: 2000 },
+    });
+    expect(s.cpuPercent).toBe(200);
   });
 
   it('subtracts page cache from memory usage and computes the percentage', () => {

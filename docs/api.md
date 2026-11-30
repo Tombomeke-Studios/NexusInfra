@@ -642,7 +642,7 @@ deployment is not running. The browser consumes it with a streaming `fetch` (so 
 ### `GET /deployments/:id/stats`
 
 Server-Sent Events stream of the running container's resource stats — one `data:` line per sample, a
-JSON object `{ cpuPercent, memUsedMb, memLimitMb, memPercent, rxKb, txKb }` derived from `docker stats`.
+JSON object `{ cpuPercent, onlineCpus, memUsedMb, memLimitMb, memPercent, rxKb, txKb }` derived from `docker stats`. `cpuPercent` is per core, as `docker stats` shows it (two busy cores is 200); `onlineCpus` is how many the container can use.
 Proxied from the owning Node Agent's internal `/stats/:containerId`. `404` if unknown, `409` if the
 deployment is not running. Consumed with the same streaming `fetch` as logs.
 

@@ -977,7 +977,10 @@ export function deleteDeployment(id: string): Promise<void> {
 
 /** Live per-container resource stats — the dashboard renders these live (#72). */
 export interface ContainerStats {
+  /** Percent of one core, as `docker stats` shows it: 150 = one and a half cores busy. */
   cpuPercent: number;
+  /** CPUs the container can use. Absent from an agent older than this field. */
+  onlineCpus?: number;
   memUsedMb: number;
   memLimitMb: number;
   memPercent: number;

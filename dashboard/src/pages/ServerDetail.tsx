@@ -37,6 +37,7 @@ import {
   inviteSubuser,
   updateSubuserRole,
   removeSubuser,
+  type ContainerStats,
   type DeploymentDetail,
   type DeploymentEvent,
   type Egg,
@@ -70,6 +71,7 @@ import {
   ApiError,
 } from '../api';
 import { StatusBadge } from '../components/StatusBadge';
+import { cpuCard, memoryCard, networkCard } from '../statsView';
 import { PlayerStatus } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
 import { useToast } from '../components/Toast';
@@ -290,7 +292,7 @@ export function ServerDetail() {
  * Players/TPS tile because nothing in the stack can measure game telemetry (#252).
  */
 function LiveStats({ id, running, containerId, startedAt }: { id: string; running: boolean; containerId: string | null; startedAt: string | null }) {
-  const [s, setS] = useState<{ cpu: number; ram: number; netKb: number } | null>(null);
+  const [s, setS] = useState<{ sample: ContainerStats; netKb: number } | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -310,7 +312,7 @@ function LiveStats({ id, running, containerId, startedAt }: { id: string; runnin
       let netKb = 0;
       if (prev && now > prev.t) netKb = Math.max(0, Math.round(((totalKb - prev.totalKb) / (now - prev.t)) * 1000));
       prev = { totalKb, t: now };
-      setS({ cpu: Math.round(st.cpuPercent), ram: Math.round(st.memPercent), netKb });
+      setS({ sample: st, netKb });
     }, ctrl.signal).catch(() => undefined).finally(() => {
       // Settled either way means no further samples are coming. Keeping the last
       // one on screen would present a frozen number as a live one, which is the
@@ -349,7 +351,9 @@ function LiveStats({ id, running, containerId, startedAt }: { id: string; runnin
 
   const mins = running && startedAt ? Math.floor((Date.now() - new Date(startedAt).getTime()) / 60000) : 0;
   const uptime = running && startedAt ? `${Math.floor(mins / 60)}h ${mins % 60}m` : '—';
-  const net = s ? (s.netKb >= 1024 ? `${(s.netKb / 1024).toFixed(1)} MB/s` : `${s.netKb} KB/s`) : '—';
+  const cpu = s ? cpuCard(s.sample.cpuPercent, s.sample.onlineCpus) : null;
+  const memory = s ? memoryCard(s.sample.memUsedMb, s.sample.memLimitMb) : null;
+  const network = s ? networkCard(s.netKb, s.sample.rxKb, s.sample.txKb) : null;
 
   return (
     <div style={{ marginBottom: 24 }}>
@@ -362,9 +366,9 @@ function LiveStats({ id, running, containerId, startedAt }: { id: string; runnin
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12 }}>
-        <StatBox label="CPU" value={s ? `${s.cpu}%` : '—'} />
-        <StatBox label="Memory" value={s ? `${s.ram}%` : '—'} />
-        <StatBox label="Network" value={net} />
+        <StatBox label="CPU" value={cpu?.value ?? '—'} note={cpu?.note} />
+        <StatBox label="Memory" value={memory?.value ?? '—'} note={memory?.note} />
+        <StatBox label="Network" value={network?.value ?? '—'} note={network?.note} />
         <StatBox label="Uptime" value={uptime} />
         <StatBox
           label="Disk"
