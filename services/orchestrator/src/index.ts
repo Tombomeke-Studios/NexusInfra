@@ -2,7 +2,7 @@ import { createServer } from 'http';
 import express from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
+import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive } from 'shared';
 import { PrismaRepository, assertDatabaseMigrated, useWriteAheadLog } from './db.js';
 import { agentFetch, createApiRouter } from './api.js';
 import { catchAsync, errorHandler, installProcessGuards } from './errorBoundary.js';
@@ -367,6 +367,10 @@ server.on('upgrade', async (req, socket, head) => {
     });
     upstream.on('open', () => pipeSockets(toDuplex(clientWs), toDuplex(upstream)));
     upstream.on('error', () => clientWs.close());
+    // An idle shell sends nothing; a proxy in front (Cloudflare: 100 s) would close
+    // it as idle. A WebSocket ping is invisible to the terminal (shared/src/keepAlive.ts).
+    const stopKeepAlive = keepAlive(() => clientWs.ping());
+    clientWs.on('close', stopKeepAlive);
   });
 });
 

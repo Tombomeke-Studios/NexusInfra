@@ -642,7 +642,7 @@ deployment is not running. The browser consumes it with a streaming `fetch` (so 
 ### `GET /deployments/:id/stats`
 
 Server-Sent Events stream of the running container's resource stats — one `data:` line per sample, a
-JSON object `{ cpuPercent, memUsedMb, memLimitMb, memPercent, rxKb, txKb }` derived from `docker stats`.
+JSON object `{ cpuPercent, onlineCpus, memUsedMb, memLimitMb, memPercent, rxKb, txKb }` derived from `docker stats`. `cpuPercent` is per core, as `docker stats` shows it (two busy cores is 200); `onlineCpus` is how many the container can use.
 Proxied from the owning Node Agent's internal `/stats/:containerId`. `404` if unknown, `409` if the
 deployment is not running. Consumed with the same streaming `fetch` as logs.
 
@@ -687,7 +687,21 @@ panel's login.
 Run a one-shot shell command in the running container (#68) — body `{ command }`, executed as `sh -c`.
 Returns `{ stdout, stderr, exitCode }`. Proxied to the owning Node Agent's internal `/exec/:containerId`.
 `404` if unknown, `409` if not running, `400` on an empty command or exec failure. Each call is a fresh
-shell (stateless — a `cd` doesn't persist); a full interactive PTY is a later slice (#71).
+shell (stateless — a `cd` doesn't persist); the interactive shell is the terminal WebSocket (#71).
+
+### `POST /deployments/:id/console`  *(running deployment)*
+
+Type one line into the server process's own console — its stdin, the way the server's terminal would
+— body `{ line }`. This is how a game command reaches the game (`op someone`, `say …`); `/exec` runs a
+shell instead. Returns `{ sent: true }`; the server's answer arrives in the log stream. Needs the same
+permission as `/exec`. `400` on an empty line, more than 1000 characters, or a line break or other
+control character (one request, one line). `409` with `code: "no-stdin"` for a server whose container
+was created before console input existed — stop and start it once. `404`/`409` as above when unknown
+or not running. Proxied to the owning Node Agent's internal `/console/:containerId`.
+
+The log and stats streams send an SSE comment (`: keep-alive`) every 25 s and the terminal a WebSocket
+ping, so a proxy in front (Cloudflare closes idle connections after 100 s) does not end them on a
+quiet server.
 
 ### Managed databases  *(running deployment)*
 
@@ -787,15 +801,19 @@ recreate keeps the server's data, which lives in its volumes (#324), and it stay
 
 ### Schedules
 
-Recurring tasks the Orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week, UTC);
-actions are `restart`, `backup` (#111) or `update` — pull the image afresh and recreate a running server
-from it (#239). The scheduler polls once a minute. `404` if the deployment/schedule
-is unknown, `400` on a bad cron or action.
+Recurring tasks the Orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week),
+read on the wall clock of the schedule's `timezone` — an IANA name such as `Europe/Brussels`, `UTC`
+when none is given and for every schedule made before the field existed — so `0 4 * * *` stays 04:00
+there across daylight saving time. When the clocks go back and a time happens twice, the schedule runs
+once; when they go forward and a time is skipped, so is the schedule that day. Actions are `restart`,
+`backup` (#111) or `update` — pull the image afresh and recreate a running server from it (#239). The
+scheduler polls once a minute. `404` if the deployment/schedule is unknown, `400` on a bad cron,
+action or time zone.
 
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/schedules` | List the server's schedules |
-| `POST /deployments/:id/schedules` | Create one — body `{ name, cron, action }` → `201` |
+| `POST /deployments/:id/schedules` | Create one — body `{ name, cron, action, timezone? }` → `201` |
 | `PATCH /deployments/:id/schedules/:sid` | Update fields (e.g. `{ enabled: false }` to pause) |
 | `POST /deployments/:id/schedules/:sid/run` | Run the schedule's action immediately |
 | `DELETE /deployments/:id/schedules/:sid` | Remove the schedule → `204` |

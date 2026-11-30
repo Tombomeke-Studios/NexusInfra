@@ -63,9 +63,13 @@ describe('Overview', () => {
     );
     render(<Overview />, { wrapper: MemoryRouter });
 
-    expect(await screen.findByText('6 vCPU')).toBeInTheDocument();
+    expect(await screen.findByText(/^6\svCPU\s·/)).toBeInTheDocument();
+    // The same total as the meters, not rounded to a whole GB (8000 MB is 7.8, not 8).
+    expect(screen.getByText(/·\s7\.8\sGB\s·/)).toBeInTheDocument();
     // 30+10 and 25+5 — not 2 servers x 22 / x 18.
-    expect(screen.getByText('cpu 40% · ram 30%')).toBeInTheDocument();
+    // No capacity in this response: the committed rows fall back to percentages.
+    expect(screen.getByText('40%')).toBeInTheDocument();
+    expect(screen.getByText('30%')).toBeInTheDocument();
   });
 
   // A cap set in MB or cores counted as nothing, so a node full of servers sized
@@ -93,7 +97,12 @@ describe('Overview', () => {
     );
     render(<Overview />, { wrapper: MemoryRouter });
 
-    expect(await screen.findByText('cpu 25% · ram 75%')).toBeInTheDocument();
+    // As amounts, not 25% / 75% (part 1 of the server page work).
+    expect(await screen.findByText('2 / 8 cores')).toBeInTheDocument();
+    expect(screen.getByText('6 GB / 8 GB')).toBeInTheDocument();
+    // Live figures as amounts too: 12% of 8 cores, and the fleet adds up to the same one node.
+    expect(screen.getAllByText('1.0 / 8 cores').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('2 GB / 8 GB').length).toBeGreaterThan(0);
   });
 
   it('shows no core count for a node that has not reported one', async () => {

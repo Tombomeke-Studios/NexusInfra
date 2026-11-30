@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   getDeployment,
@@ -12,7 +12,7 @@ import {
   killDeployment,
   streamLogs,
   streamStats,
-  execCommand,
+  sendConsoleLine,
   listFiles,
   readFile,
   writeFile,
@@ -37,6 +37,7 @@ import {
   inviteSubuser,
   updateSubuserRole,
   removeSubuser,
+  type ContainerStats,
   type DeploymentDetail,
   type DeploymentEvent,
   type Egg,
@@ -46,7 +47,6 @@ import {
   type DatabaseEngine,
   type ServerBackup,
   type ServerSchedule,
-  type ScheduleAction,
   type ImageStatus,
   setPrimaryPort,
   type NodeView,
@@ -70,6 +70,9 @@ import {
   ApiError,
 } from '../api';
 import { StatusBadge } from '../components/StatusBadge';
+import { cpuCard, memoryCard, networkCard } from '../statsView';
+import { ScheduleForm, type NewSchedule } from '../components/ScheduleForm';
+import { describeCron } from '../schedulePicker';
 import { PlayerStatus } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
 import { useToast } from '../components/Toast';
@@ -81,6 +84,7 @@ import { Terminal } from '../components/Terminal';
 import { SftpDetails } from '../components/SftpDetails';
 import { ResourcesEditor } from '../components/ResourcesEditor';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
+import { Loading } from '../components/Loading';
 
 // Server detail — ported from the redesign, and now backed end to end: header
 // actions, live stats, logs, terminal, files, databases, backups, schedules,
@@ -172,7 +176,7 @@ export function ServerDetail() {
   };
 
   if (error) return <div className="page"><p role="alert" className="alert alert--error">{error}</p></div>;
-  if (!d) return <div className="page"><div className="empty">Loading…</div></div>;
+  if (!d) return <div className="page"><Loading /></div>;
 
   const isGame = isGameServer(d);
   const running = d.status === 'running';
@@ -290,7 +294,7 @@ export function ServerDetail() {
  * Players/TPS tile because nothing in the stack can measure game telemetry (#252).
  */
 function LiveStats({ id, running, containerId, startedAt }: { id: string; running: boolean; containerId: string | null; startedAt: string | null }) {
-  const [s, setS] = useState<{ cpu: number; ram: number; netKb: number } | null>(null);
+  const [s, setS] = useState<{ sample: ContainerStats; netKb: number } | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -310,7 +314,7 @@ function LiveStats({ id, running, containerId, startedAt }: { id: string; runnin
       let netKb = 0;
       if (prev && now > prev.t) netKb = Math.max(0, Math.round(((totalKb - prev.totalKb) / (now - prev.t)) * 1000));
       prev = { totalKb, t: now };
-      setS({ cpu: Math.round(st.cpuPercent), ram: Math.round(st.memPercent), netKb });
+      setS({ sample: st, netKb });
     }, ctrl.signal).catch(() => undefined).finally(() => {
       // Settled either way means no further samples are coming. Keeping the last
       // one on screen would present a frozen number as a live one, which is the
@@ -349,7 +353,9 @@ function LiveStats({ id, running, containerId, startedAt }: { id: string; runnin
 
   const mins = running && startedAt ? Math.floor((Date.now() - new Date(startedAt).getTime()) / 60000) : 0;
   const uptime = running && startedAt ? `${Math.floor(mins / 60)}h ${mins % 60}m` : '—';
-  const net = s ? (s.netKb >= 1024 ? `${(s.netKb / 1024).toFixed(1)} MB/s` : `${s.netKb} KB/s`) : '—';
+  const cpu = s ? cpuCard(s.sample.cpuPercent, s.sample.onlineCpus) : null;
+  const memory = s ? memoryCard(s.sample.memUsedMb, s.sample.memLimitMb) : null;
+  const network = s ? networkCard(s.netKb, s.sample.rxKb, s.sample.txKb) : null;
 
   return (
     <div style={{ marginBottom: 24 }}>
@@ -362,9 +368,9 @@ function LiveStats({ id, running, containerId, startedAt }: { id: string; runnin
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12 }}>
-        <StatBox label="CPU" value={s ? `${s.cpu}%` : '—'} />
-        <StatBox label="Memory" value={s ? `${s.ram}%` : '—'} />
-        <StatBox label="Network" value={net} />
+        <StatBox label="CPU" value={cpu?.value ?? '—'} note={cpu?.note} />
+        <StatBox label="Memory" value={memory?.value ?? '—'} note={memory?.note} />
+        <StatBox label="Network" value={network?.value ?? '—'} note={network?.note} />
         <StatBox label="Uptime" value={uptime} />
         <StatBox
           label="Disk"
@@ -408,8 +414,8 @@ const clock = () => {
 const lineColor = (t: string) =>
   /error|fatal|exit code|oomkilled|panic/i.test(t) ? '#f85149' : /warn|slow|overload|can't keep up/i.test(t) ? '#e3b341' : '#c9d1d9';
 
-// Single-quote a value for safe embedding in the `sh -c` string we build.
-const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+/** How many sent lines the console remembers for the up/down arrows. */
+const CONSOLE_HISTORY = 50;
 
 // Interactive terminal tab (#71): a full xterm.js shell over the exec WebSocket.
 // Only meaningful while the server runs; a fresh terminal is mounted per session.
@@ -429,7 +435,8 @@ function TerminalTab({ id, running }: { id: string; running: boolean }) {
 
 function ConsoleTab({ id, running, containerId }: { id: string; running: boolean; containerId: string | null }) {
   const [cmd, setCmd] = useState('');
-  const [cwd, setCwd] = useState('/'); // tracked client-side so cd persists + shows
+  const [sentLines, setSentLines] = useState<string[]>([]);
+  const [recall, setRecall] = useState<number | null>(null); // index into sentLines while browsing with ↑/↓
   const [log, setLog] = useState<LogLine[]>([]);
   const seqRef = useRef(0);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -469,36 +476,42 @@ function ConsoleTab({ id, running, containerId }: { id: string; running: boolean
     if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
   }, [log]);
 
-  // Run the command via real `docker exec` (#68). Each call is a fresh `sh -c`, so
-  // we prepend `cd <cwd> &&` to make the tracked working directory stick, and treat
-  // `cd` specially: run it, then read back `pwd` to update the prompt. A full
-  // persistent PTY is #71.
+  // What is typed goes to the server process itself — its stdin, as on its own
+  // terminal — so `op someone` reaches Minecraft. It used to run as `sh -c` in the
+  // container, which answered "op: not found"; a shell is the Terminal tab. The
+  // server's answer arrives through the log stream above, not as a reply here.
   const send = async () => {
-    const c = cmd.trim();
-    if (!c) return;
-    append(`${cwd} $ ${c}`, '#7ee787');
+    const line = cmd.trim();
+    if (!line) return;
+    append(`> ${line}`, '#7ee787');
     setCmd('');
+    setRecall(null);
+    setSentLines((h) => [...h.filter((l) => l !== line), line].slice(-CONSOLE_HISTORY));
     if (!running) {
-      append('server is not running', '#e3b341');
+      append('— the server is not running —', '#e3b341');
       return;
     }
-    // A `cd` (alone or with a target): resolve the new directory and update cwd.
-    const cdMatch = /^cd(\s+(.*))?$/.exec(c);
     try {
-      if (cdMatch) {
-        const target = (cdMatch[2] ?? '').trim();
-        const r = await execCommand(id, `cd ${shQuote(cwd)} && cd ${target ? shQuote(target) : ''} && pwd`);
-        if (r.exitCode === 0) setCwd(r.stdout.trim() || '/');
-        else append((r.stderr || `cd: ${target}: no such directory`).replace(/\n$/, ''), '#f85149');
-        return;
-      }
-      const { stdout, stderr, exitCode } = await execCommand(id, `cd ${shQuote(cwd)} && ${c}`);
-      const out = (stdout + (stderr ? (stdout ? '\n' : '') + stderr : '')).replace(/\n$/, '');
-      if (out) for (const line of out.split('\n')) append(line, exitCode === 0 ? '#c9d1d9' : '#f85149');
-      if (exitCode !== 0) append(`exit code ${exitCode}`, '#e3b341');
+      await sendConsoleLine(id, line);
     } catch (e) {
-      append(e instanceof Error ? e.message : 'command failed', '#f85149');
+      if (e instanceof ApiError && e.body?.code === 'no-stdin') {
+        append('— this server was created before console input existed: stop and start it once, then try again —', '#e3b341');
+      } else {
+        append(`— not sent: ${e instanceof Error ? e.message : 'the node agent could not be reached'} —`, '#f85149');
+      }
     }
+  };
+
+  // ↑/↓ walk back through what was sent, like a shell's history.
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') return void send();
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    if (!sentLines.length) return;
+    e.preventDefault();
+    const last = sentLines.length - 1;
+    const next = e.key === 'ArrowUp' ? (recall === null ? last : Math.max(0, recall - 1)) : recall === null ? null : recall + 1 > last ? null : recall + 1;
+    setRecall(next);
+    setCmd(next === null ? '' : sentLines[next]);
   };
 
   return (
@@ -521,11 +534,10 @@ function ConsoleTab({ id, running, containerId }: { id: string; running: boolean
         ))}
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-        <span className="mono" title={cwd} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 10px', maxWidth: 220, color: 'var(--color-text-subtle)', border: '1px solid var(--color-border-strong)', borderRight: 'none', borderRadius: 'var(--radius) 0 0 var(--radius)', background: 'var(--color-surface)', fontSize: '.8rem', whiteSpace: 'nowrap', overflow: 'hidden' }}>
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', direction: 'rtl' }}>{cwd}</span>
-          <span style={{ color: 'var(--color-primary)' }}>$</span>
+        <span className="mono" aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', padding: '0 10px', color: 'var(--color-primary)', border: '1px solid var(--color-border-strong)', borderRight: 'none', borderRadius: 'var(--radius) 0 0 var(--radius)', background: 'var(--color-surface)', fontSize: '.85rem' }}>
+          &gt;
         </span>
-        <input className="input mono" value={cmd} onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void send()} placeholder="run a shell command (ls, ps, cat logs/…) and press Enter" style={{ borderLeft: 'none', borderRadius: 0, fontSize: '.85rem' }} />
+        <input className="input mono" aria-label="Console command" autoComplete="off" spellCheck={false} value={cmd} onChange={(e) => setCmd(e.target.value)} onKeyDown={onKeyDown} placeholder="a server command (say hello, op name, list…) — a shell is in the Terminal tab" style={{ borderLeft: 'none', borderRadius: 0, fontSize: '.85rem' }} />
         <button className="btn btn--primary" data-ripple onClick={() => void send()} style={{ borderRadius: '0 var(--radius) var(--radius) 0' }}>Send</button>
       </div>
     </>
@@ -676,7 +688,7 @@ function FilesTab({ id, running }: { id: string; running: boolean }) {
           </div>
         ))}
         {!loading && entries.length === 0 && !error && <div className="empty">This folder is empty.</div>}
-        {loading && <div className="empty">Loading…</div>}
+        {loading && <Loading />}
       </div>
     </>
   );
@@ -1116,7 +1128,7 @@ function ActivityTab({ id }: { id: string }) {
       </strong>
       {error && <p role="alert" className="alert alert--error" style={{ marginBottom: 12 }}>{error}</p>}
       {events === null ? (
-        <div className="card" style={{ padding: 22 }}><div className="empty">Loading…</div></div>
+        <Loading />
       ) : events.length === 0 ? (
         <div className="card" style={{ padding: 22 }}><div className="empty">Nothing has happened to this server yet.</div></div>
       ) : (
@@ -1144,13 +1156,17 @@ function ActivityTab({ id }: { id: string }) {
 }
 
 // ── Schedules — real cron tasks run by the orchestrator (#111) ──────────────
+/** "Every day at 04:00 (Europe/Brussels)", or the cron itself for anything the picker would not make. */
+function scheduleSummary(s: ServerSchedule) {
+  const zone = (s.timezone || 'UTC').replace(/_/g, ' ');
+  const said = describeCron(s.cron);
+  return said ? `${said} (${zone})` : <><span className="mono muted">{s.cron}</span> ({zone})</>;
+}
+
 function SchedulesTab({ id }: { id: string }) {
   const { toast } = useToast();
   const [schedules, setSchedules] = useState<ServerSchedule[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [cron, setCron] = useState('0 4 * * *');
-  const [action, setAction] = useState<ScheduleAction>('backup');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -1166,21 +1182,20 @@ function SchedulesTab({ id }: { id: string }) {
     void load();
   }, [load]);
 
-  const create = async () => {
-    if (!name.trim()) return toast('Give the schedule a name', 'error', 'Schedule');
+  const create = async (input: NewSchedule): Promise<boolean> => {
     setBusy(true);
     try {
-      await createSchedule(id, { name: name.trim(), cron: cron.trim(), action });
+      await createSchedule(id, input);
       toast('Schedule created', 'success', 'Schedule');
-      setName('');
       await load();
+      return true;
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Create failed', 'error', 'Schedule');
+      return false;
     } finally {
       setBusy(false);
     }
   };
-
   const toggle = async (s: ServerSchedule) => {
     try {
       await updateSchedule(id, s.id, { enabled: !s.enabled });
@@ -1211,28 +1226,10 @@ function SchedulesTab({ id }: { id: string }) {
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
-        <strong style={{ fontSize: '.92rem' }}>Schedules<InfoHint text="Recurring tasks the orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week, UTC). Actions: restart the server, or snapshot a backup." label="Schedules help" /></strong>
+        <strong style={{ fontSize: '.92rem' }}>Schedules<InfoHint text="Recurring tasks: back the server up, restart it, or update its image. Times are in the time zone you pick — your own by default — and stay put when the clocks change." label="Schedules help" /></strong>
       </div>
 
-      <div className="card" style={{ padding: 16, marginBottom: 16, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-        <label style={{ flex: '1 1 140px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Name</span>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nightly backup" />
-        </label>
-        <label style={{ flex: '1 1 120px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Cron (UTC)</span>
-          <input className="input mono" value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 4 * * *" />
-        </label>
-        <div>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Action</span>
-          <div style={{ display: 'flex', gap: 6 }}>
-            {(['backup', 'restart', 'update'] as ScheduleAction[]).map((a) => (
-              <button key={a} type="button" data-ripple onClick={() => setAction(a)} className={`opt${action === a ? ' is-active' : ''}`} style={{ textTransform: 'capitalize' }}>{a}</button>
-            ))}
-          </div>
-        </div>
-        <button className="btn btn--primary btn--sm" data-ripple data-burst="primary" onClick={create} disabled={busy} style={{ minHeight: 40 }}>New schedule</button>
-      </div>
+      <ScheduleForm busy={busy} onCreate={create} />
 
       {error && <p role="alert" className="alert alert--error" style={{ marginBottom: 12 }}>{error}</p>}
       <div className="stack">
@@ -1244,7 +1241,7 @@ function SchedulesTab({ id }: { id: string }) {
                 <span style={{ fontSize: '.72rem', fontWeight: 600, color: s.enabled ? 'var(--color-success)' : 'var(--color-text-subtle)' }}>{s.enabled ? 'active' : 'paused'}</span>
               </div>
               <div className="subtle" style={{ fontSize: '.8rem' }}>
-                <span className="mono muted">{s.cron}</span> · {s.action}{s.lastRunAt ? ` · last run ${new Date(s.lastRunAt).toLocaleString()}` : ''}
+                {scheduleSummary(s)} · {s.action}{s.lastRunAt ? ` · last run ${new Date(s.lastRunAt).toLocaleString()}` : ''}
               </div>
             </div>
             <button className="btn btn--secondary btn--sm" data-ripple onClick={() => runNow(s)}>Run now</button>

@@ -3,7 +3,8 @@
 // index.ts) — the dashboard renders them live (#67/#72).
 
 export interface ContainerStats {
-  cpuPercent: number; // 0–100 across all the container's online CPUs
+  cpuPercent: number; // percent of one CPU core, like `docker stats`: 150 = one and a half cores busy
+  onlineCpus: number; // CPUs the container can use, so cpuPercent / 100 of them are busy
   memUsedMb: number; // resident memory (usage minus page cache)
   memLimitMb: number; // the container's memory limit (host total if unbounded)
   memPercent: number; // memUsed / memLimit, 0–100
@@ -29,7 +30,8 @@ const round1 = (n: number): number => Math.round(n * 10) / 10;
 
 /**
  * Derive `ContainerStats` from a single Docker stats sample. CPU% is the usual
- * delta-over-delta formula (container CPU time / system CPU time × online CPUs);
+ * delta-over-delta formula (container CPU time / system CPU time × online CPUs),
+ * per core as `docker stats` shows it — two busy cores is 200;
  * memory subtracts page cache so it reflects the working set. Missing or
  * out-of-order counters yield 0 rather than NaN/negatives.
  */
@@ -55,6 +57,7 @@ export function parseDockerStats(s: DockerStatsSample): ContainerStats {
 
   return {
     cpuPercent,
+    onlineCpus: cpus,
     memUsedMb: round1(memUsed / 1024 / 1024),
     memLimitMb: round1(memLimit / 1024 / 1024),
     memPercent,

@@ -299,6 +299,8 @@ export interface ServerScheduleRecord {
   deploymentId: string;
   name: string;
   cron: string;
+  /** IANA time zone the cron is read in (`Europe/Brussels`); `UTC` for schedules made before it existed. */
+  timezone: string;
   action: string;
   enabled: boolean;
   lastRunAt: string | null;
@@ -309,6 +311,7 @@ export interface CreateServerScheduleInput {
   deploymentId: string;
   name: string;
   cron: string;
+  timezone?: string;
   action: string;
   enabled?: boolean;
 }
@@ -316,6 +319,7 @@ export interface CreateServerScheduleInput {
 export interface UpdateServerScheduleInput {
   name?: string;
   cron?: string;
+  timezone?: string;
   action?: string;
   enabled?: boolean;
   lastRunAt?: string | null;

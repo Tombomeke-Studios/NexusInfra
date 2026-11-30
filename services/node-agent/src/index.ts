@@ -2,7 +2,7 @@ import os from 'os';
 import { createServer } from 'http';
 import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
+import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive, SSE_KEEP_ALIVE } from 'shared';
 import { requireInternalToken, upgradeAuthorized } from './internalAuth.js';
 import { DockerodeRuntime } from './runtime.js';
 import { createAgent } from './agent.js';
@@ -10,6 +10,7 @@ import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
 import { createBackupRouter } from './bkRoutes.js';
 import { createExecRouter } from './execRoutes.js';
+import { createConsoleRouter } from './consoleRoutes.js';
 import { createImportRouter, importRoot } from './imports.js';
 import { createDataRouter } from './volumes.js';
 import { createDiskUsageCache, createDiskUsageRouter } from './diskUsage.js';
@@ -137,7 +138,13 @@ app.get('/logs/:containerId', (req, res) => {
     'X-Accel-Buffering': 'no',
   });
   const stop = runtime.logs(req.params.containerId, (line) => res.write(`data: ${line.replace(/\n/g, ' ')}\n\n`));
-  req.on('close', () => stop());
+  // A quiet container sends nothing for minutes; the orchestrator's fetch gives up
+  // on a body that stalls for 300 s (shared/src/keepAlive.ts).
+  const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+  req.on('close', () => {
+    stopKeepAlive();
+    stop();
+  });
 });
 
 // ── HTTP: container resource stats stream (SSE) ───────────────────────────────
@@ -151,7 +158,13 @@ app.get('/stats/:containerId', (req, res) => {
     'X-Accel-Buffering': 'no',
   });
   const stop = runtime.stats(req.params.containerId, (stats) => res.write(`data: ${JSON.stringify(stats)}\n\n`));
-  req.on('close', () => stop());
+  // A quiet container sends nothing for minutes; the orchestrator's fetch gives up
+  // on a body that stalls for 300 s (shared/src/keepAlive.ts).
+  const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+  req.on('close', () => {
+    stopKeepAlive();
+    stop();
+  });
 });
 
 // ── HTTP: container file management (#108) ────────────────────────────────────
@@ -166,6 +179,8 @@ app.use(createBackupRouter(runtime));
 
 // ── HTTP: console (#68) — one-shot command exec in a container ────────────────
 app.use(createExecRouter(runtime));
+// Console input — a line to the server process's stdin, like its own terminal.
+app.use(createConsoleRouter(runtime));
 
 // Directory imports (#268) — off unless IMPORT_ROOT is set on this node. The
 // Orchestrator asks here before creating a deployment, because only this process

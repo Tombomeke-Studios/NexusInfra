@@ -4,6 +4,7 @@ import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { formatRelative } from '../format';
+import { Loading } from '../components/Loading';
 
 // Users (#222) — the administrator's view of who can sign in, and how somebody
 // new gets an account.
@@ -161,7 +162,7 @@ export function Users() {
       <strong style={{ display: 'block', fontSize: '.95rem', marginBottom: 12 }}>{users?.length ?? 0} accounts</strong>
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {users === null ? (
-          <div className="empty">Loading…</div>
+          <Loading />
         ) : users.length === 0 ? (
           <div className="empty">No accounts to show.</div>
         ) : (

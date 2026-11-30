@@ -19,6 +19,7 @@ import { IconStop, IconRestart, IconPlay } from '../components/Icons';
 import { useToast } from '../components/Toast';
 import { formatLimits, formatRelative, isGameServer, shortId } from '../format';
 import { can, ROLE_LABELS, type ServerRole } from '../permissions';
+import { Loading } from '../components/Loading';
 
 // Servers: the live list of deployments. It polls the Orchestrator so status
 // transitions (pending → running → stopped/crashed) show up on their own.
@@ -299,7 +300,7 @@ export function Servers() {
 
       {!deployments ? (
         <div className="table-wrap">
-          <div className="empty">Loading…</div>
+          <Loading />
         </div>
       ) : deployments.length === 0 ? (
         <div className="table-wrap">

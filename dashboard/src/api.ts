@@ -977,7 +977,10 @@ export function deleteDeployment(id: string): Promise<void> {
 
 /** Live per-container resource stats — the dashboard renders these live (#72). */
 export interface ContainerStats {
+  /** Percent of one core, as `docker stats` shows it: 150 = one and a half cores busy. */
   cpuPercent: number;
+  /** CPUs the container can use. Absent from an agent older than this field. */
+  onlineCpus?: number;
   memUsedMb: number;
   memLimitMb: number;
   memPercent: number;
@@ -1171,6 +1174,8 @@ export interface ServerSchedule {
   deploymentId: string;
   name: string;
   cron: string;
+  /** IANA time zone the cron is read in; `UTC` for a schedule made before time zones. */
+  timezone?: string;
   action: string;
   enabled: boolean;
   lastRunAt: string | null;
@@ -1181,11 +1186,11 @@ export function listSchedules(id: string): Promise<ServerSchedule[]> {
   return request(`/deployments/${id}/schedules`);
 }
 
-export function createSchedule(id: string, input: { name: string; cron: string; action: ScheduleAction }): Promise<ServerSchedule> {
+export function createSchedule(id: string, input: { name: string; cron: string; action: ScheduleAction; timezone?: string }): Promise<ServerSchedule> {
   return request(`/deployments/${id}/schedules`, { method: 'POST', body: JSON.stringify(input) });
 }
 
-export function updateSchedule(id: string, sid: string, patch: Partial<{ name: string; cron: string; action: ScheduleAction; enabled: boolean }>): Promise<ServerSchedule> {
+export function updateSchedule(id: string, sid: string, patch: Partial<{ name: string; cron: string; action: ScheduleAction; enabled: boolean; timezone: string }>): Promise<ServerSchedule> {
   return request(`/deployments/${id}/schedules/${sid}`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
@@ -1260,6 +1265,16 @@ export interface ExecResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+}
+
+/**
+ * Type a line into the server process's own console (its stdin) — `op someone`
+ * on a game server. The answer arrives in the log stream, like on the server's
+ * own terminal. Refused with `code: 'no-stdin'` for a server created before
+ * console input existed; a stop and start fixes that.
+ */
+export function sendConsoleLine(id: string, line: string): Promise<{ sent: true }> {
+  return request(`/deployments/${id}/console`, { method: 'POST', body: JSON.stringify({ line }) });
 }
 
 /** Run a one-shot command in the running container and return its output. */

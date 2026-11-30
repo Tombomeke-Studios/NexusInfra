@@ -6,6 +6,8 @@ import { InfoHint } from '../components/InfoHint';
 import { StatusBadge } from '../components/StatusBadge';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
+import { Loading } from '../components/Loading';
+import { nodeCpuCard, nodeMemoryCard, diskCard, type StatCard } from '../statsView';
 
 // Node detail (#125): a per-node view with live CPU/RAM meters, a session-scoped
 // resource-history sparkline, the deployments hosted on it, and deregister. History
@@ -14,8 +16,6 @@ const HISTORY = 60; // samples kept (~2 min at the 2s poll)
 
 const cpuOf = (n: NodeView) => Math.round(n.cpuPercent ?? 0);
 const ramOf = (n: NodeView) => (n.ramUsedMb != null && n.ramTotalMb ? Math.round((n.ramUsedMb / n.ramTotalMb) * 100) : 0);
-// Null when the node cannot measure its disk — rendered as unknown, not 0% (#276).
-const diskOf = (n: NodeView) => (n.diskUsedGb != null && n.diskTotalGb ? Math.round((n.diskUsedGb / n.diskTotalGb) * 100) : null);
 
 export function NodeDetail() {
   const { id = '' } = useParams();
@@ -69,7 +69,7 @@ export function NodeDetail() {
   };
 
   if (error) return <div className="page"><p role="alert" className="alert alert--error">{error}</p></div>;
-  if (!loaded) return <div className="page"><div className="empty">Loading…</div></div>;
+  if (!loaded) return <div className="page"><Loading /></div>;
   if (!node) return <div className="page"><div className="empty">Node not found.</div></div>;
 
   return (
@@ -90,10 +90,11 @@ export function NodeDetail() {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12, marginBottom: 24 }}>
-        <StatBox label="CPU" value={`${cpuOf(node)}%`} />
-        <StatBox label="Memory" value={`${ramOf(node)}%`} />
-        <StatBox label="Disk" value={diskOf(node) != null ? `${diskOf(node)}%` : '—'} />
-        <StatBox label="Servers" value={String(deps.length)} />
+        <StatBox label="CPU" card={nodeCpuCard(node.cpuPercent, node.cpuCores)} />
+        <StatBox label="Memory" card={nodeMemoryCard(node.ramUsedMb, node.ramTotalMb)} />
+        {/* Unknown, not empty, when the node cannot measure its disk (#276). */}
+        <StatBox label="Disk" card={diskCard(node.diskUsedGb, node.diskTotalGb)} />
+        <StatBox label="Servers" card={{ value: String(deps.length) }} />
       </div>
 
       <div className="card" style={{ padding: '18px 20px', marginBottom: 24 }}>
@@ -300,11 +301,12 @@ function DiskByServer({ nodeId }: { nodeId: string }) {
   );
 }
 
-function StatBox({ label, value }: { label: string; value: string }) {
+function StatBox({ label, card }: { label: string; card: StatCard }) {
   return (
     <div style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: '13px 16px' }}>
       <div style={{ fontSize: '.74rem', textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--color-text-subtle)', marginBottom: 4 }}>{label}</div>
-      <div className="tnum" style={{ fontSize: '1.3rem', fontWeight: 700 }}>{value}</div>
+      <div className="tnum" style={{ fontSize: '1.3rem', fontWeight: 700 }}>{card.value}</div>
+      {card.note && <div className="tnum subtle" style={{ fontSize: '.78rem', marginTop: 2 }}>{card.note}</div>}
     </div>
   );
 }

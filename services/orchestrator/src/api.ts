@@ -1,9 +1,9 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, publishRabbitEvent, type EventEnvelope, type NexusInfraEvent } from 'shared';
+import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, publishRabbitEvent, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
 import { generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
-import { isValidCron } from './cron.js';
+import { isValidCron, isValidTimeZone } from './cron.js';
 import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
@@ -1309,10 +1309,19 @@ export function createApiRouter(deps: ApiDeps): Router {
     });
 
     const controller = new AbortController();
-    req.on('close', () => controller.abort());
+    // A quiet server logs nothing for minutes; without this a proxy in front
+    // (Cloudflare: 100 s) closes the stream as idle (shared/src/keepAlive.ts).
+    const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+    req.on('close', () => {
+      stopKeepAlive();
+      controller.abort();
+    });
     try {
       const upstream = await agentFetch(`${agentUrl}/${kind}/${target.containerId}`, { signal: controller.signal });
-      if (!upstream.body) return res.end();
+      if (!upstream.body) {
+        stopKeepAlive();
+        return res.end();
+      }
       const reader = upstream.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
@@ -1322,6 +1331,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     } catch {
       // client disconnected or upstream closed
     }
+    stopKeepAlive();
     res.end();
   };
 
@@ -1376,6 +1386,12 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // ── Console (#68) — run a one-shot command in the running container ─────────
   router.post('/deployments/:id/exec', requirePermission('console.exec'), (req, res) => withContainer(req, res, (c, a) => agentFetch(`${a}/exec/${c}`, asJson('POST', req.body))));
+  // A line typed into the server process itself (stdin) — `op someone` on a game
+  // server — where /exec runs a shell. Same permission: whoever may run commands in
+  // the container may type into its console. The agent checks the line.
+  router.post('/deployments/:id/console', requirePermission('console.exec'), (req, res) =>
+    withContainer(req, res, (c, a) => agentFetch(`${a}/console/${c}`, asJson('POST', { line: (req.body ?? {}).line })))
+  );
 
   // ── Managed databases (#109) ────────────────────────────────────────────────
   // A database is its own engine container the owning node starts, with generated
@@ -1541,21 +1557,23 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.post('/deployments/:id/schedules', requirePermission('schedule.manage'), async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
-    const { name, cron, action, enabled } = req.body ?? {};
+    const { name, cron, action, enabled, timezone } = req.body ?? {};
     if (typeof name !== 'string' || !name) return res.status(400).json({ error: 'name is required' });
     if (typeof cron !== 'string' || !isValidCron(cron)) return res.status(400).json({ error: 'a valid 5-field cron expression is required' });
     if (!SCHEDULE_ACTIONS.includes(action)) return res.status(400).json({ error: 'action must be restart, backup or update' });
-    const schedule = await repo.createSchedule({ deploymentId: detail.id, name, cron, action, enabled: enabled !== false });
+    if (timezone !== undefined && !isValidTimeZone(timezone)) return res.status(400).json({ error: 'timezone must be an IANA time zone, like Europe/Brussels' });
+    const schedule = await repo.createSchedule({ deploymentId: detail.id, name, cron, action, enabled: enabled !== false, timezone });
     return res.status(201).json(schedule);
   });
 
   router.patch('/deployments/:id/schedules/:sid', requirePermission('schedule.manage'), async (req: Request, res: Response) => {
     const s = await repo.getSchedule(req.params.sid);
     if (!s || s.deploymentId !== req.params.id) return res.status(404).json({ error: 'schedule not found' });
-    const { name, cron, action, enabled } = req.body ?? {};
+    const { name, cron, action, enabled, timezone } = req.body ?? {};
     if (cron !== undefined && (typeof cron !== 'string' || !isValidCron(cron))) return res.status(400).json({ error: 'invalid cron expression' });
     if (action !== undefined && !SCHEDULE_ACTIONS.includes(action)) return res.status(400).json({ error: 'action must be restart, backup or update' });
-    const updated = await repo.updateSchedule(s.id, { name, cron, action, enabled });
+    if (timezone !== undefined && !isValidTimeZone(timezone)) return res.status(400).json({ error: 'timezone must be an IANA time zone, like Europe/Brussels' });
+    const updated = await repo.updateSchedule(s.id, { name, cron, action, enabled, timezone });
     return res.json(updated);
   });
 

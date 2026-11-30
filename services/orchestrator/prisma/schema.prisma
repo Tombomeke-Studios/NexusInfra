@@ -213,6 +213,8 @@ model ServerSchedule {
   deploymentId String
   name         String
   cron         String
+  /// The IANA time zone the cron is read in, so 04:00 stays 04:00 across DST.
+  timezone     String     @default("UTC")
   action       String
   enabled      Boolean    @default(true)
   lastRunAt    DateTime?

@@ -140,6 +140,15 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect(claims.filter(Boolean)).toHaveLength(1);
   });
 
+  it('keeps a schedule\'s time zone, and reads older ones as UTC', async () => {
+    const id = await server('tz');
+    const old = await repo.createSchedule({ deploymentId: id, name: 'old', cron: '0 4 * * *', action: 'backup' });
+    expect(old.timezone).toBe('UTC');
+    const local = await repo.createSchedule({ deploymentId: id, name: 'local', cron: '0 4 * * *', action: 'backup', timezone: 'Europe/Brussels' });
+    expect((await repo.getSchedule(local.id))?.timezone).toBe('Europe/Brussels');
+    expect((await repo.updateSchedule(local.id, { timezone: 'Asia/Tokyo' }))?.timezone).toBe('Asia/Tokyo');
+  });
+
   it('deletes a server and every child row in one go', async () => {
     const id = await server('doomed');
     await repo.appendDeploymentEvent(id, 'created', 'x');

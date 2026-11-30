@@ -57,6 +57,14 @@ describe('NodeDetail', () => {
     expect(screen.queryByText('elsewhere')).toBeNull();
   });
 
+  it('shows memory and disk as amounts, not only percentages', async () => {
+    renderAt('node-1');
+    expect(await screen.findByText('2 GB / 4 GB')).toBeInTheDocument();
+    expect(screen.getByText('20 GB / 100 GB')).toBeInTheDocument();
+    // No core count reported: the CPU figure stays a share of the machine.
+    expect(screen.getByText('of the machine')).toBeInTheDocument();
+  });
+
   it('renders a not-found state for an unknown node', async () => {
     renderAt('ghost');
     expect(await screen.findByText('Node not found.')).toBeInTheDocument();
