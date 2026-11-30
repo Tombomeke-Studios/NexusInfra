@@ -8,6 +8,7 @@ const base: ServerScheduleRecord = {
   deploymentId: 'dep-1',
   name: 'Nightly',
   cron: '0 4 * * *',
+  timezone: 'UTC',
   action: 'backup',
   enabled: true,
   lastRunAt: null,
@@ -76,5 +77,34 @@ describe('tickSchedules', () => {
     const ran = await tickSchedules(repo, at4am, flaky);
     expect(ran).toHaveLength(2);
     expect(calls).toEqual(['backup:ok']); // the backup still ran
+  });
+});
+
+// Schedules used to run on UTC only, so "04:00" in the panel was 05:00 or 06:00
+// in Brussels depending on the season.
+describe('selectDue in a time zone', () => {
+  const brussels: ServerScheduleRecord = { ...base, timezone: 'Europe/Brussels' };
+
+  it('fires at 04:00 Brussels time in summer and in winter', () => {
+    expect(selectDue([brussels], new Date('2026-07-24T02:00:00Z'))).toHaveLength(1); // CEST, UTC+2
+    expect(selectDue([brussels], new Date('2026-01-15T03:00:00Z'))).toHaveLength(1); // CET, UTC+1
+    expect(selectDue([brussels], new Date('2026-07-24T04:00:00Z'))).toHaveLength(0); // 06:00 there
+  });
+
+  it('runs once when daylight saving ends and 02:30 happens twice', () => {
+    const twoThirty: ServerScheduleRecord = { ...brussels, cron: '30 2 * * *' };
+    // 25 Oct 2026: 02:30 CEST is 00:30Z, then the clock goes back and 02:30 CET is 01:30Z.
+    const first = new Date('2026-10-25T00:30:00Z');
+    const second = new Date('2026-10-25T01:30:00Z');
+    expect(selectDue([twoThirty], first)).toHaveLength(1);
+    const ran = { ...twoThirty, lastRunAt: first.toISOString() };
+    expect(selectDue([ran], second)).toHaveLength(0);
+    // And the next day it runs again.
+    expect(selectDue([ran], new Date('2026-10-26T01:30:00Z'))).toHaveLength(1);
+  });
+
+  it('treats a schedule from before time zones as UTC', () => {
+    const old = { ...base, timezone: '' };
+    expect(selectDue([old], at4am)).toHaveLength(1);
   });
 });

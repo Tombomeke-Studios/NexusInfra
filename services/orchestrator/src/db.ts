@@ -315,6 +315,7 @@ function toScheduleRecord(s: PrismaSchedule): ServerScheduleRecord {
     deploymentId: s.deploymentId,
     name: s.name,
     cron: s.cron,
+    timezone: s.timezone,
     action: s.action,
     enabled: s.enabled,
     lastRunAt: iso(s.lastRunAt),
@@ -1075,6 +1076,7 @@ export class PrismaRepository implements Repository {
       data: {
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.cron !== undefined ? { cron: patch.cron } : {}),
+        ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
         ...(patch.action !== undefined ? { action: patch.action } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
         ...(patch.lastRunAt !== undefined ? { lastRunAt: patch.lastRunAt ? new Date(patch.lastRunAt) : null } : {}),

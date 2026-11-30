@@ -1122,6 +1122,15 @@ describe('deployment API', () => {
     const make = await request(schedApp).post(`/deployments/${created.body.id}/schedules`).send({ name: 'Nightly', cron: '0 4 * * *', action: 'backup' });
     expect(make.status).toBe(201);
     expect(make.body.enabled).toBe(true);
+    expect(make.body.timezone).toBe('UTC'); // no zone given: UTC, as before
+
+    // A schedule in a time zone; an unknown zone is refused.
+    expect((await request(schedApp).post(`/deployments/${created.body.id}/schedules`).send({ name: 'x', cron: '0 4 * * *', action: 'backup', timezone: 'Mars/Olympus' })).status).toBe(400);
+    const local = await request(schedApp).post(`/deployments/${created.body.id}/schedules`).send({ name: 'Local', cron: '0 4 * * *', action: 'backup', timezone: 'Europe/Brussels' });
+    expect(local.body.timezone).toBe('Europe/Brussels');
+    expect((await request(schedApp).patch(`/deployments/${created.body.id}/schedules/${local.body.id}`).send({ timezone: 'America/New_York' })).body.timezone).toBe('America/New_York');
+    expect((await request(schedApp).patch(`/deployments/${created.body.id}/schedules/${local.body.id}`).send({ timezone: 'nope' })).status).toBe(400);
+    await request(schedApp).delete(`/deployments/${created.body.id}/schedules/${local.body.id}`);
 
     // Toggle off via PATCH.
     const patched = await request(schedApp).patch(`/deployments/${created.body.id}/schedules/${make.body.id}`).send({ enabled: false });

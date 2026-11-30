@@ -3,7 +3,7 @@ import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepA
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
 import { generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
-import { isValidCron } from './cron.js';
+import { isValidCron, isValidTimeZone } from './cron.js';
 import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
@@ -1557,21 +1557,23 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.post('/deployments/:id/schedules', requirePermission('schedule.manage'), async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
-    const { name, cron, action, enabled } = req.body ?? {};
+    const { name, cron, action, enabled, timezone } = req.body ?? {};
     if (typeof name !== 'string' || !name) return res.status(400).json({ error: 'name is required' });
     if (typeof cron !== 'string' || !isValidCron(cron)) return res.status(400).json({ error: 'a valid 5-field cron expression is required' });
     if (!SCHEDULE_ACTIONS.includes(action)) return res.status(400).json({ error: 'action must be restart, backup or update' });
-    const schedule = await repo.createSchedule({ deploymentId: detail.id, name, cron, action, enabled: enabled !== false });
+    if (timezone !== undefined && !isValidTimeZone(timezone)) return res.status(400).json({ error: 'timezone must be an IANA time zone, like Europe/Brussels' });
+    const schedule = await repo.createSchedule({ deploymentId: detail.id, name, cron, action, enabled: enabled !== false, timezone });
     return res.status(201).json(schedule);
   });
 
   router.patch('/deployments/:id/schedules/:sid', requirePermission('schedule.manage'), async (req: Request, res: Response) => {
     const s = await repo.getSchedule(req.params.sid);
     if (!s || s.deploymentId !== req.params.id) return res.status(404).json({ error: 'schedule not found' });
-    const { name, cron, action, enabled } = req.body ?? {};
+    const { name, cron, action, enabled, timezone } = req.body ?? {};
     if (cron !== undefined && (typeof cron !== 'string' || !isValidCron(cron))) return res.status(400).json({ error: 'invalid cron expression' });
     if (action !== undefined && !SCHEDULE_ACTIONS.includes(action)) return res.status(400).json({ error: 'action must be restart, backup or update' });
-    const updated = await repo.updateSchedule(s.id, { name, cron, action, enabled });
+    if (timezone !== undefined && !isValidTimeZone(timezone)) return res.status(400).json({ error: 'timezone must be an IANA time zone, like Europe/Brussels' });
+    const updated = await repo.updateSchedule(s.id, { name, cron, action, enabled, timezone });
     return res.json(updated);
   });
 
