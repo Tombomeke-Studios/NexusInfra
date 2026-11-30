@@ -1259,3 +1259,142 @@ a.appbar__brand:focus-visible {
 .btn--danger-solid:hover:not(:disabled) {
   filter: brightness(1.08);
 }
+
+/* ── Teams page ─────────────────────────────────────────────────────────── */
+/* The list of teams: one row per team with its figures, the open one marked. */
+.team-list {
+  list-style: none;
+  margin: 0 0 var(--space-5);
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.team-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.team-list__item:hover {
+  background: var(--color-surface-2);
+}
+.team-list__item.is-active {
+  background: var(--color-primary-soft);
+}
+.team-list__item:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+.team-list__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.team-list__name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-list__meta {
+  color: var(--color-text-subtle);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.team-detail__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+.team-detail__name {
+  font-size: 1.15rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.team-detail__section {
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-subtle);
+  margin: var(--space-5) 0 var(--space-2);
+}
+.team-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-border);
+}
+.team-row:first-child {
+  border-top: 0;
+}
+.team-row__avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+.team-row__title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-row__link {
+  color: var(--color-text);
+  text-decoration: none;
+}
+.team-row__link:hover,
+.team-row__link:focus-visible {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+/* Destructive actions, set apart from the everyday controls. */
+.danger-zone {
+  margin-top: var(--space-6);
+  padding: var(--space-4);
+  border: 1px solid var(--color-danger-soft);
+  border-radius: var(--radius-lg);
+}
+.danger-zone__title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-danger);
+  margin: 0 0 var(--space-3);
+}
+.danger-zone__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+.danger-zone__row p {
+  margin: 2px 0 0;
+  font-size: 0.82rem;
+}
