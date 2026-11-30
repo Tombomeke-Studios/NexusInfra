@@ -12,8 +12,17 @@
 # value FinVault uses — that key derives the encryption for event payloads, so
 # the two platforms cannot read each other's events without it.
 
+# Every container's log is capped (10 MB × 3 files) — Docker's default json-file
+# log grows without limit, on the same disk as everything else.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
 services:
   rabbitmq:
+    logging: *logging
     image: rabbitmq:3-management-alpine
     container_name: nexusinfra-rabbitmq
     restart: unless-stopped
@@ -30,6 +39,7 @@ services:
       - '${BROKER_BIND:-127.0.0.1}:${BROKER_PORT:-5672}:5672'
 
   control-room:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/control-room:${NEXUSINFRA_VERSION:-hosted}
     container_name: nexusinfra-control-room
     restart: unless-stopped
@@ -42,6 +52,7 @@ services:
     depends_on: [rabbitmq]
 
   node-agent:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/node-agent:${NEXUSINFRA_VERSION:-hosted}
     container_name: nexusinfra-node-agent
     restart: unless-stopped
@@ -80,6 +91,7 @@ services:
   # before the orchestrator on every `up`, and the orchestrator refuses to start while any
   # migration is missing. Same database and volume as the service it serves.
   orchestrator-migrate:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/orchestrator-migrate:${NEXUSINFRA_VERSION:-hosted}
     container_name: nexusinfra-orchestrator-migrate
     environment:
@@ -93,6 +105,7 @@ services:
         required: false
 
   orchestrator:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/orchestrator:${NEXUSINFRA_VERSION:-hosted}
     container_name: nexusinfra-orchestrator
     restart: unless-stopped
@@ -149,6 +162,7 @@ services:
         condition: service_completed_successfully
 
   gateway:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/gateway:${NEXUSINFRA_VERSION:-hosted}
     container_name: nexusinfra-gateway
     restart: unless-stopped
@@ -165,6 +179,7 @@ services:
   # before the billing-bridge on every `up`, and the billing-bridge refuses to start while any
   # migration is missing. Same database and volume as the service it serves.
   billing-bridge-migrate:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/billing-bridge-migrate:${NEXUSINFRA_VERSION:-hosted}
     container_name: nexusinfra-billing-bridge-migrate
     environment:
@@ -181,6 +196,7 @@ services:
   # the monthly cycle, and drives top-ups through FinVault. There is no community
   # image of this service because there would be nothing in it.
   billing-bridge:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/billing-bridge:${NEXUSINFRA_VERSION:-hosted}
     container_name: nexusinfra-billing-bridge
     restart: unless-stopped
@@ -207,6 +223,7 @@ services:
         condition: service_completed_successfully
 
   dashboard:
+    logging: *logging
     # Built for this edition (#190): the community bundle does not contain the
     # billing UI at all, rather than hiding it.
     image: ghcr.io/tombomeke-studios/nexusinfra/dashboard:${NEXUSINFRA_VERSION:-hosted}
@@ -221,6 +238,7 @@ services:
   #   2. docker compose --profile postgres up -d
   # Moving an existing installation's data: docs/deployment.md#postgresql.
   postgres:
+    logging: *logging
     image: postgres:16-alpine
     container_name: nexusinfra-postgres
     restart: unless-stopped
@@ -244,6 +262,7 @@ services:
   #   docker compose --profile monitoring up -d   → http://localhost:${GRAFANA_PORT:-3000}
   # Set METRICS_TOKEN in .env to put /metrics behind a token; Prometheus sends it.
   prometheus:
+    logging: *logging
     image: prom/prometheus:v2.54.1
     container_name: nexusinfra-prometheus
     profiles: [monitoring]
@@ -261,6 +280,7 @@ services:
       - prometheus_data:/prometheus
 
   grafana:
+    logging: *logging
     image: grafana/grafana:11.2.0
     container_name: nexusinfra-grafana
     profiles: [monitoring]

@@ -1,29 +1,6 @@
 /* Reusable component classes built on the design tokens (index.css). Keep visual
    decisions here so pages stay markup-only. */
 
-/* ── Spotlight (glow follows cursor; wired by the interaction layer #91) ─── */
-.spotlight {
-  position: relative;
-  overflow: hidden;
-}
-.spotlight::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: radial-gradient(
-    200px circle at var(--mx, 50%) var(--my, 50%),
-    color-mix(in srgb, var(--color-primary) 16%, transparent),
-    transparent 62%
-  );
-  opacity: var(--spot, 0);
-  transition: opacity 200ms;
-}
-.spotlight > * {
-  position: relative;
-}
-
 /* Cards that lift on hover */
 .card--lift {
   transition: transform var(--transition), box-shadow var(--transition);
@@ -128,31 +105,36 @@
   pointer-events: none;
   overflow: hidden;
 }
-.cursor-aura {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 340px;
-  height: 340px;
-  margin: -170px 0 0 -170px;
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--color-primary) 22%, transparent), transparent 60%);
-  z-index: 9997;
-  pointer-events: none;
-  will-change: transform;
-  opacity: 0;
-  transition: opacity 400ms;
-}
 .app-content {
   position: relative;
   z-index: 1;
 }
 
 /* ── Layout helpers ─────────────────────────────────────────────────────── */
+/* The one page wrapper. Pick a width with a modifier rather than an inline
+   maxWidth, so pages of the same kind line up:
+     --narrow  640   single forms and settings (Account, Preferences, /new)
+     --medium  820   lists of people (Users, Teams)
+     --wide    960   reports (System, Billing)
+     (default) 1080  dashboards and detail pages
+     --full    1320  wide tables (Servers) */
 .page {
   max-width: 1080px;
   margin: 0 auto;
-  padding: var(--space-6) var(--space-5);
+  padding: var(--space-6) var(--space-5) var(--space-8);
+  animation: rise 320ms var(--ease-out) both;
+}
+.page--narrow {
+  max-width: 640px;
+}
+.page--medium {
+  max-width: 820px;
+}
+.page--wide {
+  max-width: 960px;
+}
+.page--full {
+  max-width: 1320px;
 }
 .page__head {
   display: flex;
@@ -762,6 +744,14 @@ input[type='range']::-moz-range-thumb {
 .appbar__brand svg {
   color: var(--color-primary);
 }
+a.appbar__brand {
+  text-decoration: none;
+  border-radius: var(--radius-sm, 6px);
+}
+a.appbar__brand:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
 .appbar__nav {
   display: flex;
   gap: var(--space-1);
@@ -817,6 +807,7 @@ input[type='range']::-moz-range-thumb {
    shows as overflow — which is what folds it — instead of a two-line label or a
    theme toggle squashed to a sliver. */
 .appbar:not(.appbar--compact) .appbar__menu > *,
+.appbar:not(.appbar--compact) .appbar__account > *,
 .appbar > .appbar__brand {
   flex-shrink: 0;
 }
@@ -825,6 +816,80 @@ input[type='range']::-moz-range-thumb {
 }
 .appbar .navlink {
   white-space: nowrap;
+}
+/* The account group: no box in the full bar, so it lays out as before. */
+.appbar__account {
+  display: contents;
+}
+/* Two classes, so it outranks .navlink's own size further down the file. */
+.appbar .appbar__user {
+  font-size: 0.82rem;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.appbar__user-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.appbar__user-email,
+.theme-toggle__label {
+  display: none;
+}
+/* In the phone menu the actions are a second list under a divider, and every
+   row lines up with the page links: left-aligned, same height and padding.
+   Buttons centre their content by default, which is what made Help and Sign
+   out drift to the middle while the links stayed left. */
+.appbar--compact .appbar__menu.is-open .appbar__account {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+.appbar--compact .appbar__menu.is-open .appbar__account > * {
+  justify-content: flex-start;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  background: transparent;
+  font-size: 0.92rem;
+  font-weight: 550;
+  color: var(--color-text-muted);
+}
+.appbar--compact .appbar__menu.is-open .appbar__account > *:hover {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.appbar--compact .appbar__menu.is-open .appbar__account > .navlink.active {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.appbar--compact .appbar__menu.is-open .theme-toggle {
+  gap: var(--space-2);
+}
+.appbar--compact .appbar__menu.is-open .theme-toggle__label {
+  display: inline;
+}
+.appbar--compact .appbar__menu.is-open .appbar__user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+}
+.appbar--compact .appbar__menu.is-open .appbar__user-email {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--color-text-subtle);
+}
+.appbar--compact .appbar__menu.is-open .appbar__signout {
+  margin-top: var(--space-2);
 }
 .navlink {
   padding: var(--space-2) var(--space-3);
@@ -967,6 +1032,12 @@ input[type='range']::-moz-range-thumb {
   cursor: pointer;
 }
 .name-btn:hover {
+  text-decoration: underline;
+}
+.node-card--link {
+  cursor: pointer;
+}
+.node-card--link:hover .name-btn {
   text-decoration: underline;
 }
 
