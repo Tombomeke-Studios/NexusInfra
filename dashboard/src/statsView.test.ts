@@ -13,6 +13,23 @@ describe('server stat cards', () => {
     expect(cpuCard(150, undefined)).toEqual({ value: '1.5 cores', note: '150% of one core' });
   });
 
+  // Docker reports the machine's cores; a server capped at 2 of 4 used to read "x / 4 cores".
+  it('measures CPU against the server\'s own cap when it has one', () => {
+    expect(cpuCard(100, 4, 2)).toEqual({ value: '1.0 / 2 cores', note: '50% of its limit' });
+    expect(cpuCard(75, 4, 1.5)).toEqual({ value: '0.8 / 1.5 cores', note: '50% of its limit' });
+    // A cap above what the machine has cannot be used: the machine is the limit.
+    expect(cpuCard(200, 4, 8)).toEqual({ value: '2.0 / 4 cores', note: '50% of its limit' });
+  });
+
+  it('says an uncapped server has no CPU limit, measured against the node', () => {
+    expect(cpuCard(200, 4, null)).toEqual({ value: '2.0 / 4 cores', note: 'No limit · 50% of the node' });
+  });
+
+  it('says an uncapped server has no memory limit, rather than showing the node\'s RAM as its limit', () => {
+    expect(memoryCard(1433.6, 7924, false)).toEqual({ value: '1.4 GB', note: 'No limit · node has 7.7 GB' });
+    expect(memoryCard(1433.6, 4096, true)).toEqual({ value: '1.4 GB / 4 GB', note: '35% used' });
+  });
+
   it('shows memory as used out of the limit', () => {
     expect(memoryCard(1433.6, 4096)).toEqual({ value: '1.4 GB / 4 GB', note: '35% used' });
     expect(memoryCard(512, 0)).toEqual({ value: '512 MB' });

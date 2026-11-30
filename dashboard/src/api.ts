@@ -979,10 +979,15 @@ export function deleteDeployment(id: string): Promise<void> {
 export interface ContainerStats {
   /** Percent of one core, as `docker stats` shows it: 150 = one and a half cores busy. */
   cpuPercent: number;
-  /** CPUs the container can use. Absent from an agent older than this field. */
+  /** The machine's CPUs (Docker reports the host). Absent from an agent older than this field. */
   onlineCpus?: number;
+  /** The server's CPU cap in cores; null = uncapped. Absent from an older agent. */
+  cpuLimitCores?: number | null;
   memUsedMb: number;
+  /** The server's memory cap — or the node's RAM when `memLimited` is false. */
   memLimitMb: number;
+  /** Whether `memLimitMb` is a cap on this server. Absent from an older agent. */
+  memLimited?: boolean;
   memPercent: number;
   rxKb: number;
   txKb: number;

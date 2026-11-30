@@ -4,7 +4,7 @@ import Docker from 'dockerode';
 import { Writable } from 'stream';
 import type { NodeResources, ResourceLimits } from 'shared';
 import { lineSplitter } from './logs.js';
-import { parseDockerStats, type ContainerStats } from './stats.js';
+import { limitsOf, parseDockerStats, type ContainerLimits, type ContainerStats } from './stats.js';
 import { resourceLimitsToHostConfig } from './limits.js';
 import { logConfigFor, type LogConfig } from './logConfig.js';
 import { detectCgroupSupport, withCgroupSupport, type CgroupSupport } from './cgroupSupport.js';
@@ -455,15 +455,23 @@ export class DockerodeRuntime implements ContainerRuntime {
     let stopped = false;
     let stream: NodeJS.ReadableStream | null = null;
     // Docker's stats stream is newline-delimited JSON, one sample ~every second.
+    // The caps are read once per stream: changing them recreates the container,
+    // which ends this stream. Unknown (inspect failed) leaves them out of the sample.
+    let limits: ContainerLimits | undefined;
     const splitter = lineSplitter((line) => {
       try {
-        onStats(parseDockerStats(JSON.parse(line)));
+        onStats(parseDockerStats(JSON.parse(line), limits));
       } catch {
         // Ignore a partial or non-JSON line — the next complete sample follows.
       }
     });
     container
-      .stats({ stream: true })
+      .inspect()
+      .then((info) => {
+        limits = limitsOf(info.HostConfig);
+      })
+      .catch(() => {})
+      .then(() => container.stats({ stream: true }))
       .then((s) => {
         if (stopped) {
           (s as unknown as { destroy?: () => void }).destroy?.();

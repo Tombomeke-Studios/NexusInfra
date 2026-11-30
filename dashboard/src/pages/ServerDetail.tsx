@@ -353,8 +353,8 @@ function LiveStats({ id, running, containerId, startedAt }: { id: string; runnin
 
   const mins = running && startedAt ? Math.floor((Date.now() - new Date(startedAt).getTime()) / 60000) : 0;
   const uptime = running && startedAt ? `${Math.floor(mins / 60)}h ${mins % 60}m` : '—';
-  const cpu = s ? cpuCard(s.sample.cpuPercent, s.sample.onlineCpus) : null;
-  const memory = s ? memoryCard(s.sample.memUsedMb, s.sample.memLimitMb) : null;
+  const cpu = s ? cpuCard(s.sample.cpuPercent, s.sample.onlineCpus, s.sample.cpuLimitCores) : null;
+  const memory = s ? memoryCard(s.sample.memUsedMb, s.sample.memLimitMb, s.sample.memLimited) : null;
   const network = s ? networkCard(s.netKb, s.sample.rxKb, s.sample.txKb) : null;
 
   return (
