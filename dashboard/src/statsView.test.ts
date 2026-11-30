@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cpuCard, memoryCard, networkCard } from './statsView';
+import { cpuCard, memoryCard, networkCard, nodeCpuCard, nodeMemoryCard, diskCard, committedLine, fleetUsage } from './statsView';
 
 describe('server stat cards', () => {
   it('shows CPU as cores busy out of cores available, and the share of the machine', () => {
@@ -21,5 +21,52 @@ describe('server stat cards', () => {
   it('shows the network rate with what went in and out', () => {
     expect(networkCard(12, 2048, 512)).toEqual({ value: '12 KB/s', note: 'in 2 MB · out 512 KB' });
     expect(networkCard(2048, 0, 0).value).toBe('2.0 MB/s');
+  });
+});
+
+describe('node stat cards', () => {
+  it('shows a node\'s CPU as cores busy: its figure is a share of the whole machine, not per core', () => {
+    expect(nodeCpuCard(30, 4)).toEqual({ value: '1.2 / 4 cores', note: '30% of all cores' });
+    expect(nodeCpuCard(100, 8)).toEqual({ value: '8.0 / 8 cores', note: '100% of all cores' });
+  });
+
+  it('falls back to the percentage without a core count, and to unknown without a figure', () => {
+    expect(nodeCpuCard(42.4, null)).toEqual({ value: '42%', note: 'of the machine' });
+    expect(nodeCpuCard(null, 4)).toEqual({ value: '—' });
+  });
+
+  it('shows memory and disk as used out of total', () => {
+    expect(nodeMemoryCard(2048, 4096)).toEqual({ value: '2 GB / 4 GB', note: '50% used' });
+    expect(nodeMemoryCard(null, 4096)).toEqual({ value: '—' });
+    expect(diskCard(20, 100)).toEqual({ value: '20 GB / 100 GB', note: '20% used' });
+  });
+
+  it('shows an unmeasured disk as unknown, never as empty', () => {
+    expect(diskCard(null, null)).toEqual({ value: '—' });
+    expect(diskCard(0, 0)).toEqual({ value: '—' });
+  });
+
+  it('states what is promised to servers as amounts', () => {
+    expect(committedLine({ cpuCoresCommitted: 2, cpuCoresTotal: 8, ramCommittedMb: 6144, ramTotalMb: 8192 })).toBe('2 / 8 cores · 6 GB / 8 GB');
+    expect(committedLine({ cpuCoresCommitted: 1.5, cpuCoresTotal: 4, ramCommittedMb: 0, ramTotalMb: null })).toBe('1.5 / 4 cores');
+  });
+
+  it('adds the fleet up as one machine instead of averaging percentages', () => {
+    const fleet = fleetUsage([
+      { cpuPercent: 50, cpuCores: 4, ramUsedMb: 2048, ramTotalMb: 4096 },
+      { cpuPercent: 0, cpuCores: 12, ramUsedMb: 0, ramTotalMb: 61440 },
+    ]);
+    // An average would say 25% for both.
+    expect(fleet.cpu).toEqual({ value: '2.0 / 16 cores', note: '13%', pct: 13 });
+    expect(fleet.ram).toEqual({ value: '2 GB / 64 GB', note: '3%', pct: 3 });
+  });
+
+  it('leaves out a node that has not reported, and says unknown with nothing to add', () => {
+    const fleet = fleetUsage([
+      { cpuPercent: 25, cpuCores: 4, ramUsedMb: 1024, ramTotalMb: 2048 },
+      { cpuPercent: null, cpuCores: null, ramUsedMb: null, ramTotalMb: null },
+    ]);
+    expect(fleet.cpu.value).toBe('1.0 / 4 cores');
+    expect(fleetUsage([]).ram).toEqual({ value: '—', pct: 0 });
   });
 });

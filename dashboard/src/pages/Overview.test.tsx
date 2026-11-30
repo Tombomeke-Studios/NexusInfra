@@ -93,7 +93,11 @@ describe('Overview', () => {
     );
     render(<Overview />, { wrapper: MemoryRouter });
 
-    expect(await screen.findByText('cpu 25% · ram 75%')).toBeInTheDocument();
+    // As amounts, not 25% / 75% (part 1 of the server page work).
+    expect(await screen.findByText('2 / 8 cores · 6 GB / 8 GB')).toBeInTheDocument();
+    // Live figures as amounts too: 12% of 8 cores, and the fleet adds up to the same one node.
+    expect(screen.getAllByText('1.0 / 8 cores').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('2 GB / 8 GB').length).toBeGreaterThan(0);
   });
 
   it('shows no core count for a node that has not reported one', async () => {

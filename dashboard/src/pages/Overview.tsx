@@ -6,6 +6,7 @@ import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { formatRelative } from '../format';
+import { nodeCpuCard, nodeMemoryCard, committedLine, fleetUsage } from '../statsView';
 
 // Overview — ported from the redesign: stat cards, a fleet-utilization card, a
 // grid of rich node cards (+ an add-node form) and a recent activity feed. The
@@ -122,8 +123,7 @@ export function Overview() {
 
   const cpuOf = (n: NodeView) => Math.round(n.cpuPercent ?? 0);
   const ramOf = (n: NodeView) => (n.ramUsedMb != null && n.ramTotalMb ? Math.round((n.ramUsedMb / n.ramTotalMb) * 100) : 0);
-  const avgCpu = ns.length ? Math.round(ns.reduce((a, n) => a + cpuOf(n), 0) / ns.length) : 0;
-  const avgRam = ns.length ? Math.round(ns.reduce((a, n) => a + ramOf(n), 0) / ns.length) : 0;
+  const fleet = fleetUsage(ns);
 
   const activity = ds
     .slice(0, 5)
@@ -176,17 +176,20 @@ export function Overview() {
       <div className="card" style={{ padding: '20px 22px', marginBottom: 30 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 16 }}>
           <strong style={{ fontSize: '.98rem' }}>Fleet utilization</strong>
-          <span style={{ fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>averaged across {ns.length} nodes</span>
+          <span style={{ fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>all {ns.length} nodes together</span>
         </div>
         <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
           {[
-            { label: 'CPU', pct: avgCpu },
-            { label: 'RAM', pct: avgRam },
+            { label: 'CPU', ...fleet.cpu },
+            { label: 'RAM', ...fleet.ram },
           ].map((m) => (
             <div key={m.label} style={{ flex: 1, minWidth: 220 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
                 <span style={{ fontSize: '.82rem', color: 'var(--color-text-muted)' }}>{m.label}</span>
-                <span className="tnum" style={{ fontSize: '.82rem', fontWeight: 600 }}>{m.pct}%</span>
+                <span className="tnum" style={{ fontSize: '.82rem', fontWeight: 600 }}>
+                  {m.value}
+                  {m.note && <span style={{ fontWeight: 400, color: 'var(--color-text-subtle)' }}> · {m.note}</span>}
+                </span>
               </div>
               <div className="meter">
                 <div className="meter__fill" style={{ width: `${m.pct}%`, background: meterColor(m.pct), transition: 'width 900ms var(--ease-out)' }} />
@@ -291,12 +294,12 @@ export function Overview() {
                   <span>{svCount} servers</span>
                   {n.location && (<><span>·</span><span>📍 {n.location}</span></>)}
                 </div>
-                <NodeMeter label="Live CPU" pct={cpu} />
-                <NodeMeter label="Live RAM" pct={ram} />
+                <NodeMeter label="Live CPU" pct={cpu} text={nodeCpuCard(n.cpuPercent, n.cpuCores).value} />
+                <NodeMeter label="Live RAM" pct={ram} text={nodeMemoryCard(n.ramUsedMb, n.ramTotalMb).value} />
                 <div style={{ paddingTop: 12, borderTop: '1px solid var(--color-border)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
                     <span style={{ fontSize: '.72rem', textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--color-text-subtle)' }}>Committed</span>
-                    <span className="tnum mono" style={{ fontSize: '.76rem', color: 'var(--color-text-subtle)' }}>cpu {committedCpu}% · ram {committedRam}%</span>
+                    <span className="tnum mono" style={{ fontSize: '.76rem', color: 'var(--color-text-subtle)' }}>{(cap && committedLine(cap)) || `cpu ${committedCpu}% · ram ${committedRam}%`}</span>
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <div className="meter" style={{ flex: 1, height: 5 }}><div className="meter__fill" style={{ width: `${committedCpu}%` }} /></div>
@@ -426,12 +429,13 @@ function DeadLetters({ snapshot }: { snapshot?: DeadLetterSnapshot }) {
   );
 }
 
-function NodeMeter({ label, pct }: { label: string; pct: number }) {
+// The bar is the share; the label beside it says what that share is of (an amount).
+function NodeMeter({ label, pct, text }: { label: string; pct: number; text: string }) {
   return (
     <div style={{ marginBottom: 12 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 5 }}>
         <span style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }}>{label}</span>
-        <span className="tnum" style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }}>{pct}%</span>
+        <span className="tnum" style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }} title={`${pct}%`}>{text}</span>
       </div>
       <div className="meter" style={{ height: 6 }}>
         <div className="meter__fill" style={{ width: `${pct}%`, background: meterColor(pct), transition: 'width 900ms var(--ease-out)' }} />
