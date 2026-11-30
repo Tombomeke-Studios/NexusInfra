@@ -24,6 +24,7 @@ import { InfoHint } from '../components/InfoHint';
 import { StatusBadge } from '../components/StatusBadge';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
+import { usePointerProximity } from '../proximity';
 
 // Teams (#177) — sharing at the level of a group rather than one server at a
 // time. The server-side rules this page reflects: only the team owner may
@@ -65,6 +66,8 @@ export function Teams() {
   const [serverToAdd, setServerToAdd] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The danger zone reddens as the pointer nears its button (see components.css).
+  const dangerZone = usePointerProximity('.btn--danger', 'danger-proximity');
 
   const loadTeams = useCallback(async () => {
     try {
@@ -458,7 +461,7 @@ export function Teams() {
           {/* Kept apart from the everyday controls, so the one action nobody
               should take by accident is never next to the team's name. */}
           {(isOwner || myMembership) && (
-            <section className="danger-zone" aria-labelledby="danger-heading">
+            <section ref={dangerZone} className="danger-zone" aria-labelledby="danger-heading">
               <h3 id="danger-heading" className="danger-zone__title">Danger zone</h3>
               {isOwner ? (
                 <div className="danger-zone__row">
