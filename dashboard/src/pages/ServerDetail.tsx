@@ -47,7 +47,6 @@ import {
   type DatabaseEngine,
   type ServerBackup,
   type ServerSchedule,
-  type ScheduleAction,
   type ImageStatus,
   setPrimaryPort,
   type NodeView,
@@ -72,6 +71,8 @@ import {
 } from '../api';
 import { StatusBadge } from '../components/StatusBadge';
 import { cpuCard, memoryCard, networkCard } from '../statsView';
+import { ScheduleForm, type NewSchedule } from '../components/ScheduleForm';
+import { describeCron } from '../schedulePicker';
 import { PlayerStatus } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
 import { useToast } from '../components/Toast';
@@ -1155,13 +1156,17 @@ function ActivityTab({ id }: { id: string }) {
 }
 
 // ── Schedules — real cron tasks run by the orchestrator (#111) ──────────────
+/** "Every day at 04:00 (Europe/Brussels)", or the cron itself for anything the picker would not make. */
+function scheduleSummary(s: ServerSchedule) {
+  const zone = (s.timezone || 'UTC').replace(/_/g, ' ');
+  const said = describeCron(s.cron);
+  return said ? `${said} (${zone})` : <><span className="mono muted">{s.cron}</span> ({zone})</>;
+}
+
 function SchedulesTab({ id }: { id: string }) {
   const { toast } = useToast();
   const [schedules, setSchedules] = useState<ServerSchedule[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [cron, setCron] = useState('0 4 * * *');
-  const [action, setAction] = useState<ScheduleAction>('backup');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -1177,21 +1182,20 @@ function SchedulesTab({ id }: { id: string }) {
     void load();
   }, [load]);
 
-  const create = async () => {
-    if (!name.trim()) return toast('Give the schedule a name', 'error', 'Schedule');
+  const create = async (input: NewSchedule): Promise<boolean> => {
     setBusy(true);
     try {
-      await createSchedule(id, { name: name.trim(), cron: cron.trim(), action });
+      await createSchedule(id, input);
       toast('Schedule created', 'success', 'Schedule');
-      setName('');
       await load();
+      return true;
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Create failed', 'error', 'Schedule');
+      return false;
     } finally {
       setBusy(false);
     }
   };
-
   const toggle = async (s: ServerSchedule) => {
     try {
       await updateSchedule(id, s.id, { enabled: !s.enabled });
@@ -1222,28 +1226,10 @@ function SchedulesTab({ id }: { id: string }) {
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
-        <strong style={{ fontSize: '.92rem' }}>Schedules<InfoHint text="Recurring tasks the orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week, UTC). Actions: restart the server, or snapshot a backup." label="Schedules help" /></strong>
+        <strong style={{ fontSize: '.92rem' }}>Schedules<InfoHint text="Recurring tasks: back the server up, restart it, or update its image. Times are in the time zone you pick — your own by default — and stay put when the clocks change." label="Schedules help" /></strong>
       </div>
 
-      <div className="card" style={{ padding: 16, marginBottom: 16, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-        <label style={{ flex: '1 1 140px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Name</span>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nightly backup" />
-        </label>
-        <label style={{ flex: '1 1 120px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Cron (UTC)</span>
-          <input className="input mono" value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 4 * * *" />
-        </label>
-        <div>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Action</span>
-          <div style={{ display: 'flex', gap: 6 }}>
-            {(['backup', 'restart', 'update'] as ScheduleAction[]).map((a) => (
-              <button key={a} type="button" data-ripple onClick={() => setAction(a)} className={`opt${action === a ? ' is-active' : ''}`} style={{ textTransform: 'capitalize' }}>{a}</button>
-            ))}
-          </div>
-        </div>
-        <button className="btn btn--primary btn--sm" data-ripple data-burst="primary" onClick={create} disabled={busy} style={{ minHeight: 40 }}>New schedule</button>
-      </div>
+      <ScheduleForm busy={busy} onCreate={create} />
 
       {error && <p role="alert" className="alert alert--error" style={{ marginBottom: 12 }}>{error}</p>}
       <div className="stack">
@@ -1255,7 +1241,7 @@ function SchedulesTab({ id }: { id: string }) {
                 <span style={{ fontSize: '.72rem', fontWeight: 600, color: s.enabled ? 'var(--color-success)' : 'var(--color-text-subtle)' }}>{s.enabled ? 'active' : 'paused'}</span>
               </div>
               <div className="subtle" style={{ fontSize: '.8rem' }}>
-                <span className="mono muted">{s.cron}</span> · {s.action}{s.lastRunAt ? ` · last run ${new Date(s.lastRunAt).toLocaleString()}` : ''}
+                {scheduleSummary(s)} · {s.action}{s.lastRunAt ? ` · last run ${new Date(s.lastRunAt).toLocaleString()}` : ''}
               </div>
             </div>
             <button className="btn btn--secondary btn--sm" data-ripple onClick={() => runNow(s)}>Run now</button>

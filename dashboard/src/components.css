@@ -1478,3 +1478,43 @@ a.appbar__brand:focus-visible {
   font-size: 0.85rem;
   color: var(--color-text-muted);
 }
+
+/* Schedule form (components/ScheduleForm.tsx). */
+.schedule-form {
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+  display: grid;
+  gap: var(--space-3);
+}
+.schedule-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-end;
+}
+.schedule-form__row .field__label {
+  font-size: 0.78rem;
+}
+.schedule-form__name {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.schedule-form__opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.schedule-form .opt--day {
+  min-width: 40px;
+}
+.schedule-form__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.schedule-form__footer p {
+  margin: 0;
+  font-size: 0.85rem;
+}

@@ -801,15 +801,19 @@ recreate keeps the server's data, which lives in its volumes (#324), and it stay
 
 ### Schedules
 
-Recurring tasks the Orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week, UTC);
-actions are `restart`, `backup` (#111) or `update` — pull the image afresh and recreate a running server
-from it (#239). The scheduler polls once a minute. `404` if the deployment/schedule
-is unknown, `400` on a bad cron or action.
+Recurring tasks the Orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week),
+read on the wall clock of the schedule's `timezone` — an IANA name such as `Europe/Brussels`, `UTC`
+when none is given and for every schedule made before the field existed — so `0 4 * * *` stays 04:00
+there across daylight saving time. When the clocks go back and a time happens twice, the schedule runs
+once; when they go forward and a time is skipped, so is the schedule that day. Actions are `restart`,
+`backup` (#111) or `update` — pull the image afresh and recreate a running server from it (#239). The
+scheduler polls once a minute. `404` if the deployment/schedule is unknown, `400` on a bad cron,
+action or time zone.
 
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/schedules` | List the server's schedules |
-| `POST /deployments/:id/schedules` | Create one — body `{ name, cron, action }` → `201` |
+| `POST /deployments/:id/schedules` | Create one — body `{ name, cron, action, timezone? }` → `201` |
 | `PATCH /deployments/:id/schedules/:sid` | Update fields (e.g. `{ enabled: false }` to pause) |
 | `POST /deployments/:id/schedules/:sid/run` | Run the schedule's action immediately |
 | `DELETE /deployments/:id/schedules/:sid` | Remove the schedule → `204` |
