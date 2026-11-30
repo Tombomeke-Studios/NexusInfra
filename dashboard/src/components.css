@@ -1378,6 +1378,28 @@ a.appbar__brand:focus-visible {
   padding: var(--space-4);
   border: 1px solid var(--color-danger-soft);
   border-radius: var(--radius-lg);
+  transition: background var(--transition), border-color var(--transition);
+}
+/* Pointing at the zone tints all of it, so it is clear the whole block is the
+   dangerous part; focus-within gives keyboard users the same cue. */
+.danger-zone:hover,
+.danger-zone:focus-within {
+  background: var(--color-danger-soft);
+  border-color: var(--color-danger);
+}
+/* The subtle grey falls just short of AA on the light theme's red tint (4.3:1);
+   the muted grey clears it in both themes. */
+.danger-zone:hover .subtle,
+.danger-zone:focus-within .subtle {
+  color: var(--color-text-muted);
+}
+/* …and the button itself goes solid red: the strongest signal is on the one
+   thing that actually acts. The solid token is the one measured for white text. */
+.danger-zone .btn--danger:hover:not(:disabled),
+.danger-zone .btn--danger:focus-visible {
+  background: var(--color-danger-solid);
+  border-color: var(--color-danger-solid);
+  color: var(--color-danger-fg);
 }
 .danger-zone__title {
   font-size: 0.82rem;
