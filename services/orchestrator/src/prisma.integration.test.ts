@@ -7,7 +7,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
-import { PrismaRepository } from './db.js';
+import { PrismaRepository, useWriteAheadLog } from './db.js';
 import { PortConflictError } from './portPool.js';
 
 // The Prisma repository against a real database (#242). The in-memory repository
@@ -155,5 +155,21 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
 
     await repo.createPasswordReset({ userId: 'u-reset', tokenHash: 'expired-hash', expiresAt: now });
     expect(await repo.consumePasswordReset('expired-hash', new Date(Date.now() + 1000).toISOString())).toBeNull();
+  });
+});
+
+// Fewer disk writes: SQLite's rollback journal writes each page twice per commit.
+describe('SQLite journal mode', () => {
+  it('switches a fresh database to WAL, and the mode stays with the file', async () => {
+    const { client, teardown } = targets[0].setup();
+    try {
+      expect(await useWriteAheadLog(client, 'file:/irrelevant.db')).toBe('wal');
+      const [row] = await client.$queryRawUnsafe<{ journal_mode: string }[]>('PRAGMA journal_mode');
+      expect(row.journal_mode).toBe('wal');
+      // Asked again at the next start: harmless.
+      expect(await useWriteAheadLog(client, 'file:/irrelevant.db')).toBe('wal');
+    } finally {
+      await teardown();
+    }
   });
 });

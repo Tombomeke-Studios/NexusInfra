@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
-import { PrismaRepository, assertDatabaseMigrated } from './db.js';
+import { PrismaRepository, assertDatabaseMigrated, useWriteAheadLog } from './db.js';
 import { agentFetch, createApiRouter, resolveContainerTarget } from './api.js';
 import { catchAsync, errorHandler, installProcessGuards } from './errorBoundary.js';
 import { resolveAgentUrl } from './agentUrl.js';
@@ -66,6 +66,11 @@ const PORT = Number(process.env.PORT) || 9200;
 const NODE_AGENT_URL = process.env.NODE_AGENT_URL || 'http://node-agent:9100';
 
 await assertDatabaseMigrated();
+// Fewer disk writes on SQLite (db.ts); a database that refuses keeps working as it was.
+await useWriteAheadLog().then(
+  (mode) => mode && mode !== 'wal' && console.warn(`[orchestrator] SQLite stayed in ${mode} journal mode; WAL was refused`),
+  (err: unknown) => console.warn('[orchestrator] could not switch SQLite to WAL:', err instanceof Error ? err.message : err)
+);
 // Node heartbeats live in memory and reach the database at most once a minute
 // (liveNodes.ts); every reader goes through this wrapper to see the live values.
 const liveNodes = new LiveNodes();
