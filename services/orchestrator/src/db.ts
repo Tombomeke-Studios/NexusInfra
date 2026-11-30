@@ -63,6 +63,28 @@ export function getPrisma(): PrismaClient {
 }
 
 /**
+ * Puts a SQLite database in write-ahead-log mode; does nothing for PostgreSQL.
+ *
+ * SQLite's default rollback journal writes every changed page twice — once to
+ * the journal, once to the database — and creates and deletes the journal file
+ * on every commit. WAL appends each change once to `<db>-wal` and folds it back
+ * into the database at checkpoints: fewer writes and fsyncs, and reads no longer
+ * wait on a write. The mode is stored in the database file, so this only has to
+ * succeed once; it is asked at every start because asking is free. Two extra
+ * files (`-wal`, `-shm`) live next to the database in the same volume — a file
+ * copy of the database has to take all three, or stop the orchestrator first.
+ * Returns the journal mode the database is now in, or null for PostgreSQL.
+ */
+export async function useWriteAheadLog(
+  client: Pick<PrismaClient, '$queryRawUnsafe'> = getPrisma(),
+  url: string | undefined = process.env.DATABASE_URL
+): Promise<string | null> {
+  if (isPostgresUrl(url)) return null;
+  const rows = await client.$queryRawUnsafe<{ journal_mode: string }[]>('PRAGMA journal_mode = WAL');
+  return rows[0]?.journal_mode ?? null;
+}
+
+/**
  * Exits unless the database has every migration this image ships (#192). The
  * runtime image no longer migrates; its `migrate` image does, and a stack put
  * together by hand can leave that step out. Reads `_prisma_migrations` only.

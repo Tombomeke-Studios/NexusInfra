@@ -44,20 +44,20 @@ describe('logsTraffic (#395)', () => {
 });
 
 import { EventEmitter } from 'node:events';
-import { createBroker, reconnectDelayMs } from './rabbitmq.js';
+import { createBroker, publishOptions, reconnectDelayMs } from './rabbitmq.js';
 import { buildEnvelope } from './events.js';
 
 /** A fake amqplib connection: enough surface for the broker, and a way to kill it. */
 function fakeConnection() {
   const consumers: { queue: string; onMessage: (msg: unknown) => void }[] = [];
-  const published: { key: string; body: string }[] = [];
+  const published: { key: string; body: string; options?: unknown }[] = [];
   const channel = Object.assign(new EventEmitter(), {
     assertExchange: async () => undefined,
     assertQueue: async () => undefined,
     bindQueue: async () => undefined,
     prefetch: async () => undefined,
     consume: async (queue: string, onMessage: (msg: unknown) => void) => void consumers.push({ queue, onMessage }),
-    publish: (_ex: string, key: string, body: Buffer) => (published.push({ key, body: body.toString() }), true),
+    publish: (_ex: string, key: string, body: Buffer, options?: unknown) => (published.push({ key, body: body.toString(), options }), true),
     ack: () => undefined,
     nack: () => undefined,
   });
@@ -162,5 +162,28 @@ describe('reconnecting to the broker (#448)', () => {
     old.channel.emit('close'); // late event from the dead connection
     expect(h.broker.state().connected).toBe(true);
     expect(h.timers).toHaveLength(0);
+  });
+});
+
+describe('publish options (disk writes)', () => {
+  // Persistent heartbeats were ~110 MB/hour of broker disk writes for messages
+  // that are worthless a few seconds later.
+  it('sends heartbeats non-persistent with a short expiry', () => {
+    expect(publishOptions('heartbeat.node')).toEqual({ persistent: false, expiration: '10000' });
+    expect(publishOptions('heartbeat.service')).toEqual({ persistent: false, expiration: '10000' });
+  });
+
+  it('keeps every other event persistent and without expiry', () => {
+    for (const type of ['server.start', 'server.crashed', 'node.inventory', 'payment.request']) {
+      expect(publishOptions(type)).toEqual({ persistent: true });
+    }
+  });
+
+  it('passes them to the channel', async () => {
+    const h = harness();
+    await h.broker.connect(1, 0);
+    await h.broker.publish('monitoring.heartbeat.node.n1', buildEnvelope('node-agent:n1', { type: 'heartbeat.node', payload: { nodeId: 'n1', status: 'healthy' } as never }));
+    await h.broker.publish('k', envelope());
+    expect(h.opened[0].published.map((p) => p.options)).toEqual([{ persistent: false, expiration: '10000' }, { persistent: true }]);
   });
 });

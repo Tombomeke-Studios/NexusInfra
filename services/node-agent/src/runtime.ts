@@ -6,6 +6,7 @@ import type { NodeResources, ResourceLimits } from 'shared';
 import { lineSplitter } from './logs.js';
 import { parseDockerStats, type ContainerStats } from './stats.js';
 import { resourceLimitsToHostConfig } from './limits.js';
+import { logConfigFor, type LogConfig } from './logConfig.js';
 import { detectCgroupSupport, withCgroupSupport, type CgroupSupport } from './cgroupSupport.js';
 import { buildTarball, extractSingleFile, normalizeContainerPath, parseLsOutput, type FileEntry } from './files.js';
 import { restoreTargetFor } from './backups.js';
@@ -134,6 +135,20 @@ export class DockerodeRuntime implements ContainerRuntime {
     this.docker = docker ?? new Docker();
   }
 
+  private logConfig?: Promise<LogConfig | undefined>;
+
+  /** The log cap for server containers, from the daemon's default driver; asked once. */
+  private gameLogConfig(): Promise<LogConfig | undefined> {
+    this.logConfig ??= (async () => {
+      try {
+        return logConfigFor(((await this.docker.info()) as { LoggingDriver?: string }).LoggingDriver);
+      } catch {
+        return logConfigFor(undefined);
+      }
+    })();
+    return this.logConfig;
+  }
+
   private async support(): Promise<CgroupSupport> {
     if (!this.cgroupSupport) {
       this.cgroupSupport = await detectCgroupSupport(async (p) => {
@@ -180,6 +195,7 @@ export class DockerodeRuntime implements ContainerRuntime {
     // is a named volume owned by the deployment, which the next container mounts
     // again. Without this, stop — which removes the container — deleted the data.
     const mounts = spec.deploymentId ? await this.dataVolumes(spec) : [];
+    const logConfig = await this.gameLogConfig();
 
     const container = await this.docker.createContainer({
       Image: spec.dockerImage,
@@ -197,6 +213,8 @@ export class DockerodeRuntime implements ContainerRuntime {
         // server keeps using it, world saves and all.
         ...(spec.dataMount ? { Binds: [`${spec.dataMount.hostPath}:${spec.dataMount.containerPath}`] } : {}),
         ...(mounts.length ? { Mounts: mounts } : {}),
+        // Capped, so a server's log cannot grow without limit (logConfig.ts).
+        ...(logConfig ? { LogConfig: logConfig } : {}),
       },
     });
 

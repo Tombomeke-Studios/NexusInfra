@@ -1,9 +1,18 @@
+# Every container's log is capped (10 MB × 3 files) — Docker's default json-file
+# log grows without limit, on the same disk as everything else.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
 services:
   # Standalone RabbitMQ for local NexusInfra dev.
   # In a combined deployment with FinVault, omit this service and point
   # control-room's RABBITMQ_URL at FinVault's `finvault-rabbitmq` container so
   # both platforms share the same `finvault.events` topic exchange.
   rabbitmq:
+    logging: *logging
     image: rabbitmq:3-management-alpine
     container_name: nexusinfra-rabbitmq
     ports:
@@ -16,6 +25,7 @@ services:
       - rabbitmq_data:/var/lib/rabbitmq
 
   control-room:
+    logging: *logging
     build:
       context: .
       dockerfile: services/control-room/Dockerfile
@@ -32,6 +42,7 @@ services:
       - rabbitmq
 
   node-agent:
+    logging: *logging
     build:
       context: .
       dockerfile: services/node-agent/Dockerfile
@@ -81,6 +92,7 @@ services:
   # before the orchestrator on every `up`, and the orchestrator refuses to start while any
   # migration is missing. Same database and volume as the service it serves.
   orchestrator-migrate:
+    logging: *logging
     build:
       context: .
       dockerfile: services/orchestrator/Dockerfile
@@ -97,6 +109,7 @@ services:
         required: false
 
   orchestrator:
+    logging: *logging
     build:
       context: .
       dockerfile: services/orchestrator/Dockerfile
@@ -161,6 +174,7 @@ services:
   # before the billing-bridge on every `up`, and the billing-bridge refuses to start while any
   # migration is missing. Same database and volume as the service it serves.
   billing-bridge-migrate:
+    logging: *logging
     build:
       context: .
       dockerfile: services/billing-bridge/Dockerfile
@@ -180,6 +194,7 @@ services:
   # it stays inert (health only, no billing); set it to `hosted` to turn on
   # usage tracking, the credit wallet and the FinVault top-up flow.
   billing-bridge:
+    logging: *logging
     build:
       context: .
       dockerfile: services/billing-bridge/Dockerfile
@@ -215,6 +230,7 @@ services:
   # to the Orchestrator. Available on :9400 for scripts and nexusctl; the
   # dashboard's nginx still calls the Orchestrator directly.
   gateway:
+    logging: *logging
     build:
       context: .
       dockerfile: services/gateway/Dockerfile
@@ -234,6 +250,7 @@ services:
       - rabbitmq
 
   dashboard:
+    logging: *logging
     build:
       context: ./dashboard
       dockerfile: Dockerfile
@@ -250,6 +267,7 @@ services:
   #   2. docker compose --profile postgres up -d
   # Moving an existing installation's data: docs/deployment.md#postgresql.
   postgres:
+    logging: *logging
     image: postgres:16-alpine
     container_name: nexusinfra-postgres
     restart: unless-stopped
@@ -273,6 +291,7 @@ services:
   #   docker compose --profile monitoring up -d   → http://localhost:${GRAFANA_PORT:-3000}
   # Set METRICS_TOKEN in .env to put /metrics behind a token; Prometheus sends it.
   prometheus:
+    logging: *logging
     image: prom/prometheus:v2.54.1
     container_name: nexusinfra-prometheus
     profiles: [monitoring]
@@ -290,6 +309,7 @@ services:
       - prometheus_data:/prometheus
 
   grafana:
+    logging: *logging
     image: grafana/grafana:11.2.0
     container_name: nexusinfra-grafana
     profiles: [monitoring]

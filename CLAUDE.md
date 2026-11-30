@@ -211,7 +211,7 @@ is the migrations directory.
 | Path | Contents |
 |---|---|
 | `shared/src/events.ts` | Event union, envelope, AES-256-GCM payload encryption — **wire-compatible with FinVault** (same algorithm, KDF salt, envelope shape) |
-| `shared/src/rabbitmq.ts` | Connect/publish/consume helpers targeting the shared `finvault.events` topic exchange + `finvault.events.dlx`. `createBroker` (#448) keeps the connection alive: a lost connection or channel is reopened with backoff (`reconnectDelayMs`, 1 s → 30 s) and **every registered consumer is set up again**; a publish while disconnected answers `false` at once. `currentRabbitChannel()` for passive checks — never hold a channel across calls, it dies with the broker's next restart |
+| `shared/src/rabbitmq.ts` | Connect/publish/consume helpers targeting the shared `finvault.events` topic exchange + `finvault.events.dlx`. `createBroker` (#448) keeps the connection alive: a lost connection or channel is reopened with backoff (`reconnectDelayMs`, 1 s → 30 s) and **every registered consumer is set up again**; a publish while disconnected answers `false` at once. `publishOptions(eventType)`: heartbeats non-persistent with a 10 s expiry, everything else persistent. `currentRabbitChannel()` for passive checks — never hold a channel across calls, it dies with the broker's next restart |
 | `shared/src/heartbeat.ts` | `startHeartbeat(name)` (service pulse) + `startNodeHeartbeat(nodeId, collectResources, {agentUrl})` (node pulse, resources every 5s, advertises the agent URL for #171); both take an injectable publisher |
 | `shared/src/edition.ts` | Open-core edition flag: `Edition` type + `resolveEdition`/`getEdition`/`isHosted` (reads `NEXUS_EDITION`, defaults `community`) |
 | `shared/src/edition.ts` | The open-core flag. **The image decides**: `getBuildEdition()` reads a stamp baked into the image, which outranks `NEXUS_EDITION`; `assertEditionIsRunnable()` exits on a mismatch. No stamp (running from source) → the env decides (#189) |
@@ -237,6 +237,7 @@ is the migrations directory.
 | Path | Contents |
 |---|---|
 | `src/runtime.ts` | `ContainerRuntime` interface + `DockerodeRuntime` (real Docker via dockerode) + host resource collection + per-container log/stats streams |
+| `src/logConfig.ts` | `logConfigFor(defaultDriver)` — the 10 MB × 3 json-file log cap for server containers; leaves a non-json-file daemon default alone |
 | `src/stats.ts` | `parseDockerStats` — pure derivation of `ContainerStats` (CPU%, mem, network) from a Docker stats sample |
 | `src/ports.ts` | Pure `publishPorts`/`parseContainerPort` (#313) — the container side of a mapping may name its protocol in Docker's notation (`2456/udp`, `27015/tcp+udp`); no suffix means TCP, as before. The protocol used to be hardcoded, and Docker *defaults* to TCP, so a UDP game published nothing at all: three of the four eggs are UDP games and Valheim and Rust need no TCP for play. The container ran, the panel showed it green, and nobody could join |
 | `src/limits.ts` | `resourceLimitsToHostConfig` — pure translation of a server's `ResourceLimits` (%) into Docker HostConfig caps (Memory, NanoCpus, RestartPolicy, …) enforced at start |
@@ -271,8 +272,9 @@ is the migrations directory.
 | `prisma/schema.prisma` | Prisma + SQLite schema: `Node`, `ServerConfig`, `Deployment`, `DeploymentEvent`, `ServerDatabase`, `ServerBackup`, `ServerSchedule`, `ServerSubuser`, `PortAllocation` (#233). `prisma/migrations` is the schema source of truth |
 | `src/types.ts` | Domain records + the `Repository` interface (decouples logic from the DB) |
 | `src/repository.ts` | `InMemoryRepository` — backs unit tests and a DB-less local mode |
-| `src/db.ts` | `getPrisma()` + `PrismaRepository` (SQLite-backed `Repository`) |
-| `src/nodeRegistry.ts` | Consumes `monitoring.heartbeat.node.#`, upserts nodes (liveness/resources only — never clobbers a registered name/location), derives health (3s/10s) |
+| `src/db.ts` | `getPrisma()` + `PrismaRepository` (SQLite-backed `Repository`) + `useWriteAheadLog` (SQLite WAL at start; no-op on PostgreSQL) |
+| `src/nodeRegistry.ts` | Consumes `monitoring.heartbeat.node.#`, records each beat in `LiveNodes` and upserts the node only when `shouldPersist` says so (liveness/resources only — never clobbers a registered name/location), derives health (3s/10s) |
+| `src/liveNodes.ts` | Node heartbeats in memory: `LiveNodes`, pure `shouldPersist` (first sight, agentUrl/connection/capacity change, else every `PERSIST_EVERY_MS` = 60 s) and `withLiveNodes(repo, live)`, the repository wrapper that overlays live beats on `listNodes`/`registerNode` and forgets a deleted node |
 | `src/nodeSelection.ts` | Pure least-loaded `selectNode` (healthy nodes, ranked by CPU+RAM load) |
 | `src/agentUrl.ts` | Pure `resolveAgentUrl`/`normalizeAgentUrl` — which node's agent to call, falling back to `NODE_AGENT_URL` for single-node (#171). An outbound node resolves to its link URL (#416) |
 | `src/agentLink.ts` | The orchestrator's half of the agent link (#416): `linkBaseUrl` (`http://<hex id>.agent-link.invalid` — a name only the link understands, so call sites stay unchanged), link tokens (`mintLinkToken`, digest only, `authorizeLink` per node id, constant-time), `LinkRegistry` (one link per node; `agentLinks` is the process's), `linkFetch` (undici `Agent` whose `connect` opens a stream; 502 `node has no agent link` without one) and `linkConnection` for the terminal's `ws` |
@@ -465,6 +467,13 @@ is the migrations directory.
   changed plans is repriced for the whole month at the plan it ended on.
 - **A ledger status changes through `transitionLedgerStatus`, never read-then-write.** The broker delivers
   at least once; two deliveries of one confirmation used to both see "pending" and both credit (#298).
+- **Read nodes through the wrapped repository, never a bare one.** Heartbeats live in memory
+  (`liveNodes.ts`) and reach the `nodes` row at most once a minute, so a `PrismaRepository` that is not
+  wrapped in `withLiveNodes` sees nodes up to a minute stale — and healthy nodes as offline. `index.ts`
+  builds the one `repo` that way; pass that, not a new one. A new node-returning repository method
+  needs overlaying in the wrapper too.
+- **Every compose service takes `logging: *logging`** (the 10 MB × 3 cap) — `deploy/bundles.test.ts`
+  fails a service without it.
 - Consumers `nack` without requeue on error → message dead-letters to `finvault.events.dlq` (3-retry
   semantics live at the broker level, not in code).
 - **`publishRabbitEvent` returns `false` and drops the event when the broker is unreachable.** For any

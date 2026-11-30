@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { buildEnvelope } from 'shared';
 import { InMemoryRepository } from './repository.js';
 import { createNodeRegistry, nodeHealth } from './nodeRegistry.js';
+import { LiveNodes, withLiveNodes } from './liveNodes.js';
 import type { NodeRecord } from './types.js';
 
 function nodeHeartbeat(nodeId: string, timestamp: string, resources?: Record<string, number>) {
@@ -16,8 +17,10 @@ describe('createNodeRegistry', () => {
   let registry: ReturnType<typeof createNodeRegistry>;
 
   beforeEach(() => {
-    repo = new InMemoryRepository();
-    registry = createNodeRegistry(repo);
+    // Read through the live overlay, as the orchestrator does.
+    const live = new LiveNodes();
+    repo = withLiveNodes(new InMemoryRepository(), live);
+    registry = createNodeRegistry(repo, live);
   });
 
   // The panel showed a vCPU count derived from RAM because nothing measured cores

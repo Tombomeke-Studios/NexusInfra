@@ -39,6 +39,21 @@ export function logsTraffic(eventType: string): boolean {
   return !eventType.startsWith('heartbeat.');
 }
 
+/** How long a heartbeat may wait in a queue before the broker drops it. */
+export const HEARTBEAT_TTL_MS = 10_000;
+
+/**
+ * How an event is published. Heartbeats are sent every second by every service
+ * and node, and each one is stale a few seconds later: they go non-persistent
+ * (kept in memory, never written to the broker's disk) and expire after
+ * {@link HEARTBEAT_TTL_MS}, so a queue nobody reads cannot pile them up. Losing
+ * one to a broker restart costs nothing — the next arrives a second later.
+ * Every other event is a fact that must survive a restart, and stays persistent.
+ */
+export function publishOptions(eventType: string): { persistent: boolean; expiration?: string } {
+  return eventType.startsWith('heartbeat.') ? { persistent: false, expiration: String(HEARTBEAT_TTL_MS) } : { persistent: true };
+}
+
 // ── The connection, kept alive (#448) ────────────────────────────────────────
 //
 // The connection used to be opened once and cached forever. Nothing listened for
@@ -210,7 +225,7 @@ export function createBroker(deps: BrokerDeps) {
           warn(`[RabbitMQ Publish] Not connected; ${envelope.event.type} was not sent.`);
           return false;
         }
-        const success = ch.publish(EXCHANGE, routingKey, Buffer.from(JSON.stringify(envelope)), { persistent: true });
+        const success = ch.publish(EXCHANGE, routingKey, Buffer.from(JSON.stringify(envelope)), publishOptions(envelope.event.type));
         if (success) {
           if (logsTraffic(envelope.event.type)) log(`[RabbitMQ Publish] Published ${envelope.event.type} with key: ${routingKey}`);
           return true;
