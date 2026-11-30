@@ -114,6 +114,26 @@ describe('the release bundles', () => {
     expect(script).toContain(write);
   });
 
+  // Docker's default json-file log has no size limit, so a chatty service fills
+  // the disk and rewrites it for as long as it runs. One capped anchor, used by
+  // every service — a service added later without it fails here.
+  it.each(COMPOSE_FILES)('caps every service’s log: %s', (file) => {
+    const compose = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const anchor = compose.match(/^x-logging: &logging\n((?: {2}.*\n)+)/m)?.[1];
+    expect(anchor, 'no x-logging anchor').toBeTruthy();
+    expect(anchor).toMatch(/^ {2}driver: json-file$/m);
+    expect(anchor).toMatch(/^ {4}max-size: '10m'$/m);
+    expect(anchor).toMatch(/^ {4}max-file: '3'$/m);
+
+    const services = compose.match(/^services:\n([\s\S]*?)(?=^\S)/m)?.[1] ?? '';
+    const names = [...services.matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((m) => m[1]);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) {
+      const block = compose.match(new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\n)+)`, 'm'))?.[1] ?? '';
+      expect(block, `${name} has no capped log`).toMatch(/^ {4}logging: \*logging$/m);
+    }
+  });
+
   it('ships a billing-bridge in the hosted bundle and not in the community one', () => {
     const hosted = readFileSync(join(DEPLOY, 'hosted', 'docker-compose.yml'), 'utf8');
     const community = readFileSync(join(DEPLOY, 'community', 'docker-compose.yml'), 'utf8');

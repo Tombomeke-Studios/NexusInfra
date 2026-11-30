@@ -199,7 +199,7 @@ export function Servers() {
   const shared = useMemo(() => deployments?.filter((d) => me && d.userId && d.userId !== me.id) ?? [], [deployments, me]);
 
   return (
-    <div className="page" style={{ maxWidth: 1320 }}>
+    <div className="page page--full">
       <div className="page__head">
         <h1 className="page__title">Servers</h1>
         <span className="live">

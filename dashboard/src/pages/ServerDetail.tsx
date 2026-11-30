@@ -185,7 +185,7 @@ export function ServerDetail() {
   const activeTab = visibleTabs.includes(tab) ? tab : visibleTabs[0];
 
   return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', padding: '24px 24px 48px', animation: 'rise 300ms var(--ease-out) both' }}>
+    <div className="page">
       <button className="btn btn--ghost btn--sm" data-ripple onClick={() => navigate('/servers')} style={{ marginBottom: 18 }}>
         ← All servers
       </button>
@@ -654,7 +654,7 @@ function FilesTab({ id, running }: { id: string; running: boolean }) {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn--secondary btn--sm" data-ripple onClick={newFile}>New file</button>
           <button className="btn btn--secondary btn--sm" data-ripple onClick={newFolder}>New folder</button>
-          <button className="btn btn--primary btn--sm" data-ripple data-magnetic onClick={() => fileInput.current?.click()}>Upload</button>
+          <button className="btn btn--primary btn--sm" data-ripple onClick={() => fileInput.current?.click()}>Upload</button>
           <input ref={fileInput} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onUpload(f); e.target.value = ''; }} />
         </div>
       </div>

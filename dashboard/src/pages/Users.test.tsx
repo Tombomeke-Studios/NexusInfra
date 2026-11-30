@@ -81,11 +81,31 @@ describe('Users', () => {
     // the dialog now rather than a sentence squeezed into an OS prompt.
     expect(await screen.findByText(/signed out everywhere/i)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('New password'), 'a-fresh-start');
+    await userEvent.type(screen.getByLabelText('Confirm new password'), 'a-fresh-start');
     await userEvent.click(screen.getByRole('button', { name: 'Reset password' }));
 
     const call = fetchMock.mock.calls.find(([u, o]) => String(u).includes('/users/u2/password') && o?.method === 'POST');
     expect(call).toBeDefined();
     expect(JSON.parse(call![1].body as string)).toEqual({ newPassword: 'a-fresh-start' });
+  });
+
+  // The new password used to be typed into a plain, visible, single text field.
+  it('asks for the new password twice, masked, and refuses a mismatch', async () => {
+    renderUsers();
+    await screen.findByText('ada@example.com');
+    await userEvent.click(screen.getByRole('button', { name: 'Reset the password for ada@example.com' }));
+
+    const first = await screen.findByLabelText('New password');
+    const second = screen.getByLabelText('Confirm new password');
+    expect(first).toHaveAttribute('type', 'password');
+    expect(second).toHaveAttribute('type', 'password');
+    expect(first).toHaveAttribute('autocomplete', 'new-password');
+
+    await userEvent.type(first, 'a-fresh-start');
+    await userEvent.type(second, 'a-fresh-stort');
+    expect(screen.getByRole('alert')).toHaveTextContent(/do not match/i);
+    expect(screen.getByRole('button', { name: 'Reset password' })).toBeDisabled();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/password'))).toBe(false);
   });
 
   it('does nothing when the dialog is cancelled', async () => {

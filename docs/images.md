@@ -287,6 +287,11 @@ volumes:
   orchestrator_data:
 ```
 
+Docker keeps every container's log without a size limit by default; the release bundles cap each
+service at 10 MB × 3 (`logging:` with `driver: json-file`, `max-size: '10m'`, `max-file: '3'`). Do the
+same here, or set `log-opts` in the daemon's `daemon.json`. The node agent caps the game servers it
+starts itself.
+
 The gateway is omitted here because the dashboard talks to the orchestrator directly. Add it when you
 want rate limiting and a single external entry point, and point your reverse proxy at it instead.
 
