@@ -242,6 +242,40 @@ describe('teams', () => {
     });
   });
 
+  describe('the team owner', () => {
+    // The owner is not a membership row, so they used to be the one person in
+    // the team with no access to servers other members shared into it.
+    let theirs: string;
+    beforeEach(async () => {
+      await addMember('viewer');
+      theirs = (await request(memberApp).post('/deployments').send({ name: 'member-svc', dockerImage: 'nginx' })).body.id;
+      await request(memberApp).patch(`/deployments/${theirs}/team`).send({ teamId });
+    });
+
+    it('gets admin on a server a member shared into the team', async () => {
+      const list = await request(leadApp).get('/deployments');
+      expect(list.body.items.find((d: { id: string }) => d.id === theirs)).toMatchObject({ role: 'admin' });
+      expect((await request(leadApp).get(`/deployments/${theirs}`)).status).toBe(200);
+      // Admin reaches what an operator cannot.
+      expect((await request(leadApp).get(`/deployments/${theirs}/backups`)).status).toBe(200);
+    });
+
+    it('does not get ownership of it: no deleting it, no moving it out of the team', async () => {
+      expect((await request(leadApp).delete(`/deployments/${theirs}`)).status).toBe(403);
+      expect((await request(leadApp).patch(`/deployments/${theirs}/team`).send({ teamId: null })).status).toBe(403);
+    });
+
+    it('loses that access with the team', async () => {
+      await request(leadApp).delete(`/teams/${teamId}`);
+      expect((await request(leadApp).get(`/deployments/${theirs}`)).status).toBe(404);
+      expect((await request(leadApp).get('/deployments')).body.items.map((d: { id: string }) => d.id)).not.toContain(theirs);
+    });
+
+    it('still grants nothing to someone outside the team', async () => {
+      expect((await request(outsiderApp).get(`/deployments/${theirs}`)).status).toBe(404);
+    });
+  });
+
   describe('deleting a team', () => {
     it('detaches its servers instead of deleting them', async () => {
       await addMember();

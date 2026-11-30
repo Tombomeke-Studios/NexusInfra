@@ -8,7 +8,7 @@ import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
 import { principalOf, requirePlatformAdmin } from './auth.js';
-import { accessGuard, accessOf, requirePermission, resolveAccess } from './accessGuard.js';
+import { accessGuard, accessOf, requirePermission, resolveAccess, teamStandingOn } from './accessGuard.js';
 import { can, isGrantableRole, resolveRole, type Permission } from './access.js';
 import { createServerTeamRouter } from './teams.js';
 import { EGGS, getEgg, buildEggDeployment, EggValidationError, type Egg } from './eggs.js';
@@ -631,7 +631,7 @@ export function createApiRouter(deps: ApiDeps): Router {
             ownerId: d.userId,
             teamId: d.teamId,
             grant: share?.status === 'active' && share.userId === principal.id ? share : null,
-            membership: d.teamId ? await repo.getTeamMember(d.teamId, principal.id) : null,
+            membership: await teamStandingOn(repo, d.teamId, principal.id),
           }),
         };
       })

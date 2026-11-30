@@ -778,6 +778,8 @@ export class PrismaRepository implements Repository {
           { subusers: { some: { userId: user.id, status: 'active' } } },
           // Plus everything shared with a team they belong to (#177).
           { serverConfig: { team: { members: { some: { userId: user.id } } } } },
+          // …and of teams they own, which holds no membership row for them.
+          { serverConfig: { team: { ownerId: user.id } } },
         ],
       },
       include: { serverConfig: true },

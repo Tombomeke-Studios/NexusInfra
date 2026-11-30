@@ -132,6 +132,16 @@ const TEAM_MEMBER: readonly TeamPermission[] = ['team.view'];
 // the name is what every member sees the shared servers under.
 const TEAM_OWNER: readonly TeamPermission[] = [...TEAM_MEMBER, 'team.rename', 'team.members.manage', 'team.delete'];
 
+/**
+ * The server role a team's owner has on every server shared with the team.
+ *
+ * The owner is not a membership row (they cannot be added to their own team),
+ * so without this they were the one person in the team with no access to the
+ * servers others shared into it. Admin, not owner: sharing a server with a team
+ * must never hand someone else the right to delete it or give it away.
+ */
+export const TEAM_OWNER_SERVER_ROLE: Role = 'admin';
+
 export const TEAM_PERMISSIONS: Record<TeamRelation, readonly TeamPermission[]> = {
   member: TEAM_MEMBER,
   owner: TEAM_OWNER,

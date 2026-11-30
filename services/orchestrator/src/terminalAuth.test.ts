@@ -10,6 +10,7 @@ import { authorizeTerminal } from './terminalAuth.js';
 describe('authorizeTerminal', () => {
   let repo: InMemoryRepository;
   let deploymentId: string;
+  let configId: string;
   const totpOff = () => false;
 
   async function user(id: string, platformRole = 'user') {
@@ -28,6 +29,7 @@ describe('authorizeTerminal', () => {
     const dep = await repo.createDeployment(config.id, null);
     await repo.updateDeploymentStatus(dep.id, { status: 'running', containerId: 'c-123' });
     deploymentId = dep.id;
+    configId = config.id;
   });
 
   it('lets the owner in with a live session', async () => {
@@ -79,5 +81,34 @@ describe('authorizeTerminal', () => {
     await repo.updateDeploymentStatus(deploymentId, { status: 'stopped', containerId: null });
     const { token } = await tokenFor('owner');
     expect(await authorizeTerminal({ repo, totpRequired: totpOff }, token, deploymentId)).toBeNull();
+  });
+
+  // The team's owner is not a membership row, so the terminal used to refuse
+  // them on a server shared into their team while the rest of the panel let
+  // them in. The guard and the terminal now ask the same question.
+  describe('a server shared with a team', () => {
+    beforeEach(async () => {
+      await user('lead');
+      await user('member');
+      await repo.createTeam({ id: 'team-1', name: 'Platform', ownerId: 'lead' });
+      await repo.setServerTeam(configId, 'team-1');
+    });
+
+    it("lets the team's owner in (admin on the team's servers)", async () => {
+      const { token } = await tokenFor('lead');
+      expect(await authorizeTerminal({ repo, totpRequired: totpOff }, token, deploymentId)).not.toBeNull();
+    });
+
+    it("follows a member's role: an operator gets in", async () => {
+      await repo.addTeamMember({ teamId: 'team-1', userId: 'member', role: 'operator' });
+      const { token } = await tokenFor('member');
+      expect(await authorizeTerminal({ repo, totpRequired: totpOff }, token, deploymentId)).not.toBeNull();
+    });
+
+    it("follows a member's role: a viewer does not", async () => {
+      await repo.addTeamMember({ teamId: 'team-1', userId: 'member', role: 'viewer' });
+      const { token } = await tokenFor('member');
+      expect(await authorizeTerminal({ repo, totpRequired: totpOff }, token, deploymentId)).toBeNull();
+    });
   });
 });

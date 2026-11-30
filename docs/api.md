@@ -966,7 +966,8 @@ reachable: false }` so the panel can show it as down rather than erroring.
 | `DELETE /teams/:id/members/:userId` | Remove a member, or yourself to leave → `204` |
 | `PATCH /deployments/:id/team` | Share a server with a team, or detach — body `{ teamId }` (`null` detaches) |
 
-`role` ∈ `viewer | operator | admin`, as for a per-server share. A team the caller doesn't belong to
+`role` ∈ `viewer | operator | admin`, as for a per-server share; the team's owner has `admin` on every
+server in the team. A team the caller doesn't belong to
 answers `404`. Only the team owner may add, re-role or remove others (`403` otherwise); anyone may
 remove themselves. Adding an address with no account yet is `404` — team membership needs a real
 account, since it grants access to every server the team holds. Attaching a server requires

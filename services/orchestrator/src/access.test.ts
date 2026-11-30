@@ -5,6 +5,7 @@ import {
   GRANTABLE_ROLES,
   resolveTeamRelation,
   TEAM_PERMISSIONS,
+  TEAM_OWNER_SERVER_ROLE,
   isGrantableRole,
   isRole,
   resolveRole,
@@ -194,5 +195,12 @@ describe('resolveTeamRelation', () => {
     // of people rather than infrastructure.
     expect(resolveTeamRelation({ principal: { id: OTHER_ID }, ownerId: OWNER_ID })).toBeNull();
     expect(resolveTeamRelation({ principal: { id: OTHER_ID }, ownerId: OWNER_ID, membership: null })).toBeNull();
+  });
+});
+
+describe('TEAM_OWNER_SERVER_ROLE', () => {
+  it('is a grantable role — never ownership, which would let sharing hand over deletion', () => {
+    expect(TEAM_OWNER_SERVER_ROLE).toBe('admin');
+    expect(can(TEAM_OWNER_SERVER_ROLE, 'server.delete')).toBe(false);
   });
 });

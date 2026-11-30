@@ -476,6 +476,8 @@ export class InMemoryRepository implements Repository {
     );
     // Plus everything shared with a team they belong to (#177).
     const myTeams = new Set([...this.teamMembers.values()].filter((m) => m.userId === user.id).map((m) => m.teamId));
+    // …and of teams they own, which holds no membership row for them.
+    for (const t of this.teams.values()) if (t.ownerId === user.id) myTeams.add(t.id);
     return (await this.listDeployments()).filter(
       (d) => d.userId === user.id || sharedWith.has(d.id) || (d.teamId !== null && myTeams.has(d.teamId))
     );

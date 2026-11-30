@@ -123,6 +123,16 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect(await repo.listTeamServers(team.id)).toEqual([{ id: shared, name: 'in-team', status: expect.any(String), ownerId: 'u1' }]);
   });
 
+  it('lists servers shared with a team for its owner, who holds no membership row', async () => {
+    const owner = { id: `owner-${randomUUID()}`, email: `${randomUUID()}@example.com` };
+    const team = await repo.createTeam({ id: randomUUID(), name: 'Owned', ownerId: owner.id });
+    const shared = await server('owner-sees-this');
+    await repo.setServerTeam((await repo.getDeploymentConfig(shared))!.id, team.id);
+    await server('owner-does-not-see-this');
+
+    expect((await repo.listDeploymentsForUser(owner)).map((d) => d.id)).toEqual([shared]);
+  });
+
   it('lets exactly one of several drains claim a notification', async () => {
     const channel = await repo.createNotificationChannel({ userId: 'u1', kind: 'webhook', target: 'https://x.test', format: 'json', events: ['server.crashed'], secret: 's', allowPrivate: false, enabled: true });
     const [delivery] = await repo.enqueueDeliveries([{ channelId: channel.id, event: 'server.crashed', payload: '{}' }]);
