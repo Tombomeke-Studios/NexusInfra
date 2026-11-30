@@ -26,6 +26,7 @@ import { createAccountRouter, createAuthRouter, createRequireAuth, createUserAdm
 import { createUserService, isTotpRequired } from './users.js';
 import { createTeamRouter } from './teams.js';
 import { createNodeRegistry } from './nodeRegistry.js';
+import { LiveNodes, withLiveNodes } from './liveNodes.js';
 import { createLifecycle } from './lifecycle.js';
 import { createNotifier, defaultTransports } from './notifier.js';
 import { createNotificationRouter } from './notificationRoutes.js';
@@ -65,7 +66,10 @@ const PORT = Number(process.env.PORT) || 9200;
 const NODE_AGENT_URL = process.env.NODE_AGENT_URL || 'http://node-agent:9100';
 
 await assertDatabaseMigrated();
-const repo = new PrismaRepository();
+// Node heartbeats live in memory and reach the database at most once a minute
+// (liveNodes.ts); every reader goes through this wrapper to see the live values.
+const liveNodes = new LiveNodes();
+const repo = withLiveNodes(new PrismaRepository(), liveNodes);
 
 // Prometheus metrics (#246). Created first: the publishers and consumers below
 // count into it.
@@ -103,7 +107,7 @@ async function agentUrlFor(nodeId: string | null): Promise<string> {
 }
 
 const users = createUserService({ repo });
-const registry = createNodeRegistry(repo);
+const registry = createNodeRegistry(repo, liveNodes);
 const reconcile = createReconcileHandler({ repo, publish: countedPublish });
 // Notifications (#236): channels per account, durable deliveries, retried until
 // they land. Email is on when SMTP_URL is set.

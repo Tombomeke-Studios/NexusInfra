@@ -1,9 +1,11 @@
 import { readPayload, type EventEnvelope } from 'shared';
 import type { NodeHealth, NodeRecord, Repository } from './types.js';
+import { LiveNodes, type HeartbeatFields } from './liveNodes.js';
 
-// Node registry — keeps the `nodes` table current from the node heartbeat stream
+// Node registry — keeps nodes current from the heartbeat stream
 // (monitoring.heartbeat.node.#). Every heartbeat refreshes lastHeartbeat; the ones
-// that carry a resource snapshot (every 5s) also update CPU/RAM/disk.
+// that carry a resource snapshot (every 5s) also update CPU/RAM/disk. Beats land in
+// memory (liveNodes.ts); the `nodes` row is written on a real change or once a minute.
 
 // Health thresholds match Control Room (services/control-room/src/index.ts) so both
 // derive the same status from a node's last-seen time.
@@ -41,11 +43,13 @@ export interface NodeRegistry {
 
 /**
  * Creates a node registry backed by `repo`. `handleHeartbeat` decodes a
- * heartbeat.node event (transparently decrypting the payload) and upserts the
- * node. Resource fields are only forwarded when the pulse carries them, so
- * liveness-only beats never wipe the last known capacity.
+ * heartbeat.node event (transparently decrypting the payload), records it in
+ * `live` and, when `live` says so, upserts the node. Resource fields are only
+ * carried when the pulse has them, so liveness-only beats never wipe the last
+ * known capacity. Read nodes through `withLiveNodes(repo, live)` to see beats
+ * that have not been written yet.
  */
-export function createNodeRegistry(repo: Repository): NodeRegistry {
+export function createNodeRegistry(repo: Repository, live: LiveNodes = new LiveNodes(), now: () => number = Date.now): NodeRegistry {
   async function handleHeartbeat(envelope: EventEnvelope): Promise<void> {
     if (envelope.event.type !== 'heartbeat.node') return;
     const payload = readPayload(envelope.event) as NodeHeartbeatPayload;
@@ -53,13 +57,9 @@ export function createNodeRegistry(repo: Repository): NodeRegistry {
     if (!nodeId) return;
 
     const r = payload.resources;
-    // Don't send name/location: a heartbeat only refreshes liveness/resources, so a
-    // node registered with a custom name or location (#113) keeps it. On first sight
-    // the create path defaults the name to the id.
-    await repo.upsertNode({
-      id: nodeId,
-      lastHeartbeat: payload.timestamp ?? new Date().toISOString(),
-      // Only forwarded when advertised, so a node registered with an explicit URL
+    const beat: HeartbeatFields = {
+      lastHeartbeat: payload.timestamp ?? new Date(now()).toISOString(),
+      // Only carried when advertised, so a node registered with an explicit URL
       // isn't cleared by an older agent that doesn't report one.
       agentUrl: payload.agentUrl,
       // An agent that dials in says so; one that says nothing leaves the record
@@ -71,7 +71,23 @@ export function createNodeRegistry(repo: Repository): NodeRegistry {
       ramTotalMb: r?.ramTotalMb,
       diskUsedGb: r?.diskUsedGb,
       diskTotalGb: r?.diskTotalGb,
+    };
+    const current = live.record(nodeId, beat);
+    const at = now();
+    if (!live.shouldPersist(nodeId, beat, at)) return;
+
+    // Don't send name/location: a heartbeat only refreshes liveness/resources, so a
+    // node registered with a custom name or location (#113) keeps it. On first sight
+    // the create path defaults the name to the id. The resources written are the
+    // latest known, not only this beat's, so a liveness-only beat that happens to
+    // fall on the minute still writes current figures.
+    await repo.upsertNode({
+      id: nodeId,
+      agentUrl: beat.agentUrl,
+      connection: beat.connection,
+      ...current,
     });
+    live.markPersisted(nodeId, beat, at);
   }
 
   return { handleHeartbeat };
