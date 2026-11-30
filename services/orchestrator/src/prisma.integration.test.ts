@@ -111,6 +111,28 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.listPortAllocations({ deploymentId: id })).find((p) => p.primary)?.port).toBe(30002);
   });
 
+  it('renames a team and lists only the servers shared with it', async () => {
+    const team = await repo.createTeam({ id: randomUUID(), name: 'Before', ownerId: 'u1' });
+    const shared = await server('in-team');
+    await server('not-in-team');
+    const config = await repo.getDeploymentConfig(shared);
+    await repo.setServerTeam(config!.id, team.id);
+
+    expect(await repo.renameTeam(team.id, 'After')).toMatchObject({ id: team.id, name: 'After' });
+    expect(await repo.renameTeam('no-such-team', 'x')).toBeNull();
+    expect(await repo.listTeamServers(team.id)).toEqual([{ id: shared, name: 'in-team', status: expect.any(String), ownerId: 'u1' }]);
+  });
+
+  it('lists servers shared with a team for its owner, who holds no membership row', async () => {
+    const owner = { id: `owner-${randomUUID()}`, email: `${randomUUID()}@example.com` };
+    const team = await repo.createTeam({ id: randomUUID(), name: 'Owned', ownerId: owner.id });
+    const shared = await server('owner-sees-this');
+    await repo.setServerTeam((await repo.getDeploymentConfig(shared))!.id, team.id);
+    await server('owner-does-not-see-this');
+
+    expect((await repo.listDeploymentsForUser(owner)).map((d) => d.id)).toEqual([shared]);
+  });
+
   it('lets exactly one of several drains claim a notification', async () => {
     const channel = await repo.createNotificationChannel({ userId: 'u1', kind: 'webhook', target: 'https://x.test', format: 'json', events: ['server.crashed'], secret: 's', allowPrivate: false, enabled: true });
     const [delivery] = await repo.enqueueDeliveries([{ channelId: channel.id, event: 'server.crashed', payload: '{}' }]);

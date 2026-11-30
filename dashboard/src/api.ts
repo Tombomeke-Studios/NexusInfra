@@ -1302,11 +1302,28 @@ export function streamStats(id: string, onStats: (stats: ContainerStats) => void
 }
 
 // ── Teams (#177) ──────────────────────────────────────────────────────────────
+/** Longest team name the API accepts, in characters as a person sees them. */
+export const TEAM_NAME_MAX = 64;
+
 export interface Team {
   id: string;
   name: string;
   ownerId: string;
   createdAt: string;
+  /** People in it besides the owner. Absent on a freshly created team. */
+  memberCount?: number;
+  serverCount?: number;
+  /** `owner`, or the server role the caller's membership gives. */
+  yourRole?: string;
+}
+
+/** A server a team holds. */
+export interface TeamServer {
+  /** The deployment id — what `/servers/:id` is addressed by. */
+  id: string;
+  name: string;
+  status: DeploymentStatus;
+  ownerId: string;
 }
 
 export interface TeamMember {
@@ -1321,6 +1338,7 @@ export interface TeamMember {
 
 export interface TeamDetail extends Team {
   members: TeamMember[];
+  servers: TeamServer[];
 }
 
 /** Teams the caller owns or belongs to. */
@@ -1334,6 +1352,11 @@ export function getTeam(id: string): Promise<TeamDetail> {
 
 export function createTeam(name: string): Promise<Team> {
   return request('/teams', { method: 'POST', body: JSON.stringify({ name }) });
+}
+
+/** Owner only. The API trims it and holds it to {@link TEAM_NAME_MAX}. */
+export function renameTeam(id: string, name: string): Promise<Team> {
+  return request(`/teams/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
 }
 
 export function deleteTeam(id: string): Promise<void> {

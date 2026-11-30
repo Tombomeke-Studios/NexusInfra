@@ -5,6 +5,7 @@ import {
   GRANTABLE_ROLES,
   resolveTeamRelation,
   TEAM_PERMISSIONS,
+  TEAM_OWNER_SERVER_ROLE,
   isGrantableRole,
   isRole,
   resolveRole,
@@ -159,12 +160,14 @@ describe('resolveRole', () => {
 describe('the team permission matrix (#224)', () => {
   it('gives a member sight of the team and nothing more', () => {
     expect(canOnTeam('member', 'team.view')).toBe(true);
+    expect(canOnTeam('member', 'team.rename')).toBe(false);
     expect(canOnTeam('member', 'team.members.manage')).toBe(false);
     expect(canOnTeam('member', 'team.delete')).toBe(false);
   });
 
   it('gives the owner everything a member has, and the rest', () => {
     for (const permission of TEAM_PERMISSIONS.member) expect(canOnTeam('owner', permission)).toBe(true);
+    expect(canOnTeam('owner', 'team.rename')).toBe(true);
     expect(canOnTeam('owner', 'team.members.manage')).toBe(true);
     expect(canOnTeam('owner', 'team.delete')).toBe(true);
   });
@@ -192,5 +195,12 @@ describe('resolveTeamRelation', () => {
     // of people rather than infrastructure.
     expect(resolveTeamRelation({ principal: { id: OTHER_ID }, ownerId: OWNER_ID })).toBeNull();
     expect(resolveTeamRelation({ principal: { id: OTHER_ID }, ownerId: OWNER_ID, membership: null })).toBeNull();
+  });
+});
+
+describe('TEAM_OWNER_SERVER_ROLE', () => {
+  it('is a grantable role — never ownership, which would let sharing hand over deletion', () => {
+    expect(TEAM_OWNER_SERVER_ROLE).toBe('admin');
+    expect(can(TEAM_OWNER_SERVER_ROLE, 'server.delete')).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { checkSessionToken } from './auth.js';
 import { can, resolveRole } from './access.js';
 import { resolveContainerTarget } from './api.js';
+import { teamStandingOn } from './accessGuard.js';
 import type { DeploymentDetail, Repository } from './types.js';
 
 /**
@@ -36,7 +37,8 @@ export async function authorizeTerminal(
   const caller = await repo.getUser(principal.id);
   const share = caller ? await repo.getSubuserFor(detail.id, caller.email) : null;
   const grant = share?.status === 'active' && share.userId === principal.id ? share : null;
-  const membership = detail.teamId ? await repo.getTeamMember(detail.teamId, principal.id) : null;
+  // A member's role, or admin for the team's owner — the same answer the access guard gets.
+  const membership = await teamStandingOn(repo, detail.teamId, principal.id);
   const role = resolveRole({ principal, ownerId: detail.userId, teamId: detail.teamId, grant, membership });
   if (!can(role, 'console.connect')) return null;
 

@@ -1259,3 +1259,213 @@ a.appbar__brand:focus-visible {
 .btn--danger-solid:hover:not(:disabled) {
   filter: brightness(1.08);
 }
+
+/* ── Teams page ─────────────────────────────────────────────────────────── */
+/* The list of teams: one row per team with its figures, the open one marked. */
+.team-list {
+  list-style: none;
+  margin: 0 0 var(--space-5);
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.team-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.team-list__item:hover {
+  background: var(--color-surface-2);
+}
+.team-list__item.is-active {
+  background: var(--color-primary-soft);
+}
+.team-list__item:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+.team-list__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.team-list__name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-list__meta {
+  color: var(--color-text-subtle);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.team-detail__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+.team-detail__name {
+  font-size: 1.15rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.team-detail__section {
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-subtle);
+  margin: var(--space-5) 0 var(--space-2);
+}
+.team-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-border);
+}
+.team-row:first-child {
+  border-top: 0;
+}
+.team-row__avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+.team-row__title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-row__link {
+  color: var(--color-text);
+  text-decoration: none;
+}
+.team-row__link:hover,
+.team-row__link:focus-visible {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+/* Destructive actions, set apart from the everyday controls. */
+.danger-zone {
+  /* 0 → 1 as the pointer nears the button; set by usePointerProximity. */
+  --danger-proximity: 0;
+  margin-top: var(--space-6);
+  padding: var(--space-4);
+  border: 1px solid var(--color-danger-soft);
+  border-radius: var(--radius-lg);
+  transition: transform 220ms var(--ease-out), box-shadow 220ms var(--ease-out), border-color var(--transition),
+    background 90ms linear;
+}
+/* Pointing at the zone lifts it slightly and tints all of it, and the red
+   deepens from 6% to 24% as the pointer closes in on the button — so the whole
+   block reads as the dangerous part, and the button as its centre. */
+.danger-zone:hover {
+  transform: scale(1.02);
+  border-color: var(--color-danger);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--color-danger) calc(10% + var(--danger-proximity) * 20%), transparent);
+  background: color-mix(in srgb, var(--color-danger) calc(6% + var(--danger-proximity) * 18%), transparent);
+}
+/* Keyboard focus on the button counts as arriving at it: full tint, no lift. */
+.danger-zone:has(:focus-visible) {
+  --danger-proximity: 1;
+  border-color: var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 24%, transparent);
+}
+/* At up to 24% the zone's own text needs a little more weight to stay at AA in
+   the light theme (red title 3.7:1 → 5.5:1, grey text 3.9:1 → 7:1); a touch of
+   the body colour gets there in both themes without losing the red. */
+.danger-zone:hover .danger-zone__title,
+.danger-zone:has(:focus-visible) .danger-zone__title {
+  color: color-mix(in srgb, var(--color-danger) 70%, var(--color-text));
+}
+.danger-zone:hover .subtle,
+.danger-zone:has(:focus-visible) .subtle {
+  color: color-mix(in srgb, var(--color-text-muted) 50%, var(--color-text));
+}
+/* On the button itself the red jumps well past what the approach reaches
+   (24% → 42%): arriving should feel like a step, not one more increment. The
+   text darkens further to stay at AA on it — title 5.9:1 / 5.4:1, explanation
+   6.6:1 / 6.4:1 (light / dark). */
+.danger-zone:has(.btn--danger:hover:not(:disabled)) {
+  background: color-mix(in srgb, var(--color-danger) 42%, transparent);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--color-danger) 38%, transparent);
+  transition: transform 220ms var(--ease-out), box-shadow 160ms var(--ease-out), border-color var(--transition),
+    background 160ms var(--ease-out);
+}
+.danger-zone:has(.btn--danger:hover:not(:disabled)) .danger-zone__title {
+  color: color-mix(in srgb, var(--color-danger) 40%, var(--color-text));
+}
+.danger-zone:has(.btn--danger:hover:not(:disabled)) .subtle {
+  color: color-mix(in srgb, var(--color-text-muted) 25%, var(--color-text));
+}
+@media (prefers-reduced-motion: reduce) {
+  .danger-zone:hover {
+    transform: none;
+  }
+}
+/* …and the button itself goes solid red: the strongest signal is on the one
+   thing that actually acts. The solid token is the one measured for white text. */
+.danger-zone .btn--danger {
+  transition: background var(--transition), border-color var(--transition), color var(--transition),
+    transform var(--transition), box-shadow var(--transition);
+}
+.danger-zone .btn--danger:hover:not(:disabled),
+.danger-zone .btn--danger:focus-visible {
+  background: var(--color-danger-solid);
+  border-color: var(--color-danger-solid);
+  color: var(--color-danger-fg);
+  transform: scale(1.05);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-danger-solid) 40%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .danger-zone .btn--danger:hover:not(:disabled),
+  .danger-zone .btn--danger:focus-visible {
+    transform: none;
+  }
+}
+.danger-zone__title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-danger);
+  margin: 0 0 var(--space-3);
+}
+.danger-zone__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+.danger-zone__row p {
+  margin: 2px 0 0;
+  font-size: 0.82rem;
+}

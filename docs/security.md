@@ -281,6 +281,11 @@ a way to lose control of a server:
   nobody has claimed.
 - **A server can only be attached to a team the caller belongs to**, so a server cannot be pushed onto
   strangers, and attaching it needs owner-level permission rather than day-to-day management rights.
+- **The team's owner gets `admin` on every server in the team** — the owner has no membership row
+  (they cannot join their own team), and used to be the one person in it with no access to servers
+  others shared in. `admin`, never `owner`: sharing a server with a team must not let anyone else
+  delete it or give it away. One helper (`teamStandingOn`) works this out for the guard, the server
+  list and the terminal alike.
 - **A team cannot confer ownership**, exactly as a direct share cannot. Where both a direct share and
   a team membership apply, the stronger of the two wins.
 - A team the caller doesn't belong to reads as **404**, for the same reason a server does — otherwise

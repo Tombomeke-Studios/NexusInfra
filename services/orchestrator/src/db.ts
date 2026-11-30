@@ -35,6 +35,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   TeamMemberRecord,
   TeamMemberView,
   TeamRecord,
+  TeamServerView,
   UpdateServerScheduleInput,
   UpsertNodeInput,
   UserRecord,
@@ -401,6 +402,21 @@ export class PrismaRepository implements Repository {
     return rows.map(toTeamRecord);
   }
 
+  async renameTeam(id: string, name: string): Promise<TeamRecord | null> {
+    // updateMany, not update: a missing row is an answer here, not an exception.
+    const { count } = await this.client.team.updateMany({ where: { id }, data: { name } });
+    return count ? this.getTeam(id) : null;
+  }
+
+  async listTeamServers(teamId: string): Promise<TeamServerView[]> {
+    const rows = await this.client.deployment.findMany({
+      where: { serverConfig: { teamId } },
+      include: { serverConfig: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map((d) => ({ id: d.id, name: d.serverConfig.name, status: d.status, ownerId: d.serverConfig.userId }));
+  }
+
   async deleteTeam(id: string): Promise<void> {
     // Detach the team's servers first so they stay reachable by their owner.
     await this.client.serverConfig.updateMany({ where: { teamId: id }, data: { teamId: null } });
@@ -762,6 +778,8 @@ export class PrismaRepository implements Repository {
           { subusers: { some: { userId: user.id, status: 'active' } } },
           // Plus everything shared with a team they belong to (#177).
           { serverConfig: { team: { members: { some: { userId: user.id } } } } },
+          // …and of teams they own, which holds no membership row for them.
+          { serverConfig: { team: { ownerId: user.id } } },
         ],
       },
       include: { serverConfig: true },

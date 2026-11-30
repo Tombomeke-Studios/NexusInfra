@@ -3,7 +3,7 @@ import express from 'express';
 import request from 'supertest';
 import { InMemoryRepository } from './repository.js';
 import { createApiRouter } from './api.js';
-import { createTeamRouter } from './teams.js';
+import { createTeamRouter, parseTeamName, TEAM_NAME_MAX } from './teams.js';
 
 // Teams give a group access to every server the team holds. These tests drive the
 // real routers against the in-memory repository, with the principal stubbed in
@@ -71,6 +71,13 @@ describe('teams', () => {
       expect(detail.body.members[0]).toMatchObject({ userId: MEMBER.id, email: MEMBER.email, role: 'operator' });
     });
 
+    it('caps a new team\'s name', async () => {
+      expect((await request(leadApp).post('/teams').send({ name: 'x'.repeat(TEAM_NAME_MAX) })).status).toBe(201);
+      const res = await request(leadApp).post('/teams').send({ name: 'x'.repeat(TEAM_NAME_MAX + 1) });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/at most 64/);
+    });
+
     it('refuses to add an address that has no account yet', async () => {
       // Unlike a per-server invitation, membership grants access to every server
       // the team holds, so it must not wait on an unclaimed address.
@@ -101,6 +108,7 @@ describe('teams', () => {
       const routes = [
         () => request(outsiderApp).get(`/teams/${teamId}`),
         () => request(outsiderApp).delete(`/teams/${teamId}`),
+        () => request(outsiderApp).patch(`/teams/${teamId}`).send({ name: 'Mine now' }),
         () => request(outsiderApp).post(`/teams/${teamId}/members`).send({ email: MEMBER.email, role: 'viewer' }),
         () => request(outsiderApp).patch(`/teams/${teamId}/members/${MEMBER.id}`).send({ role: 'viewer' }),
         () => request(outsiderApp).delete(`/teams/${teamId}/members/${OUTSIDER.id}`),
@@ -184,6 +192,90 @@ describe('teams', () => {
     });
   });
 
+  describe('the Teams list', () => {
+    it('shows each team with its member and server count and the caller\'s role', async () => {
+      await addMember('operator');
+      await shareWithTeam();
+
+      expect((await request(leadApp).get('/teams')).body[0]).toMatchObject({ name: 'Platform', memberCount: 1, serverCount: 1, yourRole: 'owner' });
+      // A member's role is the server role their membership gives them.
+      expect((await request(memberApp).get('/teams')).body[0]).toMatchObject({ memberCount: 1, serverCount: 1, yourRole: 'operator' });
+    });
+  });
+
+  describe('the servers a team holds', () => {
+    it('are listed with the team, for every member', async () => {
+      await addMember('viewer');
+      await shareWithTeam();
+
+      const expected = [{ id: deploymentId, name: 'team-svc', status: 'running', ownerId: LEAD.id }];
+      expect((await request(leadApp).get(`/teams/${teamId}`)).body.servers).toEqual(expected);
+      expect((await request(memberApp).get(`/teams/${teamId}`)).body.servers).toEqual(expected);
+    });
+
+    it('drop off the list when detached', async () => {
+      await shareWithTeam();
+      await shareWithTeam(null);
+      expect((await request(leadApp).get(`/teams/${teamId}`)).body.servers).toEqual([]);
+    });
+  });
+
+  describe('renaming a team', () => {
+    it('lets the owner rename it, trimmed', async () => {
+      const res = await request(leadApp).patch(`/teams/${teamId}`).send({ name: '  Platform Ops  ' });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id: teamId, name: 'Platform Ops' });
+      expect((await request(leadApp).get(`/teams/${teamId}`)).body.name).toBe('Platform Ops');
+    });
+
+    it('may only be done by the team owner', async () => {
+      await addMember('admin');
+      expect((await request(memberApp).patch(`/teams/${teamId}`).send({ name: 'Ours' })).status).toBe(403);
+      expect((await request(leadApp).get(`/teams/${teamId}`)).body.name).toBe('Platform');
+    });
+
+    it('holds a new name to the same rules as a new team', async () => {
+      for (const name of ['', '   ', 'x'.repeat(TEAM_NAME_MAX + 1), 'Line\nbreak', 42]) {
+        expect((await request(leadApp).patch(`/teams/${teamId}`).send({ name })).status).toBe(400);
+      }
+      expect((await request(leadApp).get(`/teams/${teamId}`)).body.name).toBe('Platform');
+    });
+  });
+
+  describe('the team owner', () => {
+    // The owner is not a membership row, so they used to be the one person in
+    // the team with no access to servers other members shared into it.
+    let theirs: string;
+    beforeEach(async () => {
+      await addMember('viewer');
+      theirs = (await request(memberApp).post('/deployments').send({ name: 'member-svc', dockerImage: 'nginx' })).body.id;
+      await request(memberApp).patch(`/deployments/${theirs}/team`).send({ teamId });
+    });
+
+    it('gets admin on a server a member shared into the team', async () => {
+      const list = await request(leadApp).get('/deployments');
+      expect(list.body.items.find((d: { id: string }) => d.id === theirs)).toMatchObject({ role: 'admin' });
+      expect((await request(leadApp).get(`/deployments/${theirs}`)).status).toBe(200);
+      // Admin reaches what an operator cannot.
+      expect((await request(leadApp).get(`/deployments/${theirs}/backups`)).status).toBe(200);
+    });
+
+    it('does not get ownership of it: no deleting it, no moving it out of the team', async () => {
+      expect((await request(leadApp).delete(`/deployments/${theirs}`)).status).toBe(403);
+      expect((await request(leadApp).patch(`/deployments/${theirs}/team`).send({ teamId: null })).status).toBe(403);
+    });
+
+    it('loses that access with the team', async () => {
+      await request(leadApp).delete(`/teams/${teamId}`);
+      expect((await request(leadApp).get(`/deployments/${theirs}`)).status).toBe(404);
+      expect((await request(leadApp).get('/deployments')).body.items.map((d: { id: string }) => d.id)).not.toContain(theirs);
+    });
+
+    it('still grants nothing to someone outside the team', async () => {
+      expect((await request(outsiderApp).get(`/deployments/${theirs}`)).status).toBe(404);
+    });
+  });
+
   describe('deleting a team', () => {
     it('detaches its servers instead of deleting them', async () => {
       await addMember();
@@ -199,5 +291,25 @@ describe('teams', () => {
       await addMember();
       expect((await request(memberApp).delete(`/teams/${teamId}`)).status).toBe(403);
     });
+  });
+});
+
+describe('parseTeamName', () => {
+  it('trims and accepts an ordinary name', () => {
+    expect(parseTeamName('  Platform  ')).toEqual({ name: 'Platform' });
+  });
+
+  it('requires a name', () => {
+    for (const raw of ['', '   ', undefined, null, 42]) expect(parseTeamName(raw)).toHaveProperty('error');
+  });
+
+  it('counts characters as a person sees them, not UTF-16 units', () => {
+    // 64 emoji are 128 UTF-16 units; a cap on .length would refuse them.
+    expect(parseTeamName('🚀'.repeat(TEAM_NAME_MAX))).toEqual({ name: '🚀'.repeat(TEAM_NAME_MAX) });
+    expect(parseTeamName('🚀'.repeat(TEAM_NAME_MAX + 1))).toHaveProperty('error');
+  });
+
+  it('refuses control and bidi-override characters, which could disguise a name', () => {
+    for (const raw of ['a\nb', 'a\tb', 'a\u0000b', 'evil\u202Eeman', 'a\u2066b']) expect(parseTeamName(raw)).toHaveProperty('error');
   });
 });
