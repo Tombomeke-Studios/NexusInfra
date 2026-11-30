@@ -61,6 +61,22 @@ its schema engine and the old image's download caches out made each runtime imag
 smaller ([images.md](images.md#migrations-run-in-their-own-image-192)). The **dashboard** builds to static assets served
 by nginx, which reverse-proxies `/api` to the Orchestrator.
 
+### Disk writes
+
+The stack runs on someone's own machine, often on an SSD, all day — so it avoids writing what it does
+not need to keep:
+
+- **Container logs are capped** at 10 MB × 3 files. Every compose file defines one `x-logging` anchor
+  and every service uses it (`deploy/bundles.test.ts` fails a service added without it). Game server
+  containers get the same cap from the node agent (`services/node-agent/src/logConfig.ts`), unless the
+  Docker daemon's default log driver is something other than `json-file` — then the operator's choice
+  stands.
+- **Heartbeats stay off disk**: the broker gets them non-persistent with a 10 s expiry, and the
+  Orchestrator writes a node's row once a minute instead of every second
+  ([architecture.md](architecture.md#persistence)).
+- **SQLite runs in WAL mode.** The orchestrator volume holds `orchestrator.db` plus `orchestrator.db-wal`
+  and `orchestrator.db-shm`; to copy the database as a file, stop the orchestrator first or copy all three.
+
 ## Running nodes on other machines (remote / multi-node)
 
 NexusInfra is designed for this: a **Node Agent is just a process that connects to the shared broker

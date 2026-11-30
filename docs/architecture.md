@@ -48,6 +48,11 @@ in-memory, so it survives a broker blip but not a process restart. Heartbeats de
 they're ephemeral, and replaying a stale pulse is worse than losing it. The Node Agent's `/health`
 exposes `pendingEvents` / `droppedEvents`.
 
+For the same reason heartbeats are published **non-persistent with a 10 s expiry** (`publishOptions`
+in `shared/src/rabbitmq.ts`): kept in the broker's memory, never written to its disk, and dropped by a
+queue nobody reads instead of piling up. Persistent, they were ~110 MB/hour of broker disk writes for
+messages that are worthless seconds later. Every other event stays persistent.
+
 **Reconnecting (#448).** Every service notices when its broker connection or channel closes and opens a
 new one — after 1 s, doubling to at most 30 s between tries, for as long as it takes — and sets every
 queue it consumes up again on the new channel. Until #448 the connection was opened once and cached
@@ -130,7 +135,16 @@ coarse or irregular. Transitions are kept in a per-source capped ring buffer. St
 
 Prisma + SQLite per service (FinVault pattern), PostgreSQL-ready via Prisma. The Orchestrator holds
 the first database: nodes (maintained from heartbeats), server configs, deployments, and an
-append-only deployment-event audit trail. Schema source of truth: the service's
+append-only deployment-event audit trail. SQLite runs in **WAL mode** (`useWriteAheadLog` in
+`services/orchestrator/src/db.ts`, set at start): each change is written once instead of twice, so
+the database sits beside `-wal` and `-shm` files in its volume.
+
+**Node heartbeats are not written per beat.** A node beats every second; each beat used to upsert its
+row (~126 MB/hour of writes on one node). The registry keeps the latest beat in memory (`LiveNodes`,
+`services/orchestrator/src/liveNodes.ts`) and writes the row on first sight, when the agent's address,
+connection or capacity changes, and otherwise once a minute. The repository is wrapped
+(`withLiveNodes`) so every `listNodes()` sees the live values — health still turns over at 3 s/10 s.
+This assumes one orchestrator per database. Schema source of truth: the service's
 `prisma/migrations` directory — never documented here.
 
 **Migrations (#192).** The orchestrator and the billing bridge never migrate their own databases. Each
