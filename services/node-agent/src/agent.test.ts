@@ -71,6 +71,9 @@ class FakeRuntime implements ContainerRuntime {
   stats(): () => void {
     return () => {};
   }
+  async sampleServers() {
+    return [];
+  }
   async listFiles(): Promise<import('./files.js').FileEntry[]> {
     return [];
   }

@@ -3,6 +3,7 @@ import { createServer } from 'http';
 import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive, SSE_KEEP_ALIVE } from 'shared';
+import { startServerSampler } from './serverSamples.js';
 import { requireInternalToken, upgradeAuthorized } from './internalAuth.js';
 import { DockerodeRuntime } from './runtime.js';
 import { createAgent } from './agent.js';
@@ -267,6 +268,8 @@ async function start() {
 
     // 1s liveness pulse; CPU/RAM/disk snapshot every 5s. Control Room monitors it.
     startNodeHeartbeat(NODE_ID, () => runtime.collectResources(), { agentUrl: AGENT_URL, outbound });
+    // Resource history: one averaged summary of every running server per minute.
+    startServerSampler({ nodeId: NODE_ID, sampleServers: () => runtime.sampleServers(), publish: publishRabbitEvent });
     console.log(
       `[Node Agent ${NODE_ID}] Publishing heartbeat on monitoring.heartbeat.node.${NODE_ID} (${outbound ? 'reached over the agent link' : `agent at ${AGENT_URL}`})`
     );
