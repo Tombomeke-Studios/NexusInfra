@@ -8,6 +8,7 @@ import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
 import { principalOf, requirePlatformAdmin } from './auth.js';
+import { memberNodeView, seesFullNodes } from './nodeView.js';
 import { accessGuard, accessOf, requirePermission, resolveAccess, teamStandingOn } from './accessGuard.js';
 import { can, isGrantableRole, resolveRole, type Permission } from './access.js';
 import { createServerTeamRouter } from './teams.js';
@@ -1150,8 +1151,11 @@ export function createApiRouter(deps: ApiDeps): Router {
     res.json({ nodeId: node?.id ?? null });
   });
 
-  router.get('/nodes', async (_req: Request, res: Response) => {
+  router.get('/nodes', async (req: Request, res: Response) => {
     const now = Date.now();
+    // Only administrators see how a node is reached (its address, agent URL,
+    // connection and link state); everyone else gets the member view.
+    const full = seesFullNodes(principalOf(req));
     const nodes = await repo.listNodes();
     // Each node carries what it has, what it has already promised, and what it is
     // using — three different numbers (#275). "How much can I still give a new
@@ -1161,7 +1165,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     res.json(
       nodes.map((n) => {
         const capacity = nodeCapacity(n, deployments);
-        return {
+        const view = {
           ...n,
           // Whether an outbound node's agent link is up right now (#416) — the
           // difference between "healthy" and "can be controlled" for a node
@@ -1175,6 +1179,7 @@ export function createApiRouter(deps: ApiDeps): Router {
             overCommitted: isOverCommitted(capacity),
           },
         };
+        return full ? view : memberNodeView(view);
       })
     );
   });
