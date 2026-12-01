@@ -36,6 +36,10 @@ describe('logsTraffic (#395)', () => {
     expect(logsTraffic('heartbeat.node')).toBe(false);
   });
 
+  it('keeps the per-minute resource stats out of the log too', () => {
+    expect(logsTraffic('stats.servers')).toBe(false);
+  });
+
   it('still logs every other event', () => {
     for (const type of ['server.start', 'server.crashed', 'node.inventory', 'payment.request']) {
       expect(logsTraffic(type)).toBe(true);
@@ -171,6 +175,10 @@ describe('publish options (disk writes)', () => {
   it('sends heartbeats non-persistent with a short expiry', () => {
     expect(publishOptions('heartbeat.node')).toEqual({ persistent: false, expiration: '10000' });
     expect(publishOptions('heartbeat.service')).toEqual({ persistent: false, expiration: '10000' });
+  });
+
+  it('publishes per-minute stats non-persistent, expiring after two minutes', () => {
+    expect(publishOptions('stats.servers')).toEqual({ persistent: false, expiration: '120000' });
   });
 
   it('keeps every other event persistent and without expiry', () => {

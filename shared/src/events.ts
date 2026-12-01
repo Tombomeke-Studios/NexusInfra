@@ -21,6 +21,10 @@ export type NexusInfraEvent =
       type: 'heartbeat.node';
       payload: { nodeId: string; status: 'healthy'; timestamp: string; agentUrl?: string; connection?: 'outbound'; resources?: NodeResources };
     }
+  // One minute of every running server's resource use on a node, averaged by the
+  // agent (resource history). Published once a minute on
+  // `monitoring.stats.node.{nodeId}`; the Orchestrator stores it for the charts.
+  | { type: 'stats.servers'; payload: { nodeId: string; minute: string; servers: ServerMinuteStats[] } }
   // ── Server lifecycle — commands (Orchestrator → Node Agent) ──────────
   // `dataMount` bind-mounts an existing host directory into the container, for a
   // server whose files already live on the node (#268). Admin-only and confined to
@@ -83,6 +87,22 @@ export interface ServerStartPayload {
   dataMount?: { hostPath: string; containerPath: string };
   /** Container directories kept in named volumes owned by the deployment (#324). */
   persistPaths?: string[];
+}
+
+/**
+ * One server's resource use over one minute, as the node agent averaged it.
+ * `cpuPercent` is per core, as `docker stats` (150 = one and a half cores);
+ * `cpuCores` and `memLimitMb` are what it is measured against: the server's own
+ * caps, or the machine's when it has none. `rxKb`/`txKb` are what moved in that minute.
+ */
+export interface ServerMinuteStats {
+  deploymentId: string;
+  cpuPercent: number;
+  cpuCores: number;
+  memUsedMb: number;
+  memLimitMb: number;
+  rxKb: number;
+  txKb: number;
 }
 
 export interface NodeResources {

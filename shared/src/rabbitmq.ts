@@ -36,11 +36,19 @@ export function redactUrl(raw: string): string {
  * as a status change in the Control Room. Failures are logged for every event.
  */
 export function logsTraffic(eventType: string): boolean {
-  return !eventType.startsWith('heartbeat.');
+  return !isThrowaway(eventType);
+}
+
+/** Heartbeats and per-minute stats: routine, frequent, and worthless once old. */
+function isThrowaway(eventType: string): boolean {
+  return eventType.startsWith('heartbeat.') || eventType.startsWith('stats.');
 }
 
 /** How long a heartbeat may wait in a queue before the broker drops it. */
 export const HEARTBEAT_TTL_MS = 10_000;
+
+/** How long a minute of resource stats may wait: after that the next minute is due. */
+export const STATS_TTL_MS = 120_000;
 
 /**
  * How an event is published. Heartbeats are sent every second by every service
@@ -48,10 +56,14 @@ export const HEARTBEAT_TTL_MS = 10_000;
  * (kept in memory, never written to the broker's disk) and expire after
  * {@link HEARTBEAT_TTL_MS}, so a queue nobody reads cannot pile them up. Losing
  * one to a broker restart costs nothing — the next arrives a second later.
+ * Per-minute resource stats are the same kind of thing: a lost minute is a gap
+ * in a chart, so they go non-persistent with {@link STATS_TTL_MS}.
  * Every other event is a fact that must survive a restart, and stays persistent.
  */
 export function publishOptions(eventType: string): { persistent: boolean; expiration?: string } {
-  return eventType.startsWith('heartbeat.') ? { persistent: false, expiration: String(HEARTBEAT_TTL_MS) } : { persistent: true };
+  if (eventType.startsWith('heartbeat.')) return { persistent: false, expiration: String(HEARTBEAT_TTL_MS) };
+  if (eventType.startsWith('stats.')) return { persistent: false, expiration: String(STATS_TTL_MS) };
+  return { persistent: true };
 }
 
 // ── The connection, kept alive (#448) ────────────────────────────────────────
