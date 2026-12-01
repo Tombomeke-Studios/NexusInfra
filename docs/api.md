@@ -927,6 +927,11 @@ Each carries `connection` (`direct | outbound`, #416); an outbound node also car
 agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
 whether it can be controlled.
 
+Every signed-in account may call it, but only a platform administrator — for an API token, one with the
+`admin` scope — sees the whole node. Everyone else gets the member view: the same list without
+`ipAddress`, `agentUrl`, `connection` and `linked`. Name, location, resources, `health`, `maintenance`,
+the port range and `capacity` stay, since creating and resizing a server read them.
+
 ### `POST /nodes`
 
 Register (or relabel) a node's metadata (#113) — body `{ id?, name?, location?, agentUrl?, connection? }`. `agentUrl`

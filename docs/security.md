@@ -88,6 +88,16 @@ immediately rather than whenever the holder's token happens to expire.
 | **admin** | The above, plus writing files, databases, backups, schedules, managing access, and editing the server's configuration (#220) |
 | **owner** | The above, plus transferring (#230) and deleting the server |
 
+### How a node is reached is for administrators only
+
+`GET /nodes` is open to every signed-in account, because creating and resizing a server needs the
+nodes' names, health and capacity. It used to return each node's whole record, so any account — a
+hosted customer included — could read the fleet's internal addresses and agent URLs. Now only a
+platform administrator (and, for an API token, one with the `admin` scope) sees a node whole; everyone
+else gets the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection` and
+`linked`. The member view is an **allowlist**: a field added to the node record later stays hidden from
+members until someone adds it there on purpose.
+
 ### Ownership can move (#230)
 
 Ownership used to be fixed at creation, which orphaned servers whenever an owner left: `owner` is the
