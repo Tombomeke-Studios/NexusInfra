@@ -882,3 +882,47 @@ describe('ServerDetail console input', () => {
     expect(input).toHaveValue('');
   });
 });
+
+// Stored resource history: the Stats tab charts what this server used against its own limits.
+describe('ServerDetail Stats tab', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('charts CPU and memory against the server’s limits, and its traffic', async () => {
+    const now = Date.now();
+    const at = new Date(Math.floor((now - 5 * 60_000) / 60_000) * 60_000).toISOString();
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      const path = String(url);
+      let body: unknown = [];
+      if (path.endsWith('/deployments/dep-1')) body = { ...BASE, role: 'viewer' };
+      else if (path.includes('/deployments/dep-1/history'))
+        body = {
+          range: '1h',
+          bucketMinutes: 1,
+          from: new Date(now - 3_600_000).toISOString(),
+          to: new Date(now).toISOString(),
+          points: [{ at, cpuPercent: 150, cpuCores: 2, memUsedMb: 1024, memLimitMb: 4096, rxKbps: 820, txKbps: 1536 }],
+        };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    // A viewer may see it: it needs `server.stats`, as the live stat cards do.
+    await userEvent.click(await screen.findByRole('button', { name: 'stats' }));
+    expect(await screen.findByRole('img', { name: /Network, past hour/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Show as table'));
+    expect(screen.getByText('75% · 1.50 / 2 cores')).toBeInTheDocument();
+    expect(screen.getByText('25% · 1.0 GB / 4.0 GB')).toBeInTheDocument();
+    expect(screen.getByText('820 KB/s', { selector: 'td' })).toBeInTheDocument();
+    expect(screen.getByText('1.5 MB/s', { selector: 'td' })).toBeInTheDocument();
+  });
+});

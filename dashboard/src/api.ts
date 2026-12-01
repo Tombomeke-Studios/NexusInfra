@@ -455,6 +455,48 @@ export function getNodeDisk(nodeId: string): Promise<{ measuredAt: string; deplo
   return request(`/nodes/${encodeURIComponent(nodeId)}/disk`);
 }
 
+/** One stored history: a point per bucket that had data; a missing bucket is a gap. */
+export interface History<P> {
+  range: '1h' | '3h' | '24h' | '7d';
+  bucketMinutes: number;
+  from: string;
+  to: string;
+  points: P[];
+}
+
+export interface NodeHistoryPoint {
+  at: string;
+  /** Share of the whole machine. */
+  cpuPercent: number;
+  cpuCores: number | null;
+  ramUsedMb: number;
+  ramTotalMb: number | null;
+  diskUsedGb: number | null;
+  diskTotalGb: number | null;
+}
+
+export interface ServerHistoryPoint {
+  at: string;
+  /** Per core, as `docker stats`: 150 = one and a half cores. */
+  cpuPercent: number;
+  /** What it was measured against: its CPU cap, or the machine's cores. */
+  cpuCores: number;
+  memUsedMb: number;
+  memLimitMb: number;
+  rxKbps: number;
+  txKbps: number;
+}
+
+/** A node's resource history (administrators). */
+export function getNodeHistory(nodeId: string, range: History<unknown>['range']): Promise<History<NodeHistoryPoint>> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/history?range=${range}`);
+}
+
+/** A server's resource history (anyone who may see the server). */
+export function getServerHistory(deploymentId: string, range: History<unknown>['range']): Promise<History<ServerHistoryPoint>> {
+  return request(`/deployments/${encodeURIComponent(deploymentId)}/history?range=${range}`);
+}
+
 /** Ask for a reset link (#344). The answer is the same whether or not the account exists. */
 export function requestPasswordReset(email: string): Promise<{ status: string; message: string }> {
   return request('/auth/password-reset', { method: 'POST', body: JSON.stringify({ email }) });

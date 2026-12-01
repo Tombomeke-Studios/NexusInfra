@@ -90,8 +90,10 @@ describe('NodeDetail host ports (#233)', () => {
     return fetchMock;
   }
 
-  it('shows the pool and who holds what to an administrator', async () => {
+  it('shows the pool and who holds what to an administrator, on the Settings tab', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
     stub('admin');
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
     expect(await screen.findByText('my-nginx', { selector: 'td' })).toBeInTheDocument();
     expect(screen.getByLabelText('Port range start')).toHaveValue(30000);
   });
@@ -125,6 +127,7 @@ describe('NodeDetail host ports (#233)', () => {
         </ToastProvider>
       </MemoryRouter>
     );
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
     await userEvent.type(await screen.findByLabelText('Port range start'), '30000');
     await userEvent.type(screen.getByLabelText('Port range end'), '30100');
     await userEvent.click(screen.getByRole('button', { name: 'Save range' }));
@@ -175,5 +178,58 @@ describe('NodeDetail disk by server (#347)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText('Disk by server')).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/disk'))).toBe(false);
+  });
+});
+
+// Stored resource history: a range dropdown, stats/servers/settings tabs for administrators.
+describe('NodeDetail resource history', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const now = Date.now();
+  const minute = (m: number) => new Date(Math.floor((now - m * 60_000) / 60_000) * 60_000).toISOString();
+
+  function stub(platformRole: string) {
+    const fetchMock = vi.fn((url: string) => {
+      const path = String(url);
+      let body: unknown = [];
+      if (path.endsWith('/nodes')) body = [node];
+      else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+      else if (path.includes('/nodes/node-1/history'))
+        body = {
+          range: path.split('range=')[1],
+          bucketMinutes: 1,
+          from: new Date(now - 3_600_000).toISOString(),
+          to: new Date(now).toISOString(),
+          points: [
+            { at: minute(5), cpuPercent: 25, cpuCores: 4, ramUsedMb: 2048, ramTotalMb: 4096, diskUsedGb: null, diskTotalGb: null },
+            { at: minute(4), cpuPercent: 50, cpuCores: 4, ramUsedMb: 1024, ramTotalMb: 4096, diskUsedGb: null, diskTotalGb: null },
+          ],
+        };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('node-1');
+    return fetchMock;
+  }
+
+  it('shows an administrator the stored history and asks again for another range', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const fetchMock = stub('admin');
+    expect(await screen.findByRole('img', { name: /CPU and memory, past hour/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Show as table'));
+    expect(screen.getByText('50% · 2.0 / 4 cores')).toBeInTheDocument();
+    expect(screen.getByText('50% · 2.0 GB / 4.0 GB')).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Range'), '7d');
+    await screen.findByRole('img', { name: /past 7 days/ });
+    expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/nodes/node-1/history?range=7d'))).toBe(true);
+  });
+
+  it('shows everyone else only the server list, and never asks for the history', async () => {
+    const fetchMock = stub('user');
+    expect(await screen.findByText('my-nginx')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText('Resource history')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'settings' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/history'))).toBe(false);
   });
 });
