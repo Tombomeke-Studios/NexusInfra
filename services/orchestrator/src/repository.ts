@@ -33,6 +33,8 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UpdateServerScheduleInput,
   UpsertNodeInput,
   UserRecord,
+  NodeSampleRecord,
+  ServerSampleRecord,
 } from './types.js';
 
 /**
@@ -47,6 +49,8 @@ export class InMemoryRepository implements Repository {
   private teams = new Map<string, TeamRecord>();
   private teamMembers = new Map<string, TeamMemberRecord>();
   private nodes = new Map<string, NodeRecord>();
+  private nodeSamples = new Map<string, NodeSampleRecord>();
+  private serverSamples = new Map<string, ServerSampleRecord>();
   private portAllocations = new Map<string, PortAllocationRecord>();
   private channels = new Map<string, NotificationChannelRecord>();
   private deliveries = new Map<string, NotificationDeliveryRecord>();
@@ -376,7 +380,38 @@ export class InMemoryRepository implements Repository {
     return node;
   }
 
+  async addNodeSamples(rows: NodeSampleRecord[]): Promise<void> {
+    for (const r of rows) this.nodeSamples.set(`${r.nodeId}|${r.at}`, { ...r });
+  }
+
+  async addServerSamples(rows: ServerSampleRecord[]): Promise<void> {
+    for (const r of rows) this.serverSamples.set(`${r.deploymentId}|${r.at}`, { ...r });
+  }
+
+  async listNodeSamples(nodeId: string, since: string): Promise<NodeSampleRecord[]> {
+    const from = Date.parse(since);
+    return [...this.nodeSamples.values()].filter((r) => r.nodeId === nodeId && Date.parse(r.at) >= from).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }
+
+  async listServerSamples(deploymentId: string, since: string): Promise<ServerSampleRecord[]> {
+    const from = Date.parse(since);
+    return [...this.serverSamples.values()].filter((r) => r.deploymentId === deploymentId && Date.parse(r.at) >= from).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }
+
+  async deleteSamplesBefore(cutoff: string): Promise<number> {
+    const before = Date.parse(cutoff);
+    let gone = 0;
+    for (const map of [this.nodeSamples, this.serverSamples] as Map<string, { at: string }>[]) {
+      for (const [key, r] of map) if (Date.parse(r.at) < before) {
+        map.delete(key);
+        gone += 1;
+      }
+    }
+    return gone;
+  }
+
   async deleteNode(id: string): Promise<void> {
+    for (const [key, r] of this.nodeSamples) if (r.nodeId === id) this.nodeSamples.delete(key);
     // Detach the node from any deployments so the record can be removed cleanly.
     for (const [depId, d] of this.deployments) {
       if (d.nodeId === id) this.deployments.set(depId, { ...d, nodeId: null });
@@ -508,6 +543,7 @@ export class InMemoryRepository implements Repository {
     const deployment = this.deployments.get(id);
     if (!deployment) return;
     // Drop child records first, then the deployment and its (now-orphan) config.
+    for (const [key, r] of this.serverSamples) if (r.deploymentId === id) this.serverSamples.delete(key);
     this.events = this.events.filter((e) => e.deploymentId !== id);
     for (const [key, d] of this.databases) if (d.deploymentId === id) this.databases.delete(key);
     for (const [key, b] of this.backups) if (b.deploymentId === id) this.backups.delete(key);

@@ -1223,6 +1223,59 @@ describe('disk usage (#347)', () => {
   });
 });
 
+describe('resource history', () => {
+  const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const iso = (t: number) => new Date(t).toISOString();
+
+  function historyApp(repo: InMemoryRepository, principal = OWNER) {
+    return express()
+      .use(express.json())
+      .use(asPrincipal(principal))
+      .use(createApiRouter({ repo, publish: async () => true, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding, now: () => NOW }));
+  }
+
+  async function seed(repo: InMemoryRepository) {
+    await repo.upsertNode({ id: 'node-local', name: 'node-local', lastHeartbeat: new Date().toISOString(), cpuPercent: 5, ramUsedMb: 500, ramTotalMb: 8000 });
+    const created = await request(historyApp(repo)).post('/deployments').send({ name: 'world', dockerImage: 'nginx' });
+    const id = created.body.id as string;
+    await repo.addServerSamples([{ deploymentId: id, at: iso(NOW - 10 * 60_000), cpuPercent: 50, cpuCores: 2, memUsedMb: 1000, memLimitMb: 4000, rxKb: 600, txKb: 60 }]);
+    await repo.addNodeSamples([{ nodeId: 'node-local', at: iso(NOW - 10 * 60_000), cpuPercent: 20, cpuCores: 4, ramUsedMb: 2000, ramTotalMb: 8000, diskUsedGb: null, diskTotalGb: null }]);
+    return id;
+  }
+
+  it("answers a server's history to someone who may see it", async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo);
+    const res = await request(historyApp(repo)).get(`/deployments/${id}/history`).query({ range: '3h' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ range: '3h', bucketMinutes: 1, points: [expect.objectContaining({ cpuPercent: 50, rxKbps: 10 })] });
+  });
+
+  it('is not visible to somebody without access to the server', async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo);
+    const stranger = { id: 'user-stranger', email: 's@example.com', platformRole: 'user' as const };
+    expect((await request(historyApp(repo, stranger)).get(`/deployments/${id}/history`)).status).toBe(404);
+  });
+
+  it('refuses a range it does not offer', async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo);
+    expect((await request(historyApp(repo)).get(`/deployments/${id}/history`).query({ range: '30d' })).status).toBe(400);
+    expect((await request(historyApp(repo, PLATFORM_ADMIN)).get('/nodes/node-local/history').query({ range: 'all' })).status).toBe(400);
+  });
+
+  it("answers a node's history to administrators only", async () => {
+    const repo = new InMemoryRepository();
+    await seed(repo);
+    const res = await request(historyApp(repo, PLATFORM_ADMIN)).get('/nodes/node-local/history');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ range: '1h', points: [expect.objectContaining({ cpuPercent: 20, ramUsedMb: 2000 })] });
+    expect((await request(historyApp(repo)).get('/nodes/node-local/history')).status).toBe(403);
+    expect((await request(historyApp(repo, PLATFORM_ADMIN)).get('/nodes/nope/history')).status).toBe(404);
+  });
+});
+
 describe('game status queries (#382)', () => {
   type Asked = Array<{ agentUrl: string; protocol: string; hostPort: number }>;
 

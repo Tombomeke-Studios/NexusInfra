@@ -80,11 +80,13 @@ above is for.
 | `billing.server.suspend` | billing-bridge (cycle runner) | orchestrator (stops the named servers) |
 | `billing.credit.low` | billing-bridge (every `SETTLE_INTERVAL_MS`) | orchestrator (a `credit.low` notification to the account, #379) |
 | `invoice.generate` | billing-bridge (cycle runner) | FinVault (monthly invoice record) |
-| `monitoring.heartbeat.node.{id}` | node-agent | control-room **and** orchestrator (node registry) |
+| `monitoring.heartbeat.node.{id}` | node-agent | control-room **and** orchestrator (node registry, and the per-minute node history) |
+| `monitoring.stats.node.{id}` | node-agent, once a minute (`stats.servers`, non-persistent, 2-minute expiry) | orchestrator (resource history of the node's servers) |
 
 Node Agents each bind their own queue `nexusinfra.node-agent.{nodeId}` to the three `infra.server.*`
 command keys and ignore commands whose payload `nodeId` is not theirs. The Orchestrator binds one
-queue `nexusinfra.orchestrator` to the node heartbeat topic (to maintain its node registry) and the
+queue `nexusinfra.orchestrator` to the node heartbeat topic (to maintain its node registry), the
+node stats topic (resource history) and the
 three `infra.server.*` report keys (to update deployment state). In the hosted edition the Billing
 Bridge binds queue `nexusinfra.billing-bridge` to `infra.deployment.created`, the three
 `infra.server.*` report keys, `bank.payment.confirmed`/`.failed`, and `events.payment.confirmed`/`.failed`

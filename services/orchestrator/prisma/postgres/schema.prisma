@@ -368,3 +368,38 @@ model NotificationDelivery {
   @@index([status, nextAttemptAt])
   @@index([channelId])
 }
+
+// Resource history: one row per node per minute, averaged in memory from its
+// heartbeats (resourceHistory.ts). Kept for seven days. No foreign key on
+// purpose: rows arrive in batches, and one for a node deregistered a moment ago
+// must not fail the rest — deleting a node deletes its rows instead.
+model NodeSample {
+  nodeId      String
+  at          DateTime
+  cpuPercent  Float
+  cpuCores    Int?
+  ramUsedMb   Float
+  ramTotalMb  Float?
+  diskUsedGb  Float?
+  diskTotalGb Float?
+
+  @@id([nodeId, at])
+  @@index([at])
+}
+
+// One server's resource use over one minute, as its node's agent averaged it.
+// cpuCores and memLimitMb are what it was measured against (its caps, or the
+// machine's). Same rules as NodeSample: seven days, no foreign key.
+model ServerSample {
+  deploymentId String
+  at           DateTime
+  cpuPercent   Float
+  cpuCores     Float
+  memUsedMb    Float
+  memLimitMb   Float
+  rxKb         Float
+  txKb         Float
+
+  @@id([deploymentId, at])
+  @@index([at])
+}

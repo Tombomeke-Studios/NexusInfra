@@ -85,13 +85,14 @@ import { SftpDetails } from '../components/SftpDetails';
 import { ResourcesEditor } from '../components/ResourcesEditor';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
 import { Loading } from '../components/Loading';
+import { ServerHistoryCard } from '../components/HistoryChart';
 
 // Server detail — ported from the redesign, and now backed end to end: header
 // actions, live stats, logs, terminal, files, databases, backups, schedules,
 // subusers, network and startup all read or drive the real server. Nothing on
 // this page invents a value; where data is unavailable it says so (#217, #218,
 // #250, #251).
-const TABS = ['console', 'terminal', 'files', 'databases', 'backups', 'network', 'schedules', 'subusers', 'startup', 'activity', 'settings'] as const;
+const TABS = ['console', 'stats', 'terminal', 'files', 'databases', 'backups', 'network', 'schedules', 'subusers', 'startup', 'activity', 'settings'] as const;
 type Tab = (typeof TABS)[number];
 
 // Which permission each tab needs (#178). A tab the caller cannot use is hidden
@@ -99,6 +100,7 @@ type Tab = (typeof TABS)[number];
 // enforces it regardless of what the panel decides to render.
 const TAB_PERMISSION: Record<Tab, ServerPermission> = {
   console: 'server.logs',
+  stats: 'server.stats',
   terminal: 'console.connect',
   files: 'file.read',
   databases: 'database.manage',
@@ -256,6 +258,7 @@ export function ServerDetail() {
 
       {/* Tab content */}
       {activeTab === 'console' && <ConsoleTab id={d.id} running={running} containerId={d.containerId} />}
+      {activeTab === 'stats' && <ServerHistoryCard deploymentId={d.id} />}
       {activeTab === 'terminal' && <TerminalTab id={d.id} running={running} />}
       {activeTab === 'files' && (
         <>

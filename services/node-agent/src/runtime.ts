@@ -89,6 +89,8 @@ export interface ContainerRuntime {
   logs(containerId: string, onLine: (line: string) => void): () => void;
   /** Follow a container's resource stats, invoking `onStats` per sample. Returns an unsubscribe. */
   stats(containerId: string, onStats: (stats: ContainerStats) => void): () => void;
+  /** One stats reading of every running server on this node, for resource history. */
+  sampleServers(): Promise<{ deploymentId: string; stats: ContainerStats }[]>;
 
   // ── File management (#108) — CRUD over a container's filesystem ──────────────
   /** List a directory's immediate entries (dirs first, then files). */
@@ -486,6 +488,25 @@ export class DockerodeRuntime implements ContainerRuntime {
       stopped = true;
       (stream as unknown as { destroy?: () => void } | null)?.destroy?.();
     };
+  }
+
+  async sampleServers(): Promise<{ deploymentId: string; stats: ContainerStats }[]> {
+    const containers = await this.docker.listContainers({ filters: { status: ['running'], label: [`${MANAGED_LABEL}=true`, DEPLOYMENT_LABEL] } });
+    // One reading each, side by side: Docker takes about a second per container
+    // to have a CPU delta, so doing them in turn would take that many seconds.
+    const readings = await Promise.all(
+      containers.map(async (c) => {
+        try {
+          const container = this.docker.getContainer(c.Id);
+          const [info, sample] = await Promise.all([container.inspect(), container.stats({ stream: false })]);
+          const stats = parseDockerStats(sample as unknown as Parameters<typeof parseDockerStats>[0], limitsOf(info.HostConfig));
+          return { deploymentId: c.Labels[DEPLOYMENT_LABEL], stats };
+        } catch {
+          return null; // gone between the list and the reading — a gap, not a zero
+        }
+      })
+    );
+    return readings.filter((r): r is { deploymentId: string; stats: ContainerStats } => r !== null);
   }
 
   // ── File management (#108) ───────────────────────────────────────────────────

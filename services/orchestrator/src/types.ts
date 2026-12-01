@@ -141,6 +141,34 @@ export interface ServerConfigRecord {
   createdAt: string;
 }
 
+/** One node's resources over one minute (resource history). */
+export interface NodeSampleRecord {
+  nodeId: string;
+  /** The start of the minute, ISO-8601. */
+  at: string;
+  cpuPercent: number;
+  cpuCores: number | null;
+  ramUsedMb: number;
+  ramTotalMb: number | null;
+  diskUsedGb: number | null;
+  diskTotalGb: number | null;
+}
+
+/** One server's resources over one minute, as its node's agent averaged them. */
+export interface ServerSampleRecord {
+  deploymentId: string;
+  at: string;
+  /** Per core, as `docker stats`. */
+  cpuPercent: number;
+  /** What it was measured against: its CPU cap, or the machine's cores. */
+  cpuCores: number;
+  memUsedMb: number;
+  memLimitMb: number;
+  /** Traffic in that minute. */
+  rxKb: number;
+  txKb: number;
+}
+
 export interface DeploymentRecord {
   id: string;
   serverConfigId: string;
@@ -571,6 +599,15 @@ export interface Repository {
    */
   setNodeLinkTokenHash(id: string, hash: string): Promise<void>;
   getNodeLinkTokenHash(id: string): Promise<string | null>;
+
+  // Resource history — per-minute samples. Adding a row that exists replaces it.
+  addNodeSamples(rows: NodeSampleRecord[]): Promise<void>;
+  addServerSamples(rows: ServerSampleRecord[]): Promise<void>;
+  /** A node's samples from `since` (inclusive), oldest first. */
+  listNodeSamples(nodeId: string, since: string): Promise<NodeSampleRecord[]>;
+  listServerSamples(deploymentId: string, since: string): Promise<ServerSampleRecord[]>;
+  /** Drop every sample older than `cutoff`; returns how many went. */
+  deleteSamplesBefore(cutoff: string): Promise<number>;
 
   createServerConfig(input: CreateServerConfigInput): Promise<ServerConfigRecord>;
   createDeployment(serverConfigId: string, nodeId: string | null): Promise<DeploymentRecord>;

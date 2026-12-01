@@ -149,6 +149,25 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.updateSchedule(local.id, { timezone: 'Asia/Tokyo' }))?.timezone).toBe('Asia/Tokyo');
   });
 
+  it('stores resource history per minute, replaces a minute reported twice, and sweeps by age', async () => {
+    const id = await server('charted');
+    const at = '2026-12-01T12:00:00.000Z';
+    const later = '2026-12-01T12:01:00.000Z';
+    const row = { deploymentId: id, cpuPercent: 50, cpuCores: 2, memUsedMb: 1000, memLimitMb: 4000, rxKb: 600, txKb: 60 };
+    await repo.addServerSamples([{ ...row, at }, { ...row, at: later }]);
+    await repo.addServerSamples([{ ...row, at, cpuPercent: 75 }]);
+    const rows = await repo.listServerSamples(id, at);
+    expect(rows.map((r) => [r.at, r.cpuPercent])).toEqual([[at, 75], [later, 50]]);
+
+    const node = { nodeId: 'node-a', cpuPercent: 10, cpuCores: 4, ramUsedMb: 1, ramTotalMb: 8, diskUsedGb: null, diskTotalGb: null };
+    await repo.addNodeSamples([{ ...node, at }, { ...node, at: later }]);
+    expect(await repo.deleteSamplesBefore(later)).toBe(2);
+    expect((await repo.listNodeSamples('node-a', at)).map((r) => r.at)).toEqual([later]);
+
+    await repo.deleteDeployment(id);
+    expect(await repo.listServerSamples(id, at)).toEqual([]);
+  });
+
   it('deletes a server and every child row in one go', async () => {
     const id = await server('doomed');
     await repo.appendDeploymentEvent(id, 'created', 'x');
