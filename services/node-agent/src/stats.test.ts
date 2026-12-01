@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseDockerStats } from './stats.js';
+import { parseDockerStats, limitsOf } from './stats.js';
 
 describe('parseDockerStats', () => {
   it('derives CPU% from the delta-over-delta formula across online CPUs', () => {
@@ -51,5 +51,39 @@ describe('parseDockerStats', () => {
     expect(s.memPercent).toBe(0);
     expect(s.memUsedMb).toBe(0);
     expect(s.rxKb).toBe(0);
+  });
+});
+
+// Docker's stats report the machine (online_cpus is every core on the host; an
+// uncapped container's memory limit is the host's RAM), so the container's own
+// caps come from its HostConfig and travel with each sample.
+describe('limitsOf', () => {
+  it('reads a CPU cap from NanoCpus, as the agent sets it', () => {
+    expect(limitsOf({ NanoCpus: 2_000_000_000, Memory: 4_154_634_240 })).toEqual({ cpuLimitCores: 2, memLimited: true });
+    expect(limitsOf({ NanoCpus: 1_500_000_000 }).cpuLimitCores).toBe(1.5);
+  });
+
+  it('reads a CPU cap set as quota over period', () => {
+    expect(limitsOf({ CpuQuota: 50_000, CpuPeriod: 100_000 }).cpuLimitCores).toBe(0.5);
+  });
+
+  it('says uncapped as null and false, not as the host\'s size', () => {
+    expect(limitsOf({ NanoCpus: 0, Memory: 0, CpuQuota: 0, CpuPeriod: 0 })).toEqual({ cpuLimitCores: null, memLimited: false });
+    expect(limitsOf(undefined)).toEqual({ cpuLimitCores: null, memLimited: false });
+  });
+});
+
+describe('parseDockerStats with the container\'s caps', () => {
+  it('carries the caps into the sample', () => {
+    const s = parseDockerStats({ cpu_stats: { online_cpus: 4 } }, { cpuLimitCores: 2, memLimited: true });
+    expect(s.onlineCpus).toBe(4);
+    expect(s.cpuLimitCores).toBe(2);
+    expect(s.memLimited).toBe(true);
+  });
+
+  it('leaves the caps out when they are not known', () => {
+    const s = parseDockerStats({});
+    expect('cpuLimitCores' in s).toBe(false);
+    expect('memLimited' in s).toBe(false);
   });
 });

@@ -19,17 +19,41 @@ export function formatCores(cores: number): string {
   return cores >= 10 ? cores.toFixed(0) : cores.toFixed(cores < 0.1 && cores > 0 ? 2 : 1);
 }
 
-/** "1.5 / 4 cores", noting the share of the whole machine: `cpuPercent` is per core, as in `docker stats`. */
-export function cpuCard(cpuPercent: number, onlineCpus: number | undefined): StatCard {
+/**
+ * "1.5 / 4 cores", noting the share: `cpuPercent` is per core, as in `docker stats`.
+ *
+ * `onlineCpus` is the machine's — Docker reports the host, not the container — so
+ * a server's own cap comes separately: `limitCores` (null = uncapped, undefined =
+ * an agent that does not say). A cap above the machine is the machine.
+ */
+export function cpuCard(cpuPercent: number, onlineCpus: number | undefined, limitCores?: number | null): StatCard {
   const busy = Math.max(0, cpuPercent) / 100;
   const cores = formatCores(busy);
+  if (limitCores != null && limitCores > 0) {
+    const limit = onlineCpus && onlineCpus > 0 ? Math.min(limitCores, onlineCpus) : limitCores;
+    const share = Math.min(100, Math.round((busy / limit) * 100));
+    return { value: `${cores} / ${formatLimit(limit)} cores`, note: `${share}% of its limit` };
+  }
   if (!onlineCpus || onlineCpus <= 0) return { value: `${cores} cores`, note: `${Math.round(cpuPercent)}% of one core` };
   const share = Math.min(100, Math.round((busy / onlineCpus) * 100));
+  if (limitCores === null) return { value: `${cores} / ${onlineCpus} cores`, note: `No limit · ${share}% of the node` };
   return { value: `${cores} / ${onlineCpus} cores`, note: `${share}% of all cores` };
 }
 
-/** "1.4 GB / 4 GB" with the percentage underneath. */
-export function memoryCard(usedMb: number, limitMb: number): StatCard {
+/** A cap as typed: "2", "1.5" — never "2.0". */
+function formatLimit(cores: number): string {
+  return String(Math.round(cores * 100) / 100);
+}
+
+/**
+ * "1.4 GB / 4 GB" with the percentage underneath. `limited: false` means the
+ * figure is only the node's RAM — Docker's limit for an uncapped container — so
+ * it is not shown as the server's limit.
+ */
+export function memoryCard(usedMb: number, limitMb: number, limited?: boolean): StatCard {
+  if (limited === false) {
+    return { value: formatBytes(usedMb * MB), ...(limitMb > 0 ? { note: `No limit · node has ${formatBytes(limitMb * MB)}` } : { note: 'No limit' }) };
+  }
   if (!(limitMb > 0)) return { value: formatBytes(usedMb * MB) };
   return { value: `${formatBytes(usedMb * MB)} / ${formatBytes(limitMb * MB)}`, note: `${Math.round((usedMb / limitMb) * 100)}% used` };
 }
