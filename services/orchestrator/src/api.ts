@@ -9,6 +9,7 @@ import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
 import { principalOf, requirePlatformAdmin } from './auth.js';
 import { memberNodeView, seesFullNodes } from './nodeView.js';
+import { HISTORY_RANGES, nodeHistory, parseRange, rangeStart, serverHistory } from './resourceHistory.js';
 import { accessGuard, accessOf, requirePermission, resolveAccess, teamStandingOn } from './accessGuard.js';
 import { can, isGrantableRole, resolveRole, type Permission } from './access.js';
 import { createServerTeamRouter } from './teams.js';
@@ -207,6 +208,8 @@ export interface ApiDeps {
   removeBackup?: RemoveBackupFn;
   downloadBackup?: DownloadBackupFn;
   scheduleActions?: ScheduleActions;
+  /** The clock the history routes read (tests pin it). */
+  now?: () => number;
   /**
    * The Minecraft versions to offer (#311). Injected so tests never reach
    * Mojang — the default caches, but a suite that fetches over the network is a
@@ -385,6 +388,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   const removeBackup = deps.removeBackup ?? defaultRemoveBackup;
   const downloadBackup = deps.downloadBackup ?? defaultDownloadBackup;
   const scheduleActions = deps.scheduleActions ?? noopScheduleActions;
+  const historyNow = deps.now ?? Date.now;
   const checkQuota = deps.checkQuota ?? defaultCheckQuota;
   const getEntitlements = deps.getEntitlements ?? ((userId: string) => fetchEntitlements(userId));
   const getStanding = deps.getStanding ?? ((userId: string) => fetchStanding(userId));
@@ -1007,6 +1011,17 @@ export function createApiRouter(deps: ApiDeps): Router {
     return res.json(answer);
   });
 
+  // Resource history: what this server used, per minute, over a range (7 days at
+  // most). Same permission as the live stats: it is their history.
+  router.get('/deployments/:id/history', requirePermission('server.stats'), async (req: Request, res: Response) => {
+    const range = parseRange(req.query.range);
+    if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
+    const { deployment } = accessOf(req);
+    const at = historyNow();
+    const samples = await repo.listServerSamples(deployment.id, new Date(rangeStart(range, at)).toISOString());
+    return res.json(serverHistory(samples, range, at));
+  });
+
   router.get('/deployments/:id/image', requirePermission('server.view'), async (req: Request, res: Response) => {
     const { deployment } = accessOf(req);
     if (!deployment.nodeId) return res.status(409).json({ error: 'deployment has no node yet' });
@@ -1249,6 +1264,18 @@ export function createApiRouter(deps: ApiDeps): Router {
       measuredAt: usage.measuredAt,
       deployments: deployments.map((d) => ({ ...d, name: names.get(d.deploymentId) ?? null, known: names.has(d.deploymentId) })),
     });
+  });
+
+  // A node's resource history. Administrators only, like the rest of a node's
+  // detail: it is the whole machine, every account's servers included.
+  router.get('/nodes/:id/history', requirePlatformAdmin, async (req: Request, res: Response) => {
+    const range = parseRange(req.query.range);
+    if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
+    const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
+    if (!node) return res.status(404).json({ error: 'node not found' });
+    const at = historyNow();
+    const samples = await repo.listNodeSamples(node.id, new Date(rangeStart(range, at)).toISOString());
+    return res.json(nodeHistory(samples, range, at));
   });
 
   router.patch('/nodes/:id/ports', requirePlatformAdmin, async (req: Request, res: Response) => {

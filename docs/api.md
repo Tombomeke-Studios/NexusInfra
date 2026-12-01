@@ -743,6 +743,23 @@ it is not running, `502` if the node operation fails.
 The node caches its measurement for a minute: Docker walks every volume to take it. Nothing here
 limits anything — enforcing a cap is #278.
 
+### Resource history
+
+| Method & path | Who | Answer |
+|---|---|---|
+| `GET /deployments/:id/history?range=` | anyone with `server.stats` (as the live stats) | The server's CPU, memory and network over the range |
+| `GET /nodes/:id/history?range=` | platform administrators | The node's CPU, memory and disk over the range |
+
+`range` is `1h` (default), `3h`, `24h` or `7d`; anything else is `400`. Samples are stored per minute and
+kept for seven days. The answer is `{ range, bucketMinutes, from, to, points }`: one point per bucket that
+has data — 1 minute for `1h`/`3h`, 5 for `24h`, 30 for `7d` — each the average of its minutes. A bucket
+with no point is time nobody measured (the node was offline, the server stopped), and is a gap, never a zero.
+
+A server point: `{ at, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKbps, txKbps }` — `cpuPercent` is
+per core (as `docker stats`), and `cpuCores`/`memLimitMb` are what it is measured against: the server's
+own caps, or the machine's where it has none. A node point: `{ at, cpuPercent, cpuCores, ramUsedMb,
+ramTotalMb, diskUsedGb, diskTotalGb }`, `cpuPercent` being a share of the whole machine; an unknown disk is `null`.
+
 ### `GET /deployments/:id/query` — players and server status (#382)
 
 What the game itself says, asked by the node it runs on (`server.view`). Always `200`:
@@ -1170,6 +1187,7 @@ truth. Summary:
 | Event type | Direction | Notes |
 |---|---|---|
 | `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block |
+| `stats.servers` | node-agent → orchestrator | `{ nodeId, minute, servers: [{ deploymentId, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKb, txKb }] }` — one minute of every running server on the node, averaged from a reading every 10 s; non-persistent. Rows for servers not placed on that node are dropped |
 | `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle |
 | `deployment.created` / `deployment.failed` | orchestrator → bus | audit; `deployment.created` also carries `resourceLimits` for billing tracking |
 | `deployment.updated` | orchestrator → billing-bridge | a server was resized; carries the new `resourceLimits`, which later runtime is charged at (#364) |

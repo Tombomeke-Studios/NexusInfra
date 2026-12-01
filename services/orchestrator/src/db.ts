@@ -39,6 +39,8 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UpdateServerScheduleInput,
   UpsertNodeInput,
   UserRecord,
+  NodeSampleRecord,
+  ServerSampleRecord,
 } from './types.js';
 
 // Prisma-backed Repository (SQLite). The mapping helpers below convert between
@@ -690,7 +692,50 @@ export class PrismaRepository implements Repository {
     await this.client.deployment.updateMany({ where: { nodeId: id }, data: { nodeId: null } });
     // Ports on a machine that is gone are held by nothing (#233).
     await this.client.portAllocation.deleteMany({ where: { nodeId: id } });
+    await this.client.nodeSample.deleteMany({ where: { nodeId: id } });
     await this.client.node.delete({ where: { id } });
+  }
+
+  // One minute's rows for a whole fleet are a few dozen at most: upserts in one
+  // transaction (SQLite has no createMany skipDuplicates), so a minute reported
+  // twice replaces itself instead of failing the batch.
+  async addNodeSamples(rows: NodeSampleRecord[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.client.$transaction(
+      rows.map((r) => {
+        const data = { ...r, at: new Date(r.at) };
+        return this.client.nodeSample.upsert({ where: { nodeId_at: { nodeId: r.nodeId, at: data.at } }, create: data, update: data });
+      })
+    );
+  }
+
+  async addServerSamples(rows: ServerSampleRecord[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.client.$transaction(
+      rows.map((r) => {
+        const data = { ...r, at: new Date(r.at) };
+        return this.client.serverSample.upsert({ where: { deploymentId_at: { deploymentId: r.deploymentId, at: data.at } }, create: data, update: data });
+      })
+    );
+  }
+
+  async listNodeSamples(nodeId: string, since: string): Promise<NodeSampleRecord[]> {
+    const rows = await this.client.nodeSample.findMany({ where: { nodeId, at: { gte: new Date(since) } }, orderBy: { at: 'asc' } });
+    return rows.map((r) => ({ ...r, at: r.at.toISOString() }));
+  }
+
+  async listServerSamples(deploymentId: string, since: string): Promise<ServerSampleRecord[]> {
+    const rows = await this.client.serverSample.findMany({ where: { deploymentId, at: { gte: new Date(since) } }, orderBy: { at: 'asc' } });
+    return rows.map((r) => ({ ...r, at: r.at.toISOString() }));
+  }
+
+  async deleteSamplesBefore(cutoff: string): Promise<number> {
+    const at = { lt: new Date(cutoff) };
+    const [nodes, servers] = await this.client.$transaction([
+      this.client.nodeSample.deleteMany({ where: { at } }),
+      this.client.serverSample.deleteMany({ where: { at } }),
+    ]);
+    return nodes.count + servers.count;
   }
 
   async setNodeLinkTokenHash(id: string, hash: string): Promise<void> {
@@ -882,6 +927,7 @@ export class PrismaRepository implements Repository {
       this.client.serverSchedule.deleteMany({ where: { deploymentId: id } }),
       this.client.serverSubuser.deleteMany({ where: { deploymentId: id } }),
       this.client.portAllocation.deleteMany({ where: { deploymentId: id } }),
+      this.client.serverSample.deleteMany({ where: { deploymentId: id } }),
       this.client.deployment.delete({ where: { id } }),
     ]);
     await this.client.serverConfig.delete({ where: { id: deployment.serverConfigId } }).catch(() => {

@@ -25,6 +25,7 @@ import { createAccountRouter, createAuthRouter, createRequireAuth, createUserAdm
 import { createUserService, isTotpRequired } from './users.js';
 import { createTeamRouter } from './teams.js';
 import { createNodeRegistry } from './nodeRegistry.js';
+import { createHistoryRecorder } from './historyRecorder.js';
 import { LiveNodes, withLiveNodes } from './liveNodes.js';
 import { createLifecycle } from './lifecycle.js';
 import { createNotifier, defaultTransports } from './notifier.js';
@@ -112,6 +113,11 @@ async function agentUrlFor(nodeId: string | null): Promise<string> {
 
 const users = createUserService({ repo });
 const registry = createNodeRegistry(repo, liveNodes);
+// Resource history: node minutes written once a minute, samples older than
+// seven days swept hourly.
+const history = createHistoryRecorder(repo);
+setInterval(() => void history.flushNodes().catch((err) => console.error('[Orchestrator] Writing node history failed:', err)), 60_000).unref();
+setInterval(() => void history.sweep().catch(() => undefined), 60 * 60 * 1000).unref();
 const reconcile = createReconcileHandler({ repo, publish: countedPublish });
 // Notifications (#236): channels per account, durable deliveries, retried until
 // they land. Email is on when SMTP_URL is set.
@@ -449,6 +455,8 @@ async function start() {
       'nexusinfra.orchestrator',
       [
         'monitoring.heartbeat.node.#',
+        // Each node's per-minute summary of its servers (resource history).
+        'monitoring.stats.node.#',
         'infra.server.started',
         'infra.server.stopped',
         'infra.server.crashed',
@@ -464,7 +472,10 @@ async function start() {
       ],
       async (envelope: EventEnvelope) => {
         if (envelope.event.type === 'heartbeat.node') {
+          history.recordNodeBeat(envelope);
           await registry.handleHeartbeat(envelope);
+        } else if (envelope.event.type === 'stats.servers') {
+          await history.recordServerStats(envelope);
         } else if (envelope.event.type === 'node.inventory') {
           await reconcile(envelope);
         } else if (envelope.event.type === 'billing.server.suspend') {
