@@ -104,6 +104,12 @@ describe('moving a server between nodes (#234)', () => {
     expect(await planMigration(deps, impId, 'node-c')).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/imported directory/) });
   });
 
+  it('refuses a server with databases — they stay on its node, out of reach of the new one (#490)', async () => {
+    await repo.createDatabase({ deploymentId: id, engine: 'mysql', name: 'world_db1', username: 'u', password: 'p', host: 'world_db1', port: 3306, lanHost: null, lanPort: null, containerId: 'db1' });
+    expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/databases/) });
+    expect(isMigrating(id)).toBe(false);
+  });
+
   it('refuses while the source node is offline — the data cannot be read from it', async () => {
     await repo.upsertNode({ id: 'node-a', lastHeartbeat: new Date(Date.now() - 60_000).toISOString() });
     expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/node-a is offline/) });

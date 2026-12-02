@@ -480,6 +480,18 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
 
 - A database is provisioned as its **own engine container** with credentials the Orchestrator
   generates; the agent’s database endpoint is internal (token-guarded, #169) and engine-whitelisted.
+- **Reachable from its own server only (#490).** It joins a private Docker network it shares with its
+  server (`nexusinfra-srv-<id>`) and publishes no port. It used to publish one on every interface of
+  the host, so the whole LAN — and the internet wherever the port was forwarded — could reach it.
+  Exposing it on a port as well is for platform administrators (`canExposeDatabases`), and only on
+  the one address the node names (`DATABASE_EXPOSE_ADDRESS`); a node without one refuses.
+- **The app's login is not root.** MySQL/MariaDB get a random root password from the image
+  (`*_RANDOM_ROOT_PASSWORD`) that nobody is given; it used to be the app's password.
+- Its container and volume are named after the server's id as well as the database: the name came
+  from the server's name alone, and starting a container removes whatever holds its name, so a second
+  server with the same name replaced the first one's database. The agent's delete removes database
+  containers only — it used to stop any container id it was given.
+- Databases made before #490 keep running as they were; the panel flags them.
 - **Known gap:** the generated database password is currently stored in plaintext in the Orchestrator's
   database. It should be encrypted at rest (the `FINVAULT_MESSAGE_KEY` primitives already exist) or
   vaulted before production — tracked with the auth/secrets hardening (#21).

@@ -706,13 +706,17 @@ quiet server.
 ### Managed databases  *(running deployment)*
 
 Each database is its own engine container the owning Node Agent starts, with credentials the Orchestrator
-generates and records (#109). `404` if the deployment is unknown, `409` if it is not running, `400` on a
-bad engine, `502` if provisioning on the agent fails.
+generates and records (#109). It sits on a network it shares with its server only (#490): `host` is its
+name there and `port` the engine's port, which is how the server connects. `lanHost`/`lanPort` are set
+only when a platform administrator also exposed it on the node's LAN address. `404` if the deployment is
+unknown, `409` if it is not running, `400` on a bad engine, `403` for `expose` from anyone but a platform
+administrator, `502` if provisioning on the agent fails (including a node without
+`DATABASE_EXPOSE_ADDRESS` asked to expose one).
 
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/databases` | List the server's databases |
-| `POST /deployments/:id/databases` | Provision one — body `{ engine: 'mysql'\|'mariadb'\|'postgres' }` → `201` with `{ name, username, password, host, port, … }` |
+| `POST /deployments/:id/databases` | Provision one — body `{ engine: 'mysql'\|'mariadb'\|'postgres', expose?: true }` → `201` with `{ name, username, password, host, port, lanHost, lanPort, … }` |
 | `DELETE /deployments/:id/databases/:dbId` | Stop + remove the database container and drop the record → `204` |
 
 ### Backups  *(running deployment)*

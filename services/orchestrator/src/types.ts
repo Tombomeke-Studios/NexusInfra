@@ -229,8 +229,12 @@ export interface ServerDatabaseRecord {
   name: string;
   username: string;
   password: string;
+  /** How its server reaches it: its name on their private network, and the engine's port (#490). */
   host: string;
   port: number;
+  /** Where it is also reachable on the node's LAN, when an administrator exposed it; null otherwise. */
+  lanHost: string | null;
+  lanPort: number | null;
   containerId: string | null;
   status: string;
   createdAt: string;
@@ -244,6 +248,8 @@ export interface CreateServerDatabaseInput {
   password: string;
   host: string;
   port: number;
+  lanHost: string | null;
+  lanPort: number | null;
   containerId: string | null;
 }
 
