@@ -1,6 +1,7 @@
 import { readPayload, type EventEnvelope } from 'shared';
 import type { NodeHealth, NodeRecord, Repository } from './types.js';
 import { LiveNodes, type HeartbeatFields } from './liveNodes.js';
+import { checkedGpus } from './nodeGpus.js';
 
 // Node registry — keeps nodes current from the heartbeat stream
 // (monitoring.heartbeat.node.#). Every heartbeat refreshes lastHeartbeat; the ones
@@ -34,6 +35,7 @@ interface NodeHeartbeatPayload {
     ramTotalMb?: number;
     diskUsedGb?: number;
     diskTotalGb?: number;
+    gpus?: unknown;
   };
 }
 
@@ -71,6 +73,9 @@ export function createNodeRegistry(repo: Repository, live: LiveNodes = new LiveN
       ramTotalMb: r?.ramTotalMb,
       diskUsedGb: r?.diskUsedGb,
       diskTotalGb: r?.diskTotalGb,
+      // A beat with resources always says what GPUs there are — none included;
+      // one without says nothing, and the last known list stands.
+      gpus: r ? checkedGpus(r.gpus) : undefined,
     };
     const current = live.record(nodeId, beat);
     const at = now();

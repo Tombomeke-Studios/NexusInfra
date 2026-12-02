@@ -6,7 +6,7 @@ import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { formatBytes, formatRelative } from '../format';
-import { nodeCpuCard, nodeMemoryCard, committedCpu, committedRam, fleetUsage } from '../statsView';
+import { nodeCpuCard, nodeMemoryCard, committedCpu, committedRam, fleetUsage, gpuLabel, gpuMeterText, gpuSummaryLabel } from '../statsView';
 
 // Overview — ported from the redesign: stat cards, a fleet-utilization card, a
 // grid of rich node cards (+ an add-node form) and a recent activity feed. The
@@ -295,6 +295,7 @@ export function Overview() {
                     n.cpuCores != null ? `${n.cpuCores} vCPU` : null,
                     // The same figure as the meters (7.7 GB), not rounded to a whole 8.
                     n.ramTotalMb ? formatBytes(n.ramTotalMb * 1024 * 1024) : null,
+                    gpuSummaryLabel(n.gpus),
                     `${svCount} servers`,
                     n.location ? `📍 ${n.location}` : null,
                   ]
@@ -304,6 +305,10 @@ export function Overview() {
                 </div>
                 <NodeMeter label="Live CPU" pct={cpu} text={nodeCpuCard(n.cpuPercent, n.cpuCores).value} />
                 <NodeMeter label="Live RAM" pct={ram} text={nodeMemoryCard(n.ramUsedMb, n.ramTotalMb).value} />
+                {/* Only a node whose agent can see a GPU has any; one meter per card. */}
+                {n.gpus?.map((g) => (
+                  <NodeMeter key={g.index} label={`Live ${gpuLabel(g, n.gpus!.length)}`} pct={Math.round(g.utilPercent ?? 0)} text={gpuMeterText(g)} />
+                ))}
                 {/* One row per resource, like the live meters above: the amounts
                     did not fit side by side on a narrow card. */}
                 <div style={{ paddingTop: 12, borderTop: '1px solid var(--color-border)' }}>

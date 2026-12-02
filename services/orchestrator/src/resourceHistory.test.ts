@@ -25,10 +25,18 @@ describe('NodeMinuteAverager', () => {
     avg.add('n1', { cpuPercent: 99, ramUsedMb: 9000 }, T0 + MIN); // next minute, still open
     const rows = avg.flush(T0 + MIN + 1);
     expect(rows).toEqual([
-      { nodeId: 'n1', at: iso(T0), cpuPercent: 20, cpuCores: 4, ramUsedMb: 1500, ramTotalMb: 8000, diskUsedGb: null, diskTotalGb: null },
+      { nodeId: 'n1', at: iso(T0), cpuPercent: 20, cpuCores: 4, ramUsedMb: 1500, ramTotalMb: 8000, diskUsedGb: null, diskTotalGb: null, gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null },
     ]);
     expect(avg.flush(T0 + MIN + 1)).toEqual([]);
     expect(avg.flush(T0 + 2 * MIN)).toHaveLength(1);
+  });
+
+  it('averages GPU use over the beats that reported it, and keeps the latest GPU memory total', () => {
+    const avg = new NodeMinuteAverager();
+    avg.add('n1', { cpuPercent: 10, ramUsedMb: 1, gpuPercent: 20, gpuMemUsedMb: 400, gpuMemTotalMb: 2048 }, T0);
+    avg.add('n1', { cpuPercent: 10, ramUsedMb: 1 }, T0 + 5_000); // the card was not read this beat
+    avg.add('n1', { cpuPercent: 10, ramUsedMb: 1, gpuPercent: 60, gpuMemUsedMb: 600, gpuMemTotalMb: 2048 }, T0 + 10_000);
+    expect(avg.flush(T0 + MIN)[0]).toMatchObject({ gpuPercent: 40, gpuMemUsedMb: 500, gpuMemTotalMb: 2048 });
   });
 
   it('ignores a beat whose figures are not amounts', () => {
@@ -75,7 +83,10 @@ describe('serverSampleRows', () => {
 });
 
 function nodeSample(at: number, over: Partial<NodeSampleRecord> = {}): NodeSampleRecord {
-  return { nodeId: 'n1', at: iso(at), cpuPercent: 10, cpuCores: 4, ramUsedMb: 1000, ramTotalMb: 8000, diskUsedGb: 50, diskTotalGb: 100, ...over };
+  return {
+    nodeId: 'n1', at: iso(at), cpuPercent: 10, cpuCores: 4, ramUsedMb: 1000, ramTotalMb: 8000, diskUsedGb: 50, diskTotalGb: 100,
+    gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null, ...over,
+  };
 }
 
 describe('nodeHistory', () => {
@@ -113,6 +124,26 @@ describe('nodeHistory', () => {
     const now = T0 + 2 * MIN;
     const h = nodeHistory([nodeSample(T0 + MIN, { diskUsedGb: null, diskTotalGb: null })], '1h', now);
     expect(h.points[0].diskUsedGb).toBeNull();
+  });
+
+  it('averages GPU figures per bucket, and keeps a minute without a GPU out of the mean', () => {
+    const now = T0 + 24 * 60 * MIN;
+    const start = rangeStart('24h', now);
+    const h = nodeHistory(
+      [
+        nodeSample(start, { gpuPercent: 10, gpuMemUsedMb: 300, gpuMemTotalMb: 2048 }),
+        nodeSample(start + MIN, { gpuPercent: 30, gpuMemUsedMb: 500, gpuMemTotalMb: 2048 }),
+        nodeSample(start + 2 * MIN),
+      ],
+      '24h',
+      now
+    );
+    expect(h.points[0]).toMatchObject({ gpuPercent: 20, gpuMemUsedMb: 400, gpuMemTotalMb: 2048 });
+  });
+
+  it('answers null GPU figures for a node without one', () => {
+    const h = nodeHistory([nodeSample(T0 + MIN)], '1h', T0 + 2 * MIN);
+    expect(h.points[0]).toMatchObject({ gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null });
   });
 });
 

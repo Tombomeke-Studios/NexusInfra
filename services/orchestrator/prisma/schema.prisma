@@ -369,14 +369,18 @@ model NotificationDelivery {
 // purpose: rows arrive in batches, and one for a node deregistered a moment ago
 // must not fail the rest — deleting a node deletes its rows instead.
 model NodeSample {
-  nodeId      String
-  at          DateTime
-  cpuPercent  Float
-  cpuCores    Int?
-  ramUsedMb   Float
-  ramTotalMb  Float?
-  diskUsedGb  Float?
-  diskTotalGb Float?
+  nodeId        String
+  at            DateTime
+  cpuPercent    Float
+  cpuCores      Int?
+  ramUsedMb     Float
+  ramTotalMb    Float?
+  diskUsedGb    Float?
+  diskTotalGb   Float?
+  // The GPUs summed up per minute (nodeGpus.ts); null on a node without one.
+  gpuPercent    Float?
+  gpuMemUsedMb  Float?
+  gpuMemTotalMb Float?
 
   @@id([nodeId, at])
   @@index([at])

@@ -1,5 +1,6 @@
 import { readPayload, type EventEnvelope } from 'shared';
 import type { Repository } from './types.js';
+import { gpuSummary, checkedGpus } from './nodeGpus.js';
 import { HISTORY_RETENTION_MS, NodeMinuteAverager, serverSampleRows, type ServerStatsPayload } from './resourceHistory.js';
 
 // Resource history, the side that writes: node heartbeats go into a per-minute
@@ -16,6 +17,7 @@ interface NodeBeatPayload {
     ramTotalMb?: number;
     diskUsedGb?: number;
     diskTotalGb?: number;
+    gpus?: unknown;
   };
 }
 
@@ -38,7 +40,8 @@ export function createHistoryRecorder(repo: Repository, now: () => number = Date
       if (envelope.event.type !== 'heartbeat.node') return;
       const { nodeId, resources: r } = readPayload(envelope.event) as NodeBeatPayload;
       if (!nodeId || r?.cpuPercent === undefined || r.ramUsedMb === undefined) return;
-      nodes.add(nodeId, { ...r, cpuPercent: r.cpuPercent, ramUsedMb: r.ramUsedMb }, now());
+      const { gpus, ...rest } = r;
+      nodes.add(nodeId, { ...rest, cpuPercent: r.cpuPercent, ramUsedMb: r.ramUsedMb, ...gpuSummary(checkedGpus(gpus)) }, now());
     },
 
     async recordServerStats(envelope) {

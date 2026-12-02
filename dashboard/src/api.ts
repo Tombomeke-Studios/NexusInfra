@@ -26,6 +26,8 @@ export interface NodeView {
   ramTotalMb: number | null;
   diskUsedGb: number | null;
   diskTotalGb: number | null;
+  /** The node's NVIDIA GPUs from its latest heartbeat; absent for a node without one it can see. */
+  gpus?: NodeGpu[];
   health: NodeHealth;
   /** Drained on purpose (#258): still running, but taking nothing new. */
   /** The node's host-port pool (#233); null for none. */
@@ -39,6 +41,16 @@ export interface NodeView {
    * from live usage.
    */
   capacity?: NodeCapacity;
+}
+
+/** One GPU on a node. A figure the driver cannot report is absent, never 0. */
+export interface NodeGpu {
+  index: number;
+  name: string;
+  utilPercent?: number;
+  memUsedMb?: number;
+  memTotalMb?: number;
+  temperatureC?: number;
 }
 
 export interface NodeCapacity {
@@ -473,6 +485,10 @@ export interface NodeHistoryPoint {
   ramTotalMb: number | null;
   diskUsedGb: number | null;
   diskTotalGb: number | null;
+  /** All of the node's GPUs together: average utilisation, memory added up. Null where it reported none. */
+  gpuPercent: number | null;
+  gpuMemUsedMb: number | null;
+  gpuMemTotalMb: number | null;
 }
 
 export interface ServerHistoryPoint {

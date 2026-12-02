@@ -2,7 +2,7 @@
 // Prisma so the logic modules (node selection, registry, lifecycle, API) depend on
 // an interface, not a concrete database — enabling an in-memory fake in tests.
 
-import type { ResourceLimits } from 'shared';
+import type { NodeGpu, ResourceLimits } from 'shared';
 import type { BackupRetention } from './retention.js';
 
 // Re-exported so the rest of the Orchestrator imports it from one place; the
@@ -61,6 +61,13 @@ export interface NodeRecord {
   ramTotalMb: number | null;
   diskUsedGb: number | null;
   diskTotalGb: number | null;
+  /**
+   * The node's GPUs from its latest heartbeat, checked (nodeGpus.ts). Live only:
+   * kept in memory by `LiveNodes`, never written to the node row, so it is
+   * absent until the node's first beat after a restart — and absent for a node
+   * without a GPU it can see.
+   */
+  gpus?: NodeGpu[];
   /**
    * Drained on purpose (#258): the node stays healthy and keeps running what it
    * has, but takes nothing new. Set by an administrator, never by a heartbeat.
@@ -152,6 +159,11 @@ export interface NodeSampleRecord {
   ramTotalMb: number | null;
   diskUsedGb: number | null;
   diskTotalGb: number | null;
+  /** The GPUs' average utilisation over the minute; null without a GPU (nodeGpus.ts `gpuSummary`). */
+  gpuPercent: number | null;
+  /** GPU memory over all cards: used averaged over the minute, total as last seen. */
+  gpuMemUsedMb: number | null;
+  gpuMemTotalMb: number | null;
 }
 
 /** One server's resources over one minute, as its node's agent averaged them. */

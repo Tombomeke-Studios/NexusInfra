@@ -80,7 +80,7 @@ above is for.
 | `billing.server.suspend` | billing-bridge (cycle runner) | orchestrator (stops the named servers) |
 | `billing.credit.low` | billing-bridge (every `SETTLE_INTERVAL_MS`) | orchestrator (a `credit.low` notification to the account, #379) |
 | `invoice.generate` | billing-bridge (cycle runner) | FinVault (monthly invoice record) |
-| `monitoring.heartbeat.node.{id}` | node-agent | control-room **and** orchestrator (node registry, and the per-minute node history) |
+| `monitoring.heartbeat.node.{id}` | node-agent | control-room **and** orchestrator (node registry, and the per-minute node history; the node's GPUs, when it has any, ride on the resources and are kept in memory only) |
 | `monitoring.stats.node.{id}` | node-agent, once a minute (`stats.servers`, non-persistent, 2-minute expiry) | orchestrator (resource history of the node's servers) |
 
 Node Agents each bind their own queue `nexusinfra.node-agent.{nodeId}` to the three `infra.server.*`

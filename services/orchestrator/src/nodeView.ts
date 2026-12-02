@@ -23,6 +23,8 @@ const MEMBER_FIELDS = [
   'ramTotalMb',
   'diskUsedGb',
   'diskTotalGb',
+  // The cards and how busy they are, like CPU and RAM: they help choose a node.
+  'gpus',
   'maintenance',
   'portRangeStart',
   'portRangeEnd',

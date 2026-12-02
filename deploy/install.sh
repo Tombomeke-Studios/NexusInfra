@@ -66,6 +66,18 @@ is_ipv4() {
   for part in ${1//./ }; do [ "$part" -le 255 ] || return 1; done
 }
 
+# Whether the Node Agent can be given this machine's NVIDIA GPUs: the driver
+# answers, and Docker can hand a GPU to a container (the NVIDIA Container
+# Toolkit). The GPU override needs both — with a driver but no toolkit, Docker
+# refuses to start the agent at all, so a GPU alone is not enough.
+nvidia_gpu_usable() {
+  command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1 || return 1
+  command -v nvidia-container-runtime-hook >/dev/null 2>&1 && return 0
+  docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'
+}
+
+GPU_LINE="COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml"
+
 BROKER_BIND=""
 if [ -f .env ]; then
   warn "A .env already exists here."
@@ -74,6 +86,10 @@ if [ -f .env ]; then
     [Nn]*) mv .env ".env.backup.$(date +%Y%m%d%H%M%S)"; say "Previous .env kept as a .env.backup.* file." ;;
     *) say "Keeping the existing .env." ; SKIP_ENV=1 ;;
   esac
+  # A kept .env is not edited, but a GPU it does not use yet is worth a line.
+  if [ -n "${SKIP_ENV:-}" ] && nvidia_gpu_usable && ! grep -q '^COMPOSE_FILE=' .env; then
+    say "This machine has an NVIDIA GPU. To show it in the panel, add to $EDITION/.env: $GPU_LINE"
+  fi
 fi
 
 if [ -z "${SKIP_ENV:-}" ]; then
@@ -124,6 +140,19 @@ if [ -z "${SKIP_ENV:-}" ]; then
   if [ -n "$BROKER_BIND" ]; then
     printf '\n# Where node agents reach the broker, chosen in the installer (#414)\n' >> .env
     printf 'BROKER_BIND=%s\n' "$BROKER_BIND" >> .env
+  fi
+
+  # GPU monitoring (docker-compose.gpu.yml): on when this machine can use it.
+  # COMPOSE_FILE in .env is read by every `docker compose` run in this folder,
+  # so nothing else has to remember the second file.
+  if nvidia_gpu_usable; then
+    printf '\n# GPU monitoring, switched on by the installer: an NVIDIA GPU and the toolkit were found\n%s\n' "$GPU_LINE" >> .env
+    say
+    say "Found an NVIDIA GPU: the panel will show its use (docker-compose.gpu.yml)."
+  elif command -v nvidia-smi >/dev/null 2>&1; then
+    say
+    warn "Found an NVIDIA driver but not the NVIDIA Container Toolkit, so the panel will not show the GPU."
+    warn "Install the toolkit, then add this line to $EDITION/.env: $GPU_LINE"
   fi
 
   if [ "$EDITION" = "hosted" ]; then

@@ -7,7 +7,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { Loading } from '../components/Loading';
-import { nodeCpuCard, nodeMemoryCard, diskCard, type StatCard } from '../statsView';
+import { nodeCpuCard, nodeMemoryCard, diskCard, gpuCard, gpuLabel, type StatCard } from '../statsView';
 import { NodeHistoryCard } from '../components/HistoryChart';
 
 // Node detail (#125): live CPU/RAM/disk cards, then tabs. Stats holds the stored
@@ -98,6 +98,7 @@ export function NodeDetail() {
         <StatBox label="Memory" card={nodeMemoryCard(node.ramUsedMb, node.ramTotalMb)} />
         {/* Unknown, not empty, when the node cannot measure its disk (#276). */}
         <StatBox label="Disk" card={diskCard(node.diskUsedGb, node.diskTotalGb)} />
+        {node.gpus?.map((g) => <StatBox key={g.index} label={gpuLabel(g, node.gpus!.length)} card={gpuCard(g)} title={g.name} />)}
         <StatBox label="Servers" card={{ value: String(deps.length) }} />
       </div>
 
@@ -318,9 +319,9 @@ function DiskByServer({ nodeId }: { nodeId: string }) {
   );
 }
 
-function StatBox({ label, card }: { label: string; card: StatCard }) {
+function StatBox({ label, card, title }: { label: string; card: StatCard; title?: string }) {
   return (
-    <div style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: '13px 16px' }}>
+    <div title={title} style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: '13px 16px' }}>
       <div style={{ fontSize: '.74rem', textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--color-text-subtle)', marginBottom: 4 }}>{label}</div>
       <div className="tnum" style={{ fontSize: '1.3rem', fontWeight: 700 }}>{card.value}</div>
       {card.note && <div className="tnum subtle" style={{ fontSize: '.78rem', marginTop: 2 }}>{card.note}</div>}

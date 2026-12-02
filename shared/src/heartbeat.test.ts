@@ -42,6 +42,27 @@ describe('startNodeHeartbeat', () => {
     stop();
   });
 
+  it("carries the node's GPUs with its resources", async () => {
+    const published: EventEnvelope[] = [];
+    const withGpu: NodeResources = {
+      ...RESOURCES,
+      gpus: [{ index: 0, name: 'NVIDIA GeForce GTX 1050', utilPercent: 7, memUsedMb: 379, memTotalMb: 2048, temperatureC: 38 }],
+    };
+    const stop = startNodeHeartbeat('node-1', async () => withGpu, {
+      beatMs: 1000,
+      resourceMs: 5000,
+      publish: async (_key, envelope) => {
+        published.push(envelope);
+        return true;
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect((published[0].event.payload as any).resources.gpus).toEqual(withGpu.gpus);
+
+    stop();
+  });
+
   it('sends lightweight pulses between resource snapshots (5s cadence)', async () => {
     const published: Array<{ key: string; envelope: EventEnvelope }> = [];
     const collect = vi.fn(async () => RESOURCES);

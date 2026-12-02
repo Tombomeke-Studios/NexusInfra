@@ -1,3 +1,4 @@
+import type { NodeGpu } from 'shared';
 import type { NodeRecord, Repository } from './types.js';
 
 // What every node heartbeat says, kept in memory instead of written per beat.
@@ -33,6 +34,13 @@ export interface HeartbeatFields {
   ramTotalMb?: number;
   diskUsedGb?: number;
   diskTotalGb?: number;
+  /**
+   * The node's GPUs, already checked. Undefined: this beat says nothing about
+   * them (a liveness-only beat). An empty list: the node has none to show.
+   * Kept in memory only — they change every beat and nothing reads them
+   * after a restart before the next beat arrives.
+   */
+  gpus?: NodeGpu[];
 }
 
 const RESOURCE_KEYS = ['cpuPercent', 'cpuCores', 'ramUsedMb', 'ramTotalMb', 'diskUsedGb', 'diskTotalGb'] as const;
@@ -69,12 +77,15 @@ export function shouldPersist(last: Persisted | undefined, beat: HeartbeatFields
 export class LiveNodes {
   private live = new Map<string, Partial<LiveFields> & { lastHeartbeat: string }>();
   private persisted = new Map<string, Persisted>();
+  private gpus = new Map<string, NodeGpu[]>();
 
   /** Take in one beat; returns the node's live fields after it, for writing. */
   record(id: string, beat: HeartbeatFields): Partial<LiveFields> & { lastHeartbeat: string } {
     const next = { ...this.live.get(id), lastHeartbeat: beat.lastHeartbeat };
     for (const key of RESOURCE_KEYS) if (beat[key] !== undefined) next[key] = beat[key];
     this.live.set(id, next);
+    if (beat.gpus?.length) this.gpus.set(id, beat.gpus);
+    else if (beat.gpus) this.gpus.delete(id);
     return next;
   }
 
@@ -98,14 +109,17 @@ export class LiveNodes {
   forget(id: string): void {
     this.live.delete(id);
     this.persisted.delete(id);
+    this.gpus.delete(id);
   }
 
-  /** `node` with the live heartbeat laid over it; the newer heartbeat time wins. */
+  /** `node` with the live heartbeat laid over it; the newer heartbeat time wins. GPUs exist only here. */
   overlay(node: NodeRecord): NodeRecord {
     const live = this.live.get(node.id);
     if (!live) return node;
     const liveIsNewer = new Date(live.lastHeartbeat).getTime() >= new Date(node.lastHeartbeat).getTime();
-    return liveIsNewer ? { ...node, ...live } : node;
+    if (!liveIsNewer) return node;
+    const gpus = this.gpus.get(node.id);
+    return { ...node, ...live, ...(gpus ? { gpus } : {}) };
   }
 }
 

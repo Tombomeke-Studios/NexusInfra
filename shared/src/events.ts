@@ -117,6 +117,29 @@ export interface NodeResources {
    */
   diskUsedGb?: number;
   diskTotalGb?: number;
+  /**
+   * The node's NVIDIA GPUs, as `nvidia-smi` reports them. Absent when the node
+   * has none, cannot see them (the GPU compose override is not on) or runs an
+   * older agent — never an empty card reported as zeros. Only on beats that
+   * carry resources; a liveness-only beat says nothing about GPUs either way.
+   */
+  gpus?: NodeGpu[];
+}
+
+/**
+ * One GPU on a node. A figure the driver answers `[N/A]` for is left out
+ * rather than reported as 0, as disk is (#276).
+ */
+export interface NodeGpu {
+  /** The driver's index for the card, stable while the machine runs. */
+  index: number;
+  /** The model, e.g. "NVIDIA GeForce GTX 1050". */
+  name: string;
+  /** How busy the GPU was over the driver's last sample period, 0–100. */
+  utilPercent?: number;
+  memUsedMb?: number;
+  memTotalMb?: number;
+  temperatureC?: number;
 }
 
 /**

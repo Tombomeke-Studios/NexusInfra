@@ -748,7 +748,7 @@ limits anything — enforcing a cap is #278.
 | Method & path | Who | Answer |
 |---|---|---|
 | `GET /deployments/:id/history?range=` | anyone with `server.stats` (as the live stats) | The server's CPU, memory and network over the range |
-| `GET /nodes/:id/history?range=` | platform administrators | The node's CPU, memory and disk over the range |
+| `GET /nodes/:id/history?range=` | platform administrators | The node's CPU, memory, disk and GPU over the range |
 
 `range` is `1h` (default), `3h`, `24h` or `7d`; anything else is `400`. Samples are stored per minute and
 kept for seven days. The answer is `{ range, bucketMinutes, from, to, points }`: one point per bucket that
@@ -758,7 +758,9 @@ with no point is time nobody measured (the node was offline, the server stopped)
 A server point: `{ at, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKbps, txKbps }` — `cpuPercent` is
 per core (as `docker stats`), and `cpuCores`/`memLimitMb` are what it is measured against: the server's
 own caps, or the machine's where it has none. A node point: `{ at, cpuPercent, cpuCores, ramUsedMb,
-ramTotalMb, diskUsedGb, diskTotalGb }`, `cpuPercent` being a share of the whole machine; an unknown disk is `null`.
+ramTotalMb, diskUsedGb, diskTotalGb, gpuPercent, gpuMemUsedMb, gpuMemTotalMb }`, `cpuPercent` being a share of
+the whole machine; an unknown disk is `null`. The GPU figures cover all of the node's cards together — the
+average utilisation and the memory added up — and are `null` where the node reported no GPU.
 
 ### `GET /deployments/:id/query` — players and server status (#382)
 
@@ -944,10 +946,17 @@ Each carries `connection` (`direct | outbound`, #416); an outbound node also car
 agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
 whether it can be controlled.
 
+A node whose agent can see NVIDIA GPUs (see [GPU monitoring](deployment.md#gpu-monitoring)) also carries
+`gpus`: `[{ index, name, utilPercent?, memUsedMb?, memTotalMb?, temperatureC? }]`, one entry per card,
+ordered by index, from its latest heartbeat. A figure the driver cannot report is absent, never `0`; a node
+without a GPU it can see has no `gpus` field. The list is live only — it is not stored, so right after an
+orchestrator restart it appears with the node's next beat (within 5 s). What an agent reports is checked
+first: at most 16 cards, names of plain text up to 128 characters, figures finite and in range.
+
 Every signed-in account may call it, but only a platform administrator — for an API token, one with the
 `admin` scope — sees the whole node. Everyone else gets the member view: the same list without
-`ipAddress`, `agentUrl`, `connection` and `linked`. Name, location, resources, `health`, `maintenance`,
-the port range and `capacity` stay, since creating and resizing a server read them.
+`ipAddress`, `agentUrl`, `connection` and `linked`. Name, location, resources (`gpus` included), `health`,
+`maintenance`, the port range and `capacity` stay, since creating and resizing a server read them.
 
 ### `POST /nodes`
 
@@ -1186,7 +1195,7 @@ truth. Summary:
 
 | Event type | Direction | Notes |
 |---|---|---|
-| `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block |
+| `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block every 5 s (CPU, RAM, disk, and `gpus` — each NVIDIA card's name, utilisation, VRAM and temperature — only when the node has any) |
 | `stats.servers` | node-agent → orchestrator | `{ nodeId, minute, servers: [{ deploymentId, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKb, txKb }] }` — one minute of every running server on the node, averaged from a reading every 10 s; non-persistent. Rows for servers not placed on that node are dropped |
 | `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle |
 | `deployment.created` / `deployment.failed` | orchestrator → bus | audit; `deployment.created` also carries `resourceLimits` for billing tracking |

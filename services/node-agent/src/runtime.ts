@@ -17,6 +17,7 @@ import { DEPLOYMENT_LABEL, pathsToPersist, volumeMounts, volumeNameFor, type Vol
 import type { TerminalSession } from './terminal.js';
 import type { ContainerEvent } from './agent.js';
 import { createCpuSampler } from './cpuLoad.js';
+import { createGpuReader } from './gpu.js';
 
 // NodeResources is the shared event-payload type (shared/src/events.ts) — the
 // host snapshot reported to the Control Room via the node heartbeat.
@@ -693,9 +694,13 @@ export class DockerodeRuntime implements ContainerRuntime {
     return { stdout, stderr, exitCode: info.ExitCode ?? 0 };
   }
 
+  /** The node's NVIDIA GPUs; stops asking for good on a host without `nvidia-smi` (gpu.ts). */
+  private readGpus = createGpuReader();
+
   async collectResources(): Promise<NodeResources> {
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
+    const gpus = await this.readGpus();
     return {
       cpuPercent: cpuPercent(),
       // The real core count, so the panel stops inferring one from RAM (#261).
@@ -705,6 +710,8 @@ export class DockerodeRuntime implements ContainerRuntime {
       // Real figures, or none at all (#276). Reporting 0 made a full disk look
       // identical to an empty one, beside meters that were genuine.
       ...((await collectDisk((p) => statfs(p), (await this.diskTarget()).path)) ?? {}),
+      // Only when there is a card to report: no GPU is no field, never an empty list.
+      ...(gpus ? { gpus } : {}),
     };
   }
 

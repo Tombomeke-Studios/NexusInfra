@@ -281,4 +281,22 @@ describe('the panel’s nginx', () => {
     expect(conf).toMatch(/^\s*proxy_pass \$orchestrator;/m);
     expect(conf).toMatch(/^\s*rewrite \^\/api\(\/\.\*\)\$ \$1 break;/m);
   });
+
+  // GPU monitoring is opt-in: the device request makes Docker refuse to start
+  // the agent on a machine without the NVIDIA toolkit, so it lives in an
+  // override that .env switches on — and asks only for what nvidia-smi needs.
+  const GPU_LINE = 'COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml';
+  it.each(['community', 'hosted'])('ships the GPU override, for the node agent only and read-only: %s', (edition) => {
+    const gpu = readFileSync(join(DEPLOY, edition, 'docker-compose.gpu.yml'), 'utf8').replace(/\r\n/g, '\n');
+    const services = [...gpu.matchAll(/^ {2}(\S+):$/gm)].map((m) => m[1]);
+    expect(services).toEqual(['node-agent']);
+    expect(gpu).toMatch(/^ +- driver: nvidia$/m);
+    expect(gpu).toMatch(/^ +capabilities: \[utility\]$/m);
+    expect(readFileSync(join(DEPLOY, edition, 'docker-compose.yml'), 'utf8')).not.toMatch(/nvidia/);
+    expect(readFileSync(join(DEPLOY, edition, '.env.example'), 'utf8')).toContain(`# ${GPU_LINE}`);
+  });
+
+  it('has the installer switch the GPU override on with the same line', () => {
+    expect(readFileSync(join(DEPLOY, 'install.sh'), 'utf8')).toContain(`GPU_LINE="${GPU_LINE}"`);
+  });
 });

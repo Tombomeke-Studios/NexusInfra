@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cpuCard, memoryCard, networkCard, nodeCpuCard, nodeMemoryCard, diskCard, committedCpu, committedRam, fleetUsage } from './statsView';
+import { cpuCard, memoryCard, networkCard, nodeCpuCard, nodeMemoryCard, diskCard, committedCpu, committedRam, fleetUsage, gpuCard, gpuLabel, gpuMeterText, gpuSummaryLabel, shortGpuName } from './statsView';
 
 describe('server stat cards', () => {
   it('shows CPU as cores busy out of cores available, and the share of the machine', () => {
@@ -91,5 +91,38 @@ describe('node stat cards', () => {
     ]);
     expect(fleet.cpu.value).toBe('1.0 / 4 cores');
     expect(fleetUsage([]).ram).toEqual({ value: '—', pct: 0 });
+  });
+});
+
+describe('GPU cards', () => {
+  const card = { index: 0, name: 'NVIDIA GeForce GTX 1050', utilPercent: 7, memUsedMb: 379, memTotalMb: 2048, temperatureC: 38 };
+
+  it('shortens the model to what tells cards apart', () => {
+    expect(shortGpuName('NVIDIA GeForce GTX 1050')).toBe('GTX 1050');
+    expect(shortGpuName('NVIDIA RTX A4000')).toBe('RTX A4000');
+    expect(shortGpuName('Tesla T4')).toBe('Tesla T4');
+  });
+
+  it('sums a node\'s cards up in one phrase, and says nothing without one', () => {
+    expect(gpuSummaryLabel([card])).toBe('GTX 1050');
+    expect(gpuSummaryLabel([card, { ...card, index: 1 }])).toBe('2× GTX 1050');
+    expect(gpuSummaryLabel([card, { ...card, index: 1, name: 'NVIDIA RTX A4000' }])).toBe('GTX 1050 + RTX A4000');
+    expect(gpuSummaryLabel(undefined)).toBeNull();
+    expect(gpuSummaryLabel([])).toBeNull();
+  });
+
+  it('numbers the cards only when there are several', () => {
+    expect(gpuLabel(card, 1)).toBe('GPU');
+    expect(gpuLabel({ ...card, index: 1 }, 2)).toBe('GPU 1');
+  });
+
+  it('shows how busy a card is, with its model, memory and temperature', () => {
+    expect(gpuCard(card)).toEqual({ value: '7%', note: 'GTX 1050 · 379 MB / 2 GB memory · 38\u00a0°C' });
+    expect(gpuMeterText(card)).toBe('7% · 379 MB / 2 GB');
+  });
+
+  it('keeps what the driver did not report unknown, not 0', () => {
+    expect(gpuCard({ index: 0, name: 'Tesla T4' })).toEqual({ value: '—', note: 'Tesla T4' });
+    expect(gpuMeterText({ index: 0, name: 'Tesla T4' })).toBe('—');
   });
 });

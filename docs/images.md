@@ -187,6 +187,14 @@ Volume: `/data` — the database, which also holds notifications waiting to be r
 
 Requires the Docker socket: `-v /var/run/docker.sock:/var/run/docker.sock`.
 
+**GPUs (optional).** The agent reports the host's NVIDIA GPUs — name, utilisation, memory, temperature —
+when it can run `nvidia-smi`, and nothing otherwise. That takes the NVIDIA driver and the NVIDIA
+Container Toolkit on the host, and a GPU handed to the container: `--gpus 'all,capabilities=utility'`
+with `docker run`, or the bundles' `docker-compose.gpu.yml` override (the installer switches it on when
+it finds both, see [installer.md](installer.md)). `utility` is all `nvidia-smi` needs; the agent runs no
+GPU work, and this gives servers no GPU. Do not add it on a host without the toolkit: Docker refuses to
+start the container.
+
 > **Do not publish this port.** The agent's API starts containers and opens shells inside them. It is
 > reached by the orchestrator over an internal network and guarded by `INTERNAL_API_TOKEN`; exposing
 > it to a network turns that token into the only thing between an attacker and your Docker daemon.
@@ -334,6 +342,9 @@ Three of those lines are easy to leave out and each fails quietly (#357):
   Restrict it to the orchestrator's address with your firewall.
 - the `nexusinfra-backups` volume — backups live there. Without a named volume they are left behind
   the next time the container is replaced, and the panel goes on listing backups that are gone.
+
+With an NVIDIA GPU there and the NVIDIA Container Toolkit installed, add `--gpus 'all,capabilities=utility'`
+and the panel shows that machine's GPUs too.
 
 It registers via heartbeats and becomes a placement target. `AGENT_URL` must be an address the
 orchestrator can actually reach, and that path should not cross an untrusted network — see

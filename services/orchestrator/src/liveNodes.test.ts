@@ -12,7 +12,7 @@ const T0 = Date.parse('2026-11-30T12:00:00.000Z');
 const iso = (ms: number) => new Date(ms).toISOString();
 
 function beat(nodeId: string, at: number, extra: Record<string, unknown> = {}) {
-  const { resources, ...rest } = extra as { resources?: Record<string, number> };
+  const { resources, ...rest } = extra as { resources?: Record<string, unknown> };
   return buildEnvelope(`node-agent:${nodeId}`, {
     type: 'heartbeat.node',
     payload: { nodeId, status: 'healthy', timestamp: iso(at), resources, ...rest } as never,
@@ -141,6 +141,30 @@ describe('node heartbeats through the live store', () => {
     await beatAt(T0);
     await store.upsertNode({ id: 'n1', lastHeartbeat: iso(T0 + 9000) });
     expect((await repo.listNodes())[0].lastHeartbeat).toBe(iso(T0 + 9000));
+  });
+
+  it('shows the GPUs of the latest beat that carried resources, without writing them', async () => {
+    const gpu = { index: 0, name: 'NVIDIA GeForce GTX 1050', utilPercent: 7, memUsedMb: 379, memTotalMb: 2048, temperatureC: 38 };
+    await beatAt(T0, { resources: { cpuPercent: 10, gpus: [gpu] } });
+    await beatAt(T0 + 1000); // liveness only: says nothing about GPUs
+    expect((await repo.listNodes())[0].gpus).toEqual([gpu]);
+    expect((await store.listNodes())[0].gpus).toBeUndefined();
+    expect(writes).toBe(1);
+
+    await beatAt(T0 + 5000, { resources: { cpuPercent: 10 } }); // resources without GPUs: none now
+    expect((await repo.listNodes())[0].gpus).toBeUndefined();
+  });
+
+  it('shows only checked GPUs', async () => {
+    await beatAt(T0, { resources: { cpuPercent: 1, gpus: [{ index: 0, name: '\u202eevil', utilPercent: 500, memUsedMb: -1 }, 'junk'] } });
+    expect((await repo.listNodes())[0].gpus).toEqual([{ index: 0, name: 'evil' }]);
+  });
+
+  it('forgets a deregistered node’s GPUs', async () => {
+    await beatAt(T0, { resources: { cpuPercent: 1, gpus: [{ index: 0, name: 'NVIDIA GeForce GTX 1050', utilPercent: 7, memUsedMb: 379, memTotalMb: 2048, temperatureC: 38 }] } });
+    await repo.deleteNode('n1');
+    await beatAt(T0 + 2000);
+    expect((await repo.listNodes())[0].gpus).toBeUndefined();
   });
 
   it('passes every other repository method straight through', async () => {
