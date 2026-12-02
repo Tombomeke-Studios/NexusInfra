@@ -1186,7 +1186,7 @@ truth. Summary:
 
 | Event type | Direction | Notes |
 |---|---|---|
-| `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block |
+| `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block every 5 s (CPU, RAM, disk, and `gpus` — each NVIDIA card's name, utilisation, VRAM and temperature — only when the node has any) |
 | `stats.servers` | node-agent → orchestrator | `{ nodeId, minute, servers: [{ deploymentId, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKb, txKb }] }` — one minute of every running server on the node, averaged from a reading every 10 s; non-persistent. Rows for servers not placed on that node are dropped |
 | `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle |
 | `deployment.created` / `deployment.failed` | orchestrator → bus | audit; `deployment.created` also carries `resourceLimits` for billing tracking |
