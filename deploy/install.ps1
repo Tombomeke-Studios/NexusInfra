@@ -131,6 +131,16 @@ if (-not $skipEnv) {
     $env_ += "BROKER_BIND=$brokerBind"
   }
 
+  # GPU monitoring (docker-compose.gpu.yml): only pointed out here, not switched
+  # on. Docker Desktop hands a GPU to a container only on its WSL 2 backend, and
+  # with GPU support it cannot see the agent fails to start at all.
+  $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+  if ($smi -and (& $smi.Source -L 2>$null)) {
+    Write-Host ''
+    Write-Host 'Found an NVIDIA GPU. To show it in the panel (Docker Desktop on WSL 2), add to .env:'
+    Write-Host '  COMPOSE_FILE=docker-compose.yml;docker-compose.gpu.yml'
+  }
+
   if ($Edition -eq 'hosted') {
     Write-Host ''
     Write-Warn 'The hosted edition exchanges payment events with FinVault.'

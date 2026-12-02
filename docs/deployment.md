@@ -237,6 +237,29 @@ dashboard never shows a service that is always down. `deploy/monitoring.test.ts`
 queries a metric no service registers: a renamed metric would otherwise just leave a panel saying *No
 data*, and people learn to ignore that.
 
+## GPU monitoring
+
+The panel shows a node's NVIDIA GPUs — each card's utilisation, memory and temperature, live and in the
+node's history — when that node's agent can see them. It cannot by default: giving a container a GPU
+needs the NVIDIA driver and the NVIDIA Container Toolkit on the host, and with the request but no
+toolkit Docker refuses to start the agent. So it is an override, `docker-compose.gpu.yml` in both
+bundles, switched on from `.env`:
+
+```bash
+# in .env (the installer adds this when it finds a GPU and the toolkit; ";" instead of ":" on Windows)
+COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+docker compose up -d
+```
+
+`COMPOSE_FILE` is read by every `docker compose` command in the folder, so upgrades and restarts keep
+the GPU without anyone remembering a second `-f`. The override asks only for the `utility` capability —
+what `nvidia-smi` needs to read the cards. The agent runs no GPU work, and servers get no GPU from it.
+In the dev stack, add the community override by hand:
+`docker compose -f docker-compose.yml -f deploy/community/docker-compose.gpu.yml up -d node-agent`.
+A machine added with `docker run` takes `--gpus 'all,capabilities=utility'` instead (see
+[images.md](images.md#adding-a-machine)). On Windows, Docker Desktop passes GPUs through only on its
+WSL 2 backend. AMD and Intel GPUs are not reported yet.
+
 ## PostgreSQL
 
 **SQLite is the default** and the right choice for most installations: a file in the service's
