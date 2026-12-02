@@ -96,7 +96,10 @@ hosted customer included — could read the fleet's internal addresses and agent
 platform administrator (and, for an API token, one with the `admin` scope) sees a node whole; everyone
 else gets the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection` and
 `linked`. The member view is an **allowlist**: a field added to the node record later stays hidden from
-members until someone adds it there on purpose.
+members until someone adds it there on purpose. A node's `gpus` were added on purpose: the model and how
+busy each card is help choose where a server goes, like CPU and RAM. They come from the agent, which may
+run on a machine of its own, so the orchestrator checks them before anyone sees them (`nodeGpus.ts`):
+a bounded list, plain-text names, figures in range.
 
 ### Ownership can move (#230)
 

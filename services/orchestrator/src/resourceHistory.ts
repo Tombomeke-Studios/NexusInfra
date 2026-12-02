@@ -44,12 +44,19 @@ export interface NodeReading {
   ramTotalMb?: number;
   diskUsedGb?: number;
   diskTotalGb?: number;
+  /** The GPUs summed up (nodeGpus.ts `gpuSummary`); absent on a node without one. */
+  gpuPercent?: number;
+  gpuMemUsedMb?: number;
+  gpuMemTotalMb?: number;
 }
 
 interface NodeSums {
   n: number;
   cpuPercent: number;
   ramUsedMb: number;
+  /** GPU usage over only the beats that reported it, so a minute a card appeared in is not diluted. */
+  gpu: { n: number; sum: number };
+  gpuMem: { n: number; sum: number };
   last: NodeReading;
 }
 
@@ -66,10 +73,18 @@ export class NodeMinuteAverager {
     const minute = minuteOf(at);
     let rows = this.minutes.get(minute);
     if (!rows) this.minutes.set(minute, (rows = new Map()));
-    const sums = rows.get(nodeId) ?? { n: 0, cpuPercent: 0, ramUsedMb: 0, last: reading };
+    const sums = rows.get(nodeId) ?? { n: 0, cpuPercent: 0, ramUsedMb: 0, gpu: { n: 0, sum: 0 }, gpuMem: { n: 0, sum: 0 }, last: reading };
     sums.n += 1;
     sums.cpuPercent += reading.cpuPercent;
     sums.ramUsedMb += reading.ramUsedMb;
+    if (isAmount(reading.gpuPercent)) {
+      sums.gpu.n += 1;
+      sums.gpu.sum += reading.gpuPercent;
+    }
+    if (isAmount(reading.gpuMemUsedMb)) {
+      sums.gpuMem.n += 1;
+      sums.gpuMem.sum += reading.gpuMemUsedMb;
+    }
     sums.last = { ...sums.last, ...defined(reading) };
     rows.set(nodeId, sums);
   }
@@ -90,6 +105,9 @@ export class NodeMinuteAverager {
           ramTotalMb: s.last.ramTotalMb ?? null,
           diskUsedGb: s.last.diskUsedGb ?? null,
           diskTotalGb: s.last.diskTotalGb ?? null,
+          gpuPercent: s.gpu.n ? round1(s.gpu.sum / s.gpu.n) : null,
+          gpuMemUsedMb: s.gpuMem.n ? round1(s.gpuMem.sum / s.gpuMem.n) : null,
+          gpuMemTotalMb: s.last.gpuMemTotalMb ?? null,
         });
       }
       this.minutes.delete(minute);
@@ -153,6 +171,10 @@ export interface NodeHistoryPoint {
   ramTotalMb: number | null;
   diskUsedGb: number | null;
   diskTotalGb: number | null;
+  /** Null for a bucket in which the node reported no GPU. */
+  gpuPercent: number | null;
+  gpuMemUsedMb: number | null;
+  gpuMemTotalMb: number | null;
 }
 
 export interface ServerHistoryPoint {
@@ -225,6 +247,9 @@ export function nodeHistory(samples: NodeSampleRecord[], range: HistoryRange, no
     ramTotalMb: meanOrNull(rows.map((r) => r.ramTotalMb)),
     diskUsedGb: meanOrNull(rows.map((r) => r.diskUsedGb)),
     diskTotalGb: meanOrNull(rows.map((r) => r.diskTotalGb)),
+    gpuPercent: meanOrNull(rows.map((r) => r.gpuPercent)),
+    gpuMemUsedMb: meanOrNull(rows.map((r) => r.gpuMemUsedMb)),
+    gpuMemTotalMb: meanOrNull(rows.map((r) => r.gpuMemTotalMb)),
   }));
   return envelope(range, now, points);
 }

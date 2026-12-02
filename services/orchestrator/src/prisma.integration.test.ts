@@ -159,10 +159,13 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     const rows = await repo.listServerSamples(id, at);
     expect(rows.map((r) => [r.at, r.cpuPercent])).toEqual([[at, 75], [later, 50]]);
 
-    const node = { nodeId: 'node-a', cpuPercent: 10, cpuCores: 4, ramUsedMb: 1, ramTotalMb: 8, diskUsedGb: null, diskTotalGb: null };
+    const node = { nodeId: 'node-a', cpuPercent: 10, cpuCores: 4, ramUsedMb: 1, ramTotalMb: 8, diskUsedGb: null, diskTotalGb: null, gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null };
     await repo.addNodeSamples([{ ...node, at }, { ...node, at: later }]);
     expect(await repo.deleteSamplesBefore(later)).toBe(2);
     expect((await repo.listNodeSamples('node-a', at)).map((r) => r.at)).toEqual([later]);
+    const gpuAt = '2026-12-01T12:02:00.000Z';
+    await repo.addNodeSamples([{ ...node, at: gpuAt, gpuPercent: 12.5, gpuMemUsedMb: 379, gpuMemTotalMb: 2048 }]);
+    expect((await repo.listNodeSamples('node-a', gpuAt))[0]).toMatchObject({ gpuPercent: 12.5, gpuMemUsedMb: 379, gpuMemTotalMb: 2048 });
 
     await repo.deleteDeployment(id);
     expect(await repo.listServerSamples(id, at)).toEqual([]);

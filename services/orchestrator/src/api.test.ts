@@ -1239,7 +1239,7 @@ describe('resource history', () => {
     const created = await request(historyApp(repo)).post('/deployments').send({ name: 'world', dockerImage: 'nginx' });
     const id = created.body.id as string;
     await repo.addServerSamples([{ deploymentId: id, at: iso(NOW - 10 * 60_000), cpuPercent: 50, cpuCores: 2, memUsedMb: 1000, memLimitMb: 4000, rxKb: 600, txKb: 60 }]);
-    await repo.addNodeSamples([{ nodeId: 'node-local', at: iso(NOW - 10 * 60_000), cpuPercent: 20, cpuCores: 4, ramUsedMb: 2000, ramTotalMb: 8000, diskUsedGb: null, diskTotalGb: null }]);
+    await repo.addNodeSamples([{ nodeId: 'node-local', at: iso(NOW - 10 * 60_000), cpuPercent: 20, cpuCores: 4, ramUsedMb: 2000, ramTotalMb: 8000, diskUsedGb: null, diskTotalGb: null, gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null }]);
     return id;
   }
 
