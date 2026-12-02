@@ -74,6 +74,9 @@ services:
       - BACKUP_S3_PREFIX=${BACKUP_S3_PREFIX:-nexusinfra-backups/}
       - BACKUP_S3_PATH_STYLE=${BACKUP_S3_PATH_STYLE:-}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
+      # Managed databases are reachable from their own server only (#490). Set to
+      # this machine's LAN address to let an administrator also expose one there.
+      - DATABASE_EXPOSE_ADDRESS=${DATABASE_EXPOSE_ADDRESS:-}
     # The agent drives the host's Docker daemon, so it needs the socket. Its port
     # is deliberately NOT published: it is an internal API the Orchestrator calls
     # over this network, and it can start containers.
@@ -126,7 +129,6 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?set a real password in .env}
       - NODE_AGENT_URL=http://node-agent:9100
       - CONTROL_ROOM_URL=http://control-room:9000
-      - DATABASE_PUBLIC_HOST=${DATABASE_PUBLIC_HOST:-localhost}
       - BILLING_BRIDGE_URL=http://billing-bridge:9300
       # Where a top-up is paid (#435, #436): a link to FinVault, and the payee a
       # top-up's QR code names - FinVault's merchant account (its

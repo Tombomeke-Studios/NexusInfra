@@ -9,6 +9,7 @@ import { DockerodeRuntime } from './runtime.js';
 import { createAgent } from './agent.js';
 import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
+import { parseExposeAddress } from './databases.js';
 import { createBackupRouter } from './bkRoutes.js';
 import { createExecRouter } from './execRoutes.js';
 import { createConsoleRouter } from './consoleRoutes.js';
@@ -173,7 +174,13 @@ app.get('/stats/:containerId', (req, res) => {
 app.use(createFileRouter(runtime));
 
 // ── HTTP: managed database provisioning (#109) ────────────────────────────────
-app.use(createDatabaseRouter(runtime));
+// Databases are reachable from their own server only (#490). Exposing one on the
+// LAN as well needs this node to name the one address it may use.
+const databaseExposeAddress = parseExposeAddress(process.env.DATABASE_EXPOSE_ADDRESS);
+if (process.env.DATABASE_EXPOSE_ADDRESS?.trim() && !databaseExposeAddress) {
+  console.warn('[node-agent] DATABASE_EXPOSE_ADDRESS is not a single IP address (0.0.0.0 and :: are refused) — databases will not be exposed');
+}
+app.use(createDatabaseRouter(runtime, { exposeAddress: databaseExposeAddress }));
 
 // ── HTTP: backups (#110) — tar snapshot/restore of a container path ───────────
 app.use(createBackupRouter(runtime));
