@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NewDeployment } from './NewDeployment';
 import { EditionProvider } from '../edition';
+import { resetDeploymentDefaults, setDeploymentDefaults } from '../prefs';
 
 // The catalogue the orchestrator serves (#231). The form renders itself from this,
 // so a new egg needs no dashboard change — and these tests assert exactly that.
@@ -36,41 +37,144 @@ function renderForm() {
   );
 }
 
-describe('NewDeployment', () => {
-  const fetchMock = vi.fn();
+// The app catalogue as `GET /apps` serves it: versions already looked up.
+const PHP_SITE = {
+  id: 'php-site', name: 'PHP website', kind: 'website', category: 'web', logo: 'php', description: 'PHP with nginx.', image: 'webdevops/php-nginx', port: 80,
+  database: { engines: ['mariadb', 'mysql', 'postgres'], required: false },
+  versions: [
+    { version: '8.6', tag: '8.6-alpine', support: 'active', eol: '2030-12-31' },
+    { version: '8.5', tag: '8.5-alpine', support: 'active', eol: '2029-12-31' },
+    { version: '8.3', tag: '8.3-alpine', support: 'security', eol: '2027-12-31' },
+  ],
+  defaultTag: '8.6-alpine',
+};
+const STATIC_SITE = {
+  id: 'static-site', name: 'Static website', kind: 'website', category: 'web', logo: 'html5', description: 'HTML served by nginx.', image: 'nginx', port: 80,
+  database: null, versions: [{ version: '1.31', tag: '1.31-alpine', support: 'unknown', eol: null }], defaultTag: '1.31-alpine',
+};
+const WORDPRESS = {
+  id: 'wordpress', name: 'WordPress', kind: 'app', category: 'web', logo: 'wordpress', description: 'Blog.', image: 'wordpress', port: 80,
+  database: { engines: ['mariadb', 'mysql'], required: true }, versions: [{ version: '7.1', tag: '7.1-apache', support: 'active', eol: null }], defaultTag: '7.1-apache',
+};
+const GITEA = {
+  id: 'gitea', name: 'Gitea', kind: 'app', category: 'tools', logo: 'gitea', description: 'Git hosting.', image: 'gitea/gitea', port: 3000,
+  database: { engines: ['mariadb', 'mysql', 'postgres'], required: false }, versions: [{ version: '28.4', tag: '28.4', support: 'unknown', eol: null }], defaultTag: '28.4',
+};
+const APPS = [STATIC_SITE, PHP_SITE, WORDPRESS, GITEA];
 
+type Json = unknown;
+/** Answers the wizard's reads; anything else is the create, which answers 201. */
+function serve(fetchMock: ReturnType<typeof vi.fn>, over: { nodes?: Json; placement?: string | null; eggs?: Json; apps?: Json; create?: () => Response } = {}) {
+  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+    const path = String(url);
+    const json = (body: Json, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body } as Response);
+    if (init?.method === 'POST') return over.create ? Promise.resolve(over.create()) : json({ id: 'd1' }, 201);
+    if (path.includes('/placement')) return json({ nodeId: over.placement ?? null });
+    if (path.includes('/nodes')) return json(over.nodes ?? []);
+    if (path.includes('/eggs')) return json(over.eggs ?? [MINECRAFT_EGG]);
+    if (path.includes('/apps')) return json(over.apps ?? APPS);
+    return json({});
+  });
+}
+
+const next = () => userEvent.click(screen.getByRole('button', { name: 'Next' }));
+const back = () => userEvent.click(screen.getByRole('button', { name: 'Back' }));
+const create = () => userEvent.click(screen.getByRole('button', { name: 'Create' }));
+const sent = (fetchMock: ReturnType<typeof vi.fn>) => {
+  const call = fetchMock.mock.calls.find(([u, o]) => String(u).includes('/deployments') && (o as RequestInit | undefined)?.method === 'POST');
+  return call ? JSON.parse((call[1] as RequestInit).body as string) : undefined;
+};
+
+/** Step 2 for an application: open the picker and use what was typed as the image. */
+async function pickOwnImage(image: string) {
+  await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+  await userEvent.type(screen.getByLabelText('Search apps or type an image'), image);
+  await userEvent.click(screen.getByRole('button', { name: `use “${image}” as the image` }));
+}
+
+/** From the start to the Resources step, deploying an image of your own. */
+async function ownImageToResources(name = 'svc', image = 'nginx', port?: [string, string]) {
+  await next();
+  await pickOwnImage(image);
+  await next();
+  await userEvent.type(screen.getByLabelText('Name'), name);
+  if (port) {
+    await userEvent.type(screen.getByLabelText('Ports key 1'), port[0]);
+    await userEvent.type(screen.getByLabelText('Ports value 1'), port[1]);
+  }
+  await next();
+}
+
+/** From the start to the game's options, with the egg catalogue loaded. */
+async function toGame() {
+  await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
+  await next();
+  await screen.findByRole('button', { name: /Java Edition/ });
+}
+
+/** From the game's options to Resources. */
+async function gameToResources(name = 'mc') {
+  await next();
+  await userEvent.type(screen.getByLabelText('Name'), name);
+  await next();
+}
+
+describe('NewDeployment — the wizard', () => {
+  const fetchMock = vi.fn();
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock);
-    fetchMock.mockClear(); // don't let a prior test's POST leak into calls[]
-    // The form fetches nodes on mount (placement options); answer that with [].
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: null }) } as Response);
-      if (path.includes('/nodes')) return Promise.resolve({ ok: true, status: 200, json: async () => [] } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    fetchMock.mockReset();
+    serve(fetchMock);
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetDeploymentDefaults();
+  });
 
-  it('submits the parsed deployment and navigates to servers', async () => {
+  it('moves the dash along the dots and says which step it is', async () => {
+    const { container } = renderForm();
+    const dots = () => Array.from(container.querySelectorAll('.wz-dots i')).map((d) => d.className);
+    expect(screen.getByText('Step 1 of 5 · Type')).toBeInTheDocument();
+    expect(dots()).toEqual(['on', '', '', '', '']);
+    await next();
+    expect(screen.getByText('Step 2 of 5 · Source')).toBeInTheDocument();
+    expect(dots()).toEqual(['done', 'on', '', '', '']);
+    await back();
+    expect(dots()).toEqual(['on', '', '', '', '']);
+  });
+
+  it('keeps the steps not shown out of reach', async () => {
     renderForm();
+    // The Name field is on step 3: in the page, but hidden and inert until then.
+    expect(screen.getByLabelText('Name').closest('section')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+  });
 
-    await userEvent.type(screen.getByLabelText('Name'), 'my-nginx');
-    await userEvent.type(screen.getByLabelText('Docker image'), 'nginx');
-    await userEvent.type(screen.getByLabelText('Ports key 1'), '8080');
-    await userEvent.type(screen.getByLabelText('Ports value 1'), '80');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+  it('will not move on without an image, and says so', async () => {
+    renderForm();
+    await next();
+    await next();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose an image first.');
+    expect(screen.getByText('Step 2 of 5 · Source')).toBeInTheDocument();
+  });
+
+  it('will not move on without a name', async () => {
+    renderForm();
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await next();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Give it a name.');
+  });
+
+  it('submits an image of your own with its ports, sized Medium, and navigates to servers', async () => {
+    renderForm();
+    await ownImageToResources('my-nginx', 'nginx', ['8080', '80']);
+    await next();
+    await create();
 
     expect(await screen.findByText('Servers page')).toBeInTheDocument();
-
-    const call = fetchMock.mock.calls.find(
-      ([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST'
-    );
-    expect(call).toBeDefined();
-    // The full config is sent: parsed ports/env plus the kind, restart flag and
-    // the resource limits at their default control values (#106).
-    expect(JSON.parse(call![1].body as string)).toEqual({
+    expect(sent(fetchMock)).toEqual({
       name: 'my-nginx',
       dockerImage: 'nginx',
       ports: { '8080': '80' },
@@ -80,8 +184,9 @@ describe('NewDeployment', () => {
       persistPaths: [],
       autoRestart: true,
       resourceLimits: {
-        cpuPercent: 50,
-        ramPercent: 50,
+        // The Medium preset, in cores and MB.
+        cpuCores: 2,
+        ramMb: 4096,
         // No diskPercent: the control was never enforced and is gone (#276).
         swapPercent: 0,
         ioPriority: 'normal',
@@ -93,28 +198,257 @@ describe('NewDeployment', () => {
 
   it('sends the directories an application keeps across restarts (#324)', async () => {
     renderForm();
+    await next();
+    await pickOwnImage('nginx');
+    await next();
     await userEvent.type(screen.getByLabelText('Name'), 'web');
-    await userEvent.type(screen.getByLabelText('Docker image'), 'nginx');
     await userEvent.type(screen.getByPlaceholderText('/data, /var/lib/app'), '/usr/share/nginx/html, /etc/nginx');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock).persistPaths).toEqual(['/usr/share/nginx/html', '/etc/nginx']);
+  });
+
+  it('sends the size preset chosen', async () => {
+    renderForm();
+    await ownImageToResources();
+    await userEvent.click(screen.getByRole('button', { name: /Large/ }));
+    await next();
+    expect(screen.getByText(/Large · 4 cores · 8 GB/)).toBeInTheDocument();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock).resourceLimits).toMatchObject({ cpuCores: 4, ramMb: 8192 });
+  });
+
+  it('uses the sizes saved under Preferences', async () => {
+    setDeploymentDefaults({ size: 'small', sizes: { small: { cores: 0.5, ramMb: 512 }, medium: { cores: 2, ramMb: 4096 }, large: { cores: 4, ramMb: 8192 } } });
+    renderForm();
+    await ownImageToResources();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock).resourceLimits).toMatchObject({ cpuCores: 0.5, ramMb: 512 });
+  });
+
+  it('jumps back from the review to change something, and returns', async () => {
+    renderForm();
+    await ownImageToResources('first');
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+    expect(screen.getByText('Step 3 of 5 · Settings')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Name'), '-renamed');
+    await next();
+    await next();
+    expect(screen.getByText('first-renamed')).toBeInTheDocument();
+  });
+
+  it('surfaces an API error and stays on the review', async () => {
+    serve(fetchMock, { create: () => ({ ok: false, status: 503, statusText: 'Service Unavailable', json: async () => ({ error: 'No healthy node available' }) }) as Response });
+    renderForm();
+    await ownImageToResources();
+    await next();
+    await create();
+    expect(await screen.findByRole('alert')).toHaveTextContent('No healthy node available');
+    expect(screen.getByText('Step 5 of 5 · Review')).toBeInTheDocument();
+  });
+
+  it('no longer offers controls that go nowhere', async () => {
+    renderForm();
+    // Both were written to state and read by nothing (#255, #256).
+    expect(screen.queryByText(/startup command/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/feature limits/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('NewDeployment — websites and apps from the catalogue', () => {
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    serve(fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetDeploymentDefaults();
+  });
+
+  it('makes a PHP website with the version and database chosen, and no image of its own', async () => {
+    renderForm();
+    await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+    await next();
+    expect(await screen.findByRole('button', { name: /PHP website/ })).toHaveAttribute('aria-pressed', 'true');
+    // The versions the orchestrator looked up, newest first.
+    expect(screen.getByRole('button', { name: '8.6' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: '8.5' }));
+    await userEvent.click(screen.getByRole('switch', { name: 'Add a database' }));
+    await userEvent.click(screen.getByRole('button', { name: /PostgreSQL/ }));
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'site');
+    await next();
+    await next();
+    expect(screen.getByText(/PostgreSQL, reachable from this server only/)).toBeInTheDocument();
+    await create();
     await screen.findByText('Servers page');
 
-    const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-    expect(JSON.parse(call![1].body as string).persistPaths).toEqual(['/usr/share/nginx/html', '/etc/nginx']);
+    const body = sent(fetchMock);
+    expect(body).toMatchObject({ name: 'site', appId: 'php-site', appVersion: '8.5-alpine', hostPort: 'auto', database: { engine: 'postgres' } });
+    // The recipe is the server's: no image, environment or ports from the panel.
+    expect(body.dockerImage).toBeUndefined();
+    expect(body.env).toBeUndefined();
+  });
+
+  it('sends no database unless one is asked for, and a chosen port as a number', async () => {
+    renderForm();
+    await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+    await next();
+    await userEvent.click(await screen.findByRole('button', { name: /Static website/ }));
+    // A static site has no database to offer.
+    expect(screen.queryByRole('switch', { name: 'Add a database' })).not.toBeInTheDocument();
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'docs');
+    const port = screen.getByLabelText('Host port');
+    await userEvent.clear(port);
+    await userEvent.type(port, '8081');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    const body = sent(fetchMock);
+    expect(body).toMatchObject({ appId: 'static-site', appVersion: '1.31-alpine', hostPort: 8081 });
+    expect(body.database).toBeUndefined();
+  });
+
+  it('refuses a port that is not one', async () => {
+    renderForm();
+    await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+    await next();
+    await screen.findByRole('button', { name: /PHP website/ });
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'x');
+    const port = screen.getByLabelText('Host port');
+    await userEvent.clear(port);
+    await userEvent.type(port, '99999');
+    await next();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/number from 1 to 65535/);
+  });
+
+  it('picks an app from the picker by search and filter, logo and all', async () => {
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    const picker = screen.getByRole('dialog', { name: 'Choose image' });
+    // Websites have their own step; the picker lists apps.
+    expect(screen.queryByRole('button', { name: /PHP website/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    expect(screen.queryByRole('button', { name: /WordPress/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'All' }));
+    await userEvent.type(screen.getByLabelText('Search apps or type an image'), 'word');
+    expect(picker.querySelectorAll('.wz-app')).toHaveLength(1);
+    // The official logo, bundled: an inline SVG on the brand colour.
+    expect(picker.querySelector('.wz-app .app-logo svg path')).not.toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /WordPress/ }));
+    expect(container.querySelector('.wz-picker')).not.toHaveClass('is-open');
+    expect(container.querySelector('.wz-line .mono')).toHaveTextContent('wordpress:7.1-apache');
+  });
+
+  it('gives an app that needs a database one without asking', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.click(screen.getByRole('button', { name: /WordPress/ }));
+    expect(screen.getByText('WordPress comes with its own database')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Add a database' })).not.toBeInTheDocument();
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'blog');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({ appId: 'wordpress', appVersion: '7.1-apache', database: { engine: 'mariadb' } });
+  });
+
+  it('closes the picker on Cancel, choosing nothing', async () => {
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(container.querySelector('.wz-picker')).not.toHaveClass('is-open');
+    expect(screen.getByText('No image chosen')).toBeInTheDocument();
+  });
+
+  it('offers no free-form environment rows for a catalogue app', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.click(screen.getByRole('button', { name: /Gitea/ }));
+    await next();
+    expect(screen.queryByLabelText('Environment key 1')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Ports key 1')).not.toBeInTheDocument();
+  });
+
+  it('previews the hardware against what other servers hold', async () => {
+    serve(fetchMock, { nodes: [NODE_WITH_CAPACITY], placement: 'n1' });
+    renderForm();
+    await ownImageToResources();
+    // Medium (2 cores, 4 GB) on top of 2 cores and 2 GB committed of 8 and 8.
+    expect(await screen.findByText('4 cores of 8 left')).toBeInTheDocument();
+    expect(screen.getByText('2 GB of 8 GB left')).toBeInTheDocument();
+    expect(screen.getByText(/On home-box, the emptiest healthy node/)).toBeInTheDocument();
+  });
+});
+
+// 8 GB / 8 cores, mostly "used" by page cache, with 2 GB committed elsewhere.
+const NODE_WITH_CAPACITY = {
+  id: 'n1',
+  name: 'home-box',
+  health: 'healthy',
+  cpuPercent: 4,
+  cpuCores: 8,
+  ramUsedMb: 7000,
+  ramTotalMb: 8192,
+  diskUsedGb: null,
+  diskTotalGb: null,
+  lastHeartbeat: new Date().toISOString(),
+  capacity: {
+    ramTotalMb: 8192,
+    ramCommittedMb: 2048,
+    ramUsedMb: 7000,
+    ramAvailableMb: 6144,
+    cpuCoresTotal: 8,
+    cpuCoresCommitted: 2,
+    cpuUsedPercent: 4,
+    cpuCoresAvailable: 6,
+    overCommitted: false,
+  },
+};
+
+const box = (over: Record<string, unknown>) => ({ id: 'n1', health: 'healthy', cpuPercent: 10, ramUsedMb: 1000, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString(), ...over });
+
+// The custom limits, the Java heap and placement — set as a percentage of the
+// node, the way the form started before the size presets.
+describe('NewDeployment — custom limits, heap and placement', () => {
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    serve(fetchMock);
+    setDeploymentDefaults({ size: 'custom' });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetDeploymentDefaults();
   });
 
   it('deploys from an egg by id, letting the server derive the image', async () => {
     renderForm();
-
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await userEvent.type(screen.getByLabelText('Name'), 'mc');
-    await screen.findByRole('button', { name: /Java Edition/ });
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+    await toGame();
+    await gameToResources();
+    await next();
+    await create();
 
     expect(await screen.findByText('Servers page')).toBeInTheDocument();
-    const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-    const body = JSON.parse(call![1].body as string);
-
+    const body = sent(fetchMock);
     // The recipe lives on the server: the panel sends which egg, not which image.
     expect(body.eggId).toBe('minecraft-java');
     expect(body.dockerImage).toBeUndefined();
@@ -122,20 +456,18 @@ describe('NewDeployment', () => {
 
   it('renders a field per egg variable and sends the answers', async () => {
     renderForm();
-
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await userEvent.type(screen.getByLabelText('Name'), 'mc');
-
+    await toGame();
     // The fields come from the catalogue, not from anything hardcoded here.
-    await userEvent.click(await screen.findByRole('button', { name: 'PAPER' }));
+    await userEvent.click(screen.getByRole('button', { name: 'PAPER' }));
     const slots = screen.getByRole('spinbutton');
     await userEvent.clear(slots);
     await userEvent.type(slots, '40');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+    await gameToResources();
+    await next();
+    await create();
 
     expect(await screen.findByText('Servers page')).toBeInTheDocument();
-    const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-    expect(JSON.parse(call![1].body as string).eggValues).toMatchObject({ TYPE: 'PAPER', MAX_PLAYERS: '40' });
+    expect(sent(fetchMock).eggValues).toMatchObject({ TYPE: 'PAPER', MAX_PLAYERS: '40' });
   });
 
   // A password the API makes up when left blank (#388): the field says so, and
@@ -145,32 +477,25 @@ describe('NewDeployment', () => {
       id: 'valheim', name: 'Valheim', description: '', dockerImage: 'img', ports: { '2456': '2456/udp' }, dataPath: '/config',
       variables: [{ key: 'SERVER_PASS', label: 'Password', description: 'Required to join.', kind: 'string', default: '', generate: 'password', minLength: 5 }],
     };
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: null }) } as Response);
-      if (path.includes('/nodes')) return Promise.resolve({ ok: true, status: 200, json: async () => [] } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [VALHEIM] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    serve(fetchMock, { eggs: [VALHEIM] });
     renderForm();
-
     await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await userEvent.type(screen.getByLabelText('Name'), 'vh');
+    await next();
     const field = await screen.findByPlaceholderText('Generated if left blank');
     expect(field).toHaveValue('');
-    expect(field).toHaveAttribute('placeholder', 'Generated if left blank');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+    await gameToResources('vh');
+    await next();
+    await create();
 
     expect(await screen.findByText('Servers page')).toBeInTheDocument();
-    const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-    expect(JSON.parse(call![1].body as string).eggValues?.SERVER_PASS).toBeUndefined();
+    expect(sent(fetchMock).eggValues?.SERVER_PASS).toBeUndefined();
   });
 
   it('offers no free-form environment rows for an egg', async () => {
     // The egg owns its environment; arbitrary rows would defeat validating it.
     renderForm();
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await screen.findByRole('button', { name: /Java Edition/ });
+    await toGame();
+    await next();
     expect(screen.queryByLabelText('Environment key 1')).not.toBeInTheDocument();
   });
 
@@ -178,48 +503,26 @@ describe('NewDeployment', () => {
   // choice — the orchestrator always picked the emptiest one, so a deliberate pin
   // was silently overruled (#254).
   it('sends the pinned node when placement is not Auto', async () => {
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement'))
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-      if (path.includes('/nodes'))
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => [{ id: 'node-rack', name: 'rack-1', health: 'healthy', cpuPercent: 10, ramUsedMb: 1000, ramTotalMb: 8000, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString() }],
-        } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    serve(fetchMock, { placement: 'n1', nodes: [box({ id: 'node-rack', name: 'rack-1', ramTotalMb: 8000 })] });
     renderForm();
-
-    await userEvent.type(screen.getByLabelText('Name'), 'pinned');
-    await userEvent.type(screen.getByLabelText('Docker image'), 'nginx');
+    await ownImageToResources('pinned');
+    await userEvent.click(screen.getByRole('button', { name: 'Choose a node' }));
     await userEvent.click(await screen.findByRole('button', { name: /rack-1/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+    expect(screen.getByText(/Pinned to rack-1/)).toBeInTheDocument();
+    await next();
+    await create();
 
     expect(await screen.findByText('Servers page')).toBeInTheDocument();
-    const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-    expect(JSON.parse(call![1].body as string).nodeId).toBe('node-rack');
+    expect(sent(fetchMock).nodeId).toBe('node-rack');
   });
 
   it('sends no node when placement is left on Auto', async () => {
     renderForm();
-
-    await userEvent.type(screen.getByLabelText('Name'), 'auto');
-    await userEvent.type(screen.getByLabelText('Docker image'), 'nginx');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
-
+    await ownImageToResources('auto');
+    await next();
+    await create();
     expect(await screen.findByText('Servers page')).toBeInTheDocument();
-    const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-    expect(JSON.parse(call![1].body as string)).not.toHaveProperty('nodeId');
-  });
-
-  it('no longer offers controls that go nowhere', async () => {
-    renderForm();
-    // Both were written to state and read by nothing (#255, #256).
-    expect(screen.queryByText(/startup command/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/feature limits/i)).not.toBeInTheDocument();
+    expect(sent(fetchMock)).not.toHaveProperty('nodeId');
   });
 
   // The container cap and the heap control the same physical RAM (#271). Since
@@ -227,32 +530,15 @@ describe('NewDeployment', () => {
   // so the defaults cannot collide — and the warning only concerns a heap
   // somebody chose themselves.
   it('derives the heap from the limit instead of colliding with it', async () => {
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement'))
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-      if (path.includes('/nodes'))
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          // 4 GB node: the default 50% limit is a 2048 MB cap, and the egg's
-          // default heap is 2G — the collision the defaults used to produce.
-          json: async () => [{ id: 'n1', name: 'small-box', health: 'healthy', cpuPercent: 10, ramUsedMb: 1000, ramTotalMb: 4096, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString() }],
-        } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    // 4 GB node: 50% is a 2048 MB cap, and the egg's default heap is 2G — the
+    // collision the defaults used to produce.
+    serve(fetchMock, { placement: 'n1', nodes: [box({ name: 'small-box', ramTotalMb: 4096 })] });
     renderForm();
+    await toGame();
+    await gameToResources();
 
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await screen.findByRole('button', { name: /Java Edition/ });
-
-    // 50% of a 4 GB node is a 2048 MB cap. The old fixed `2G` default needed
-    // ~2560 MB and was refused here while being accepted on a bigger node — the
-    // same untouched form, a different answer depending on where it landed.
     expect(await screen.findByText(/1536 MB/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-
     // And it is not asked for twice: no heap field unless you take it over.
     expect(screen.queryByRole('textbox', { name: /Java heap size/i })).not.toBeInTheDocument();
   });
@@ -260,75 +546,35 @@ describe('NewDeployment', () => {
   // A percentage of a node that has not reported its memory is still a limit —
   // it just cannot be turned into megabytes, so neither can a heap (#381).
   it('says why no heap can be worked out from a percentage of an unknown node', async () => {
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-      if (path.includes('/nodes'))
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => [{ id: 'n1', name: 'fresh-box', health: 'healthy', cpuPercent: null, ramUsedMb: null, ramTotalMb: null, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString() }],
-        } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    serve(fetchMock, { placement: 'n1', nodes: [box({ name: 'fresh-box', cpuPercent: null, ramUsedMb: null, ramTotalMb: null })] });
     renderForm();
-
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await screen.findByRole('button', { name: /Java Edition/ });
+    await toGame();
+    await gameToResources();
 
     expect(await screen.findByText(/fresh-box has not reported its memory yet/)).toBeInTheDocument();
     expect(screen.queryByText(/no memory limit to derive one from/)).not.toBeInTheDocument();
-
     // In MB the cap needs no node, and the heap follows it.
     await userEvent.click(screen.getByRole('button', { name: 'RAM limit in MB' }));
     expect(await screen.findByText(/1536 MB/)).toBeInTheDocument();
   });
 
   it('sends no heap, which is what asks the API to derive one', async () => {
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-      if (path.includes('/nodes'))
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => [{ id: 'n1', name: 'small-box', health: 'healthy', cpuPercent: 10, ramUsedMb: 1000, ramTotalMb: 4096, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString() }],
-        } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    serve(fetchMock, { placement: 'n1', nodes: [box({ name: 'small-box', ramTotalMb: 4096 })] });
     renderForm();
-
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await screen.findByRole('button', { name: /Java Edition/ });
-    await userEvent.type(screen.getByLabelText('Name'), 'mc');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
-
-    const call = fetchMock.mock.calls.find(([u, o]) => String(u).includes('/deployments') && o?.method === 'POST');
-    const body = JSON.parse(call![1].body as string);
-    // Omitted, not blank: the egg reads blank as "use my default", which is the
-    // fixed 2G this replaced.
-    expect(body.eggValues.MEMORY).toBeUndefined();
+    await toGame();
+    await gameToResources();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    // Omitted, not blank: the egg reads blank as "use my default", the fixed 2G this replaced.
+    expect(sent(fetchMock).eggValues.MEMORY).toBeUndefined();
   });
 
   it('hands the heap back when somebody asks for it, warning if it will not fit', async () => {
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-      if (path.includes('/nodes'))
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => [{ id: 'n1', name: 'small-box', health: 'healthy', cpuPercent: 10, ramUsedMb: 1000, ramTotalMb: 4096, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString() }],
-        } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    serve(fetchMock, { placement: 'n1', nodes: [box({ name: 'small-box', ramTotalMb: 4096 })] });
     renderForm();
-
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await screen.findByRole('button', { name: /Java Edition/ });
+    await toGame();
+    await gameToResources();
     await userEvent.click(screen.getByRole('checkbox', { name: /set the heap myself/i }));
 
     const field = await screen.findByRole('textbox', { name: /Java heap size/i });
@@ -341,21 +587,9 @@ describe('NewDeployment', () => {
   });
 
   it('shows the memory limit in MB for the chosen node', async () => {
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement'))
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-      if (path.includes('/nodes'))
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => [{ id: 'n1', name: 'big-box', health: 'healthy', cpuPercent: 10, ramUsedMb: 1000, ramTotalMb: 32768, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString() }],
-        } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    serve(fetchMock, { placement: 'n1', nodes: [box({ name: 'big-box', ramTotalMb: 32768 })] });
     renderForm();
-
+    await ownImageToResources();
     // 50% of 32 GB — meaningless as "50%", actionable as "16384 MB".
     expect(await screen.findByText(/16384 MB on big-box/)).toBeInTheDocument();
   });
@@ -363,136 +597,68 @@ describe('NewDeployment', () => {
   // Setting limits in the unit you are actually thinking in (#275), against
   // capacity that reflects what is committed rather than what is momentarily used.
   describe('resource units and capacity', () => {
-    // 8 GB / 8 cores, mostly "used" by page cache, with 2 GB committed elsewhere.
-    const NODE_WITH_CAPACITY = {
-      id: 'n1',
-      name: 'home-box',
-      health: 'healthy',
-      cpuPercent: 4,
-      cpuCores: 8,
-      ramUsedMb: 7000,
-      ramTotalMb: 8192,
-      diskUsedGb: null,
-      diskTotalGb: null,
-      lastHeartbeat: new Date().toISOString(),
-      capacity: {
-        ramTotalMb: 8192,
-        ramCommittedMb: 2048,
-        ramUsedMb: 7000,
-        ramAvailableMb: 6144,
-        cpuCoresTotal: 8,
-        cpuCoresCommitted: 2,
-        cpuUsedPercent: 4,
-        cpuCoresAvailable: 6,
-        overCommitted: false,
-      },
-    };
-
-    function renderWithCapacity() {
-      fetchMock.mockImplementation((url: string) => {
-        const path = String(url);
-        if (path.includes('/placement')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-        if (path.includes('/nodes')) return Promise.resolve({ ok: true, status: 200, json: async () => [NODE_WITH_CAPACITY] } as Response);
-        if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [MINECRAFT_EGG] } as Response);
-        return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-      });
+    async function toResourcesWithCapacity() {
+      serve(fetchMock, { placement: 'n1', nodes: [NODE_WITH_CAPACITY] });
       renderForm();
+      await ownImageToResources();
+      await screen.findByText(/MB uncommitted on home-box/);
     }
 
     it('reports what is uncommitted, not what is unused', async () => {
-      renderWithCapacity();
-      // 7000 of 8192 MB reads as used, and 6144 MB is genuinely available.
-      expect(await screen.findByText(/6144 MB of 8192 MB uncommitted on home-box/)).toBeInTheDocument();
+      await toResourcesWithCapacity();
+      expect(screen.getByText(/6144 MB of 8192 MB uncommitted on home-box/)).toBeInTheDocument();
       expect(screen.getByText(/6 of 8 cores uncommitted on home-box/)).toBeInTheDocument();
     });
 
-    it('shows committed against total rather than a bare percentage', async () => {
-      renderWithCapacity();
-      expect(await screen.findByText('2048 MB committed of 8192 MB')).toBeInTheDocument();
-      expect(screen.getByText('2 cores committed of 8 cores')).toBeInTheDocument();
-    });
-
     it('sends an absolute memory limit when MB is chosen', async () => {
-      renderWithCapacity();
-      await screen.findByText(/MB uncommitted on home-box/);
-
-      await userEvent.type(screen.getByLabelText('Name'), 'svc');
-      await userEvent.type(screen.getByLabelText('Docker image'), 'nginx');
+      await toResourcesWithCapacity();
       await userEvent.click(screen.getByRole('button', { name: 'RAM limit in MB' }));
-
       const field = screen.getByLabelText('RAM limit');
       await userEvent.clear(field);
       await userEvent.type(field, '6144');
-      await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+      await next();
+      await create();
 
       expect(await screen.findByText('Servers page')).toBeInTheDocument();
-      const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-      const limits = JSON.parse(call![1].body as string).resourceLimits;
+      const limits = sent(fetchMock).resourceLimits;
       expect(limits.ramMb).toBe(6144);
       // Only one unit is sent; sending both would be ambiguous.
       expect(limits.ramPercent).toBeUndefined();
     });
 
     it('sends an absolute core count when cores is chosen', async () => {
-      renderWithCapacity();
-      await screen.findByText(/MB uncommitted on home-box/);
-
-      await userEvent.type(screen.getByLabelText('Name'), 'svc');
-      await userEvent.type(screen.getByLabelText('Docker image'), 'nginx');
+      await toResourcesWithCapacity();
       await userEvent.click(screen.getByRole('button', { name: 'CPU limit in cores' }));
-
       const field = screen.getByLabelText('CPU limit');
       await userEvent.clear(field);
       await userEvent.type(field, '4');
-      await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
+      await next();
+      await create();
 
       expect(await screen.findByText('Servers page')).toBeInTheDocument();
-      const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/deployments') && o?.method === 'POST');
-      const limits = JSON.parse(call![1].body as string).resourceLimits;
+      const limits = sent(fetchMock).resourceLimits;
       expect(limits.cpuCores).toBe(4);
       expect(limits.cpuPercent).toBeUndefined();
     });
 
     it('converts the value when the unit is switched rather than resetting it', async () => {
-      renderWithCapacity();
-      await screen.findByText(/MB uncommitted on home-box/);
-
+      await toResourcesWithCapacity();
       // The form starts at 50% of an 8192 MB node.
       await userEvent.click(screen.getByRole('button', { name: 'RAM limit in MB' }));
       expect(screen.getByLabelText('RAM limit')).toHaveValue(4096);
-
       // And back again, unchanged.
       await userEvent.click(screen.getByRole('button', { name: 'RAM limit in %' }));
       expect(screen.getByLabelText('RAM limit percent')).toHaveValue('50');
     });
 
     it('warns when the request exceeds what the node has left', async () => {
-      renderWithCapacity();
-      await screen.findByText(/MB uncommitted on home-box/);
-
+      await toResourcesWithCapacity();
       await userEvent.click(screen.getByRole('button', { name: 'RAM limit in MB' }));
       const field = screen.getByLabelText('RAM limit');
       await userEvent.clear(field);
       await userEvent.type(field, '8000'); // more than the 6144 uncommitted
-
       expect(await screen.findByRole('alert')).toHaveTextContent(/More than this node has left/);
     });
-  });
-
-  it('surfaces an API error and stays on the form', async () => {
-    fetchMock.mockResolvedValue({
-      ok: false,
-      status: 503,
-      statusText: 'Service Unavailable',
-      json: async () => ({ error: 'No healthy node available' }),
-    } as Response);
-    renderForm();
-
-    await userEvent.type(screen.getByLabelText('Name'), 'svc');
-    await userEvent.type(screen.getByLabelText('Docker image'), 'nginx');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('No healthy node available');
   });
 });
 
@@ -537,32 +703,13 @@ describe('NewDeployment egg options', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
-    fetchMock.mockImplementation((url: string) => {
-      const path = String(url);
-      if (path.includes('/placement')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ nodeId: 'n1' }) } as Response);
-      if (path.includes('/nodes'))
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: async () => [{ id: 'n1', name: 'box', health: 'healthy', cpuPercent: 10, ramUsedMb: 1000, ramTotalMb: 16384, diskUsedGb: null, diskTotalGb: null, lastHeartbeat: new Date().toISOString() }],
-        } as Response);
-      if (path.includes('/eggs')) return Promise.resolve({ ok: true, status: 200, json: async () => [EGG_WITH_VERSIONS] } as Response);
-      return Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response);
-    });
+    serve(fetchMock, { placement: 'n1', eggs: [EGG_WITH_VERSIONS], nodes: [box({ name: 'box', ramTotalMb: 16384 })] });
   });
   afterEach(() => vi.unstubAllGlobals());
 
   const openGameForm = async () => {
-    render(
-      <MemoryRouter initialEntries={['/new']}>
-        <Routes>
-          <Route path="/new" element={<NewDeployment />} />
-          <Route path="/servers" element={<div>Servers page</div>} />
-        </Routes>
-      </MemoryRouter>
-    );
-    await userEvent.click(screen.getByRole('button', { name: /Game server/ }));
-    await screen.findByRole('button', { name: /Java Edition/ });
+    renderForm();
+    await toGame();
   };
 
   it('offers NeoForge as server software', async () => {
@@ -572,34 +719,28 @@ describe('NewDeployment egg options', () => {
 
   it('picks the version from a list rather than a text field', async () => {
     await openGameForm();
-
     const select = screen.getByRole('combobox', { name: /game version/i });
     expect(select).toHaveValue('LATEST');
     // The list the orchestrator resolved, not one baked into the panel.
     expect(screen.getByRole('option', { name: '26.2' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: '1.20.1' })).toBeInTheDocument();
-
     await userEvent.selectOptions(select, '1.21.11');
     expect(select).toHaveValue('1.21.11');
   });
 
   it('still lets a version be typed, since the list can be stale or offline', async () => {
     await openGameForm();
-
     await userEvent.selectOptions(screen.getByRole('combobox', { name: /game version/i }), '__other__');
     const typed = await screen.findByRole('textbox', { name: /game version/i });
     await userEvent.type(typed, '1.21.11-rc1');
-
     expect(typed).toHaveValue('1.21.11-rc1');
   });
 
   it('asks for the NeoForge build only once NeoForge is chosen', async () => {
     await openGameForm();
     expect(screen.queryByRole('textbox', { name: /neoforge build/i })).not.toBeInTheDocument();
-
     await userEvent.click(screen.getByRole('button', { name: 'NEOFORGE' }));
     expect(await screen.findByRole('textbox', { name: /neoforge build/i })).toBeInTheDocument();
-
     // And it goes away again when the software changes back.
     await userEvent.click(screen.getByRole('button', { name: 'PAPER' }));
     expect(screen.queryByRole('textbox', { name: /neoforge build/i })).not.toBeInTheDocument();
@@ -607,19 +748,17 @@ describe('NewDeployment egg options', () => {
 
   it('sends the chosen software and version', async () => {
     await openGameForm();
-
-    await userEvent.type(screen.getByLabelText('Name'), 'modded');
     await userEvent.click(screen.getByRole('button', { name: 'NEOFORGE' }));
     await userEvent.selectOptions(screen.getByRole('combobox', { name: /game version/i }), '1.21.11');
-    await userEvent.click(screen.getByRole('button', { name: 'Deploy' }));
-
-    const call = fetchMock.mock.calls.find(([u, o]) => String(u).includes('/deployments') && o?.method === 'POST');
-    const body = JSON.parse(call![1].body as string);
-    expect(body.eggValues).toMatchObject({ TYPE: 'NEOFORGE', VERSION: '1.21.11' });
+    await gameToResources('modded');
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock).eggValues).toMatchObject({ TYPE: 'NEOFORGE', VERSION: '1.21.11' });
   });
 });
 
-// #297: in the hosted edition the form shows the plan before anyone picks a size.
+// #297: in the hosted edition the wizard shows the plan beside the size.
 describe('NewDeployment — plan entitlements', () => {
   const plan = {
     entitlements: {
@@ -634,15 +773,17 @@ describe('NewDeployment — plan entitlements', () => {
     usage: { servers: 1, databases: 0, ramMb: 1024, uncappedServers: 0 },
   };
 
-  function serve(edition: 'community' | 'hosted') {
-    const fetchMock = vi.fn((url: string) => {
+  function serveEdition(edition: 'community' | 'hosted') {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       const path = String(url);
       const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+      if (init?.method === 'POST') return json({ id: 'd1' });
       if (path.endsWith('/config')) return json({ edition });
       if (path.includes('/me/entitlements')) return json(plan);
       if (path.includes('/placement')) return json({ nodeId: null });
       if (path.includes('/nodes')) return json([]);
       if (path.includes('/eggs')) return json([]);
+      if (path.includes('/apps')) return json(APPS);
       return json({});
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -661,18 +802,29 @@ describe('NewDeployment — plan entitlements', () => {
     );
   }
 
+  /** A website to the Resources step, where the plan is shown. */
+  async function toResources() {
+    await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+    await next();
+    await screen.findByRole('button', { name: /PHP website/ });
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'site');
+    await next();
+  }
+
   afterEach(() => vi.unstubAllGlobals());
 
   it('shows the plan in the hosted edition', async () => {
-    serve('hosted');
+    serveEdition('hosted');
     renderWithEdition();
+    await toResources();
     expect(await screen.findByRole('region', { name: 'Your plan' })).toHaveTextContent('1 GB of 8 GB');
   });
 
   it('never asks for a plan in the community edition', async () => {
-    const fetchMock = serve('community');
+    const fetchMock = serveEdition('community');
     renderWithEdition();
-    await screen.findByLabelText('Name');
+    await toResources();
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByRole('region', { name: 'Your plan' })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/me/entitlements'))).toBe(false);

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { getDeploymentDefaults, setDeploymentDefaults, resetDeploymentDefaults, DEFAULT_DEPLOYMENT, type DeploymentDefaults } from '../prefs';
 import { InfoHint } from '../components/InfoHint';
 import { useToast } from '../components/Toast';
+import { SIZE_IDS, SIZE_LABELS, type SizeId } from '../wizard';
 
 // Preferences — customise the panel (#124). Currently the New Deployment defaults,
 // persisted client-side so the form starts pre-filled the way you usually deploy.
@@ -16,7 +17,7 @@ export function Preferences() {
   };
   const reset = () => {
     resetDeploymentDefaults();
-    setD({ ...DEFAULT_DEPLOYMENT });
+    setD({ ...DEFAULT_DEPLOYMENT, sizes: { ...DEFAULT_DEPLOYMENT.sizes } });
     toast('Reverted to built-in defaults', 'info', 'Preferences');
   };
 
@@ -34,9 +35,28 @@ export function Preferences() {
         </strong>
 
         <Field label="Default type">
-          <Seg options={[{ value: 'app', label: 'Application' }, { value: 'game', label: 'Game server' }]} value={d.type} onChange={(v) => set('type', v as DeploymentDefaults['type'])} />
+          <Seg options={[{ value: 'game', label: 'Game server' }, { value: 'website', label: 'Website' }, { value: 'app', label: 'Application' }]} value={d.type} onChange={(v) => set('type', v as DeploymentDefaults['type'])} />
         </Field>
 
+        <Field label="Default size">
+          <Seg options={[...SIZE_IDS.map((id) => ({ value: id, label: SIZE_LABELS[id] })), { value: 'custom', label: 'Custom' }]} value={d.size} onChange={(v) => set('size', v as DeploymentDefaults['size'])} />
+        </Field>
+
+        {/* What each size means here: a panel for small websites and one for
+            game servers want different numbers behind the same three buttons. */}
+        <div style={{ marginBottom: 18 }}>
+          <span className="field__label" style={{ fontSize: '.86rem' }}>
+            Sizes
+            <InfoHint text="The cores and memory behind Small, Medium and Large in the New Deployment wizard." label="Sizes help" />
+          </span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 1fr', gap: '8px 12px', alignItems: 'center', maxWidth: 420 }}>
+            {SIZE_IDS.map((id) => (
+              <SizeRow key={id} id={id} cores={d.sizes[id].cores} ramMb={d.sizes[id].ramMb} onChange={(cores, ramMb) => set('sizes', { ...d.sizes, [id]: { cores, ramMb } })} />
+            ))}
+          </div>
+        </div>
+
+        <span className="field__label" style={{ fontSize: '.86rem' }}>Custom size</span>
         <PrefSlider label="CPU limit" value={d.cpu} onChange={(v) => set('cpu', v)} min={5} max={100} step={5} />
         <PrefSlider label="RAM limit" value={d.ram} onChange={(v) => set('ram', v)} min={5} max={100} step={5} />
         {/* No Disk limit here: it was never enforced, so a saved default for it
@@ -63,6 +83,23 @@ export function Preferences() {
         </div>
       </div>
     </div>
+  );
+}
+
+function SizeRow({ id, cores, ramMb, onChange }: { id: SizeId; cores: number; ramMb: number; onChange: (cores: number, ramMb: number) => void }) {
+  const label = SIZE_LABELS[id];
+  return (
+    <>
+      <span style={{ fontSize: '.86rem', fontWeight: 550 }}>{label}</span>
+      <label className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+        <input className="input mono" type="number" min={0.25} step={0.25} value={cores} aria-label={`${label} cores`} onChange={(e) => onChange(Math.max(0.25, Number(e.target.value) || 0.25), ramMb)} />
+        <span className="subtle" style={{ fontSize: '.8rem' }}>cores</span>
+      </label>
+      <label className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+        <input className="input mono" type="number" min={0.25} step={0.25} value={ramMb / 1024} aria-label={`${label} memory in GB`} onChange={(e) => onChange(cores, Math.max(256, Math.round((Number(e.target.value) || 0.25) * 1024)))} />
+        <span className="subtle" style={{ fontSize: '.8rem' }}>GB</span>
+      </label>
+    </>
   );
 }
 

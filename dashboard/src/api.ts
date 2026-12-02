@@ -187,6 +187,34 @@ export function listEggs(): Promise<Egg[]> {
   return request('/eggs');
 }
 
+/** A version the wizard offers for an app, looked up by the orchestrator. */
+export interface AppVersion {
+  version: string;
+  tag: string;
+  /** `security`: past active support, still patched. `unknown`: nobody tracks it. */
+  support: 'active' | 'security' | 'unknown';
+  eol: string | null;
+}
+
+/** One entry of the app catalogue (`GET /apps`): a website kind, an app or a database. */
+export interface AppEntry {
+  id: string;
+  name: string;
+  kind: 'website' | 'app';
+  category: 'web' | 'tools' | 'database' | 'admin';
+  logo: string;
+  description: string;
+  image: string;
+  port: number;
+  database: { engines: DatabaseEngine[]; required: boolean } | null;
+  versions: AppVersion[];
+  defaultTag: string | null;
+}
+
+export function listApps(): Promise<AppEntry[]> {
+  return request('/apps');
+}
+
 /**
  * Creating a server is one of two things, and the types say so: an egg decides
  * its own image (#231), or you name an image yourself. Requiring both would let
@@ -199,7 +227,19 @@ export type CreateDeploymentInput = CreateDeploymentBase &
     dockerImage?: never;
     /** Import an existing directory on the node as this server's data (#268). */
     dataPath?: string;
-  } | { dockerImage: string; eggId?: never });
+  } | { dockerImage: string; eggId?: never; appId?: never }
+  | {
+    /** From the app catalogue: the entry decides image, port and data directories. */
+    appId: string;
+    /** Any image tag; the offered versions are suggestions. */
+    appVersion?: string;
+    /** A host port, or `auto` from the node's range. */
+    hostPort?: number | 'auto';
+    /** A database made before the first start; the app's variables name it. */
+    database?: { engine: DatabaseEngine };
+    eggId?: never;
+    dockerImage?: never;
+  });
 
 interface CreateDeploymentBase {
   name: string;
