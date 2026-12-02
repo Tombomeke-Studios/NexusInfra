@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getNodeHistory, getServerHistory, type History, type NodeHistoryPoint, type ServerHistoryPoint } from '../api';
-import { RANGE_OPTIONS, formatMb, formatRate, gridValues, nearest, niceMax, pathOf, percentOf, segments, timeLabel, timeTicks, type HistoryRange, type SeriesPoint } from '../history';
+import { RANGE_OPTIONS, formatMb, formatRate, gridValues, nearest, niceMax, pathOf, percentOf, readoutLeft, segments, timeLabel, timeTicks, type HistoryRange, type SeriesPoint } from '../history';
 import { Loading } from './Loading';
 
 // Stored resource history (per-minute samples, 7 days): a range dropdown, then
@@ -34,6 +34,9 @@ interface ChartProps {
 export function HistoryChart({ title, series, from, to, bucketMs, range, yMax, axisLabel }: ChartProps) {
   const [hover, setHover] = useState<number | null>(null);
   const plot = useRef<HTMLDivElement>(null);
+  const readout = useRef<HTMLDivElement>(null);
+  // Measured before paint, so the read-out never shows where it would overhang.
+  const [readoutX, setReadoutX] = useState<number | null>(null);
   const times = [...new Set(series.flatMap((s) => s.points.filter((p) => p.v !== null).map((p) => p.t)))].sort((a, b) => a - b);
   const empty = times.length === 0;
 
@@ -45,6 +48,12 @@ export function HistoryChart({ title, series, from, to, bucketMs, range, yMax, a
   };
 
   const xOf = (t: number) => `${(((t - from) / (to - from)) * 100).toFixed(2)}%`;
+
+  useLayoutEffect(() => {
+    if (hover === null) return;
+    const width = plot.current?.clientWidth ?? 0;
+    setReadoutX(readoutLeft(((hover - from) / (to - from)) * width, readout.current?.offsetWidth ?? 0, width));
+  }, [hover, from, to, series]);
 
   return (
     <figure style={{ margin: '0 0 18px' }}>
@@ -103,16 +112,20 @@ export function HistoryChart({ title, series, from, to, bucketMs, range, yMax, a
             <>
               <div aria-hidden style={{ position: 'absolute', top: 0, bottom: 0, left: xOf(hover), width: 1, background: 'var(--color-text-subtle)', pointerEvents: 'none' }} />
               <div
+                ref={readout}
                 role="status"
                 className="card"
                 style={{
                   position: 'absolute',
                   top: 4,
-                  ...(hover - from > (to - from) / 2 ? { right: `calc(100% - ${xOf(hover)} + 8px)` } : { left: `calc(${xOf(hover)} + 8px)` }),
+                  left: readoutX ?? 0,
+                  visibility: readoutX === null ? 'hidden' : undefined,
+                  // Never wider than the plot: on a phone a line wraps instead of overhanging the card.
+                  maxWidth: '100%',
+                  width: 'max-content',
                   padding: '6px 10px',
                   fontSize: '.76rem',
                   pointerEvents: 'none',
-                  whiteSpace: 'nowrap',
                   boxShadow: 'var(--shadow-md, 0 4px 12px rgba(0,0,0,.15))',
                 }}
               >

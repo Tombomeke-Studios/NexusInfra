@@ -109,3 +109,16 @@ export function formatRate(kbps: number): string {
 export function formatMb(mb: number): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
+
+/**
+ * Where the hover read-out starts, in pixels from the plot's left edge: beside
+ * the line on the right when it fits, else on the left, else as far in as the
+ * plot allows. It must never stick out — on a phone the plot is barely wider
+ * than the read-out, and one that overhung the card made the whole page wider
+ * than the screen.
+ */
+export function readoutLeft(lineX: number, readoutWidth: number, plotWidth: number, gap = 8): number {
+  if (lineX + gap + readoutWidth <= plotWidth) return lineX + gap;
+  if (lineX - gap - readoutWidth >= 0) return lineX - gap - readoutWidth;
+  return Math.max(0, plotWidth - readoutWidth);
+}

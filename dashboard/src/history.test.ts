@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatMb, formatRate, gridValues, nearest, niceMax, pathOf, percentOf, segments, timeTicks } from './history';
+import { formatMb, formatRate, gridValues, nearest, niceMax, pathOf, percentOf, readoutLeft, segments, timeTicks } from './history';
 
 const MIN = 60_000;
 
@@ -76,5 +76,26 @@ describe('wording', () => {
     expect(formatRate(1536)).toBe('1.5 MB/s');
     expect(formatMb(512)).toBe('512 MB');
     expect(formatMb(3584)).toBe('3.5 GB');
+  });
+});
+
+describe('readoutLeft', () => {
+  it('sits right of the line when it fits there', () => {
+    expect(readoutLeft(20, 100, 300)).toBe(28);
+  });
+
+  it('moves left of the line when the right side is too narrow', () => {
+    expect(readoutLeft(250, 100, 300)).toBe(142);
+  });
+
+  it('stays inside the plot when neither side fits, as on a phone', () => {
+    // 260px plot, 216px read-out, line just left of the middle: the case that overflowed.
+    const left = readoutLeft(117, 216, 260);
+    expect(left).toBeGreaterThanOrEqual(0);
+    expect(left + 216).toBeLessThanOrEqual(260);
+  });
+
+  it('starts at the left edge when the read-out is wider than the plot', () => {
+    expect(readoutLeft(50, 400, 300)).toBe(0);
   });
 });
