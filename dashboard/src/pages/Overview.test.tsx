@@ -111,6 +111,31 @@ describe('Overview', () => {
     expect(screen.queryByText(/vCPU/)).not.toBeInTheDocument();
   });
 
+  it('shows a GPU meter per card, and the model on the spec line, only for a node with GPUs', async () => {
+    const gpus = [
+      { index: 0, name: 'NVIDIA GeForce GTX 1050', utilPercent: 7, memUsedMb: 379, memTotalMb: 2048 },
+      { index: 1, name: 'NVIDIA GeForce GTX 1050', utilPercent: 55, memUsedMb: 1024, memTotalMb: 2048 },
+    ];
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => (String(url).includes('/nodes') ? [{ ...(jsonFor(url) as object[])[0], gpus }] : jsonFor(url)),
+      } as Response)
+    );
+    render(<Overview />, { wrapper: MemoryRouter });
+    expect(await screen.findByText(/2×\sGTX\s1050/)).toBeInTheDocument();
+    expect(screen.getByText('Live GPU 0')).toBeInTheDocument();
+    expect(screen.getByText('7% · 379 MB / 2 GB')).toBeInTheDocument();
+    expect(screen.getByText('Live GPU 1')).toBeInTheDocument();
+  });
+
+  it('shows no GPU meter for a node without one', async () => {
+    render(<Overview />, { wrapper: MemoryRouter });
+    await screen.findByText('node-local');
+    expect(screen.queryByText(/Live GPU/)).not.toBeInTheDocument();
+  });
+
   // Maintenance used to be a useState in this component: the node was relabelled,
   // a toast claimed success, and the orchestrator kept placing servers there (#258).
   it('sends a real drain request when a node enters maintenance', async () => {

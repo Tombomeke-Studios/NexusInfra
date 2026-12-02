@@ -238,7 +238,7 @@ const pct = (v: number) => `${Math.round(v)}%`;
 const at = (p: { at: string }) => Date.parse(p.at);
 const bucketMsOf = (h: History<unknown>) => h.bucketMinutes * 60_000;
 
-/** A node's CPU and memory, as shares of the machine. */
+/** A node's CPU and memory, as shares of the machine — and its GPUs, when it has any. */
 export function NodeHistoryCard({ nodeId }: { nodeId: string }) {
   const [range, setRange] = useState<HistoryRange>('1h');
   const load = useCallback((r: HistoryRange) => getNodeHistory(nodeId, r), [nodeId]);
@@ -270,10 +270,37 @@ export function NodeHistoryCard({ nodeId }: { nodeId: string }) {
         },
       },
     ];
+    // A GPU chart only for a node that reported one in this range.
+    const gpu: ChartSeries[] = data.points.some((p) => p.gpuPercent != null || p.gpuMemUsedMb != null)
+      ? [
+          {
+            label: 'GPU',
+            color: 'var(--chart-series-1)',
+            points: data.points.map((p) => ({ t: at(p), v: p.gpuPercent })),
+            describe: (t) => {
+              const p = byTime.get(t);
+              return p?.gpuPercent != null ? pct(p.gpuPercent) : '—';
+            },
+          },
+          {
+            label: 'GPU memory',
+            color: 'var(--chart-series-2)',
+            points: data.points.map((p) => ({ t: at(p), v: p.gpuMemUsedMb == null ? null : percentOf(p.gpuMemUsedMb, p.gpuMemTotalMb) })),
+            describe: (t) => {
+              const p = byTime.get(t);
+              if (p?.gpuMemUsedMb == null) return '—';
+              const share = percentOf(p.gpuMemUsedMb, p.gpuMemTotalMb);
+              return `${share === null ? '' : `${pct(share)} · `}${formatMb(p.gpuMemUsedMb)}${p.gpuMemTotalMb ? ` / ${formatMb(p.gpuMemTotalMb)}` : ''}`;
+            },
+          },
+        ]
+      : [];
+    const props = { from: Date.parse(data.from), to: Date.parse(data.to), bucketMs: bucketMsOf(data), range, yMax: 100, axisLabel: pct };
     body = (
       <>
-        <HistoryChart title="CPU and memory" series={series} from={Date.parse(data.from)} to={Date.parse(data.to)} bucketMs={bucketMsOf(data)} range={range} yMax={100} axisLabel={pct} />
-        <HistoryTable series={series} range={range} />
+        <HistoryChart title="CPU and memory" series={series} {...props} />
+        {gpu.length > 0 && <HistoryChart title="GPU (all cards together)" series={gpu} {...props} />}
+        <HistoryTable series={[...series, ...gpu]} range={range} />
       </>
     );
   }

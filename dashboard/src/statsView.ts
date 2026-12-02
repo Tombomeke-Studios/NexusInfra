@@ -1,4 +1,5 @@
 import { formatBytes } from './format';
+import type { NodeGpu } from './api';
 
 // What the stat cards say, for a server (one Docker stats sample) and for a node
 // (its heartbeat). Pure, so the wording is tested without rendering.
@@ -100,6 +101,44 @@ export function committedCpu(cap: { cpuCoresCommitted: number; cpuCoresTotal: nu
 export function committedRam(cap: { ramCommittedMb: number; ramTotalMb: number | null }): string | null {
   if (!cap.ramTotalMb) return null;
   return `${formatBytes(cap.ramCommittedMb * MB)} / ${formatBytes(cap.ramTotalMb * MB)}`;
+}
+
+// ── GPUs ────────────────────────────────────────────────────────────────────
+
+/** "GTX 1050" for "NVIDIA GeForce GTX 1050": on a narrow card the vendor and brand say little. The full name stays in a tooltip. */
+export function shortGpuName(name: string): string {
+  return name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '') || name;
+}
+
+/** The node's cards in one phrase for its spec line: "GTX 1050", "2× RTX A4000", "GTX 1050 + RTX A4000". */
+export function gpuSummaryLabel(gpus: readonly NodeGpu[] | undefined): string | null {
+  if (!gpus?.length) return null;
+  const counts = new Map<string, number>();
+  for (const g of gpus) counts.set(shortGpuName(g.name), (counts.get(shortGpuName(g.name)) ?? 0) + 1);
+  return [...counts].map(([name, n]) => (n > 1 ? `${n}× ${name}` : name)).join(' + ');
+}
+
+/** "GPU" when the node has one card, "GPU 0", "GPU 1"… when it has several. */
+export function gpuLabel(gpu: NodeGpu, count: number): string {
+  return count > 1 ? `GPU ${gpu.index}` : 'GPU';
+}
+
+function gpuMemory(gpu: NodeGpu): string | null {
+  if (gpu.memUsedMb == null) return null;
+  return gpu.memTotalMb ? `${formatBytes(gpu.memUsedMb * MB)} / ${formatBytes(gpu.memTotalMb * MB)}` : formatBytes(gpu.memUsedMb * MB);
+}
+
+/** How busy the card is, with its memory and temperature underneath; unknown, never 0, when the driver did not say. */
+export function gpuCard(gpu: NodeGpu): StatCard {
+  const note = [shortGpuName(gpu.name), gpuMemory(gpu) && `${gpuMemory(gpu)} memory`, gpu.temperatureC != null ? `${Math.round(gpu.temperatureC)}\u00a0°C` : null]
+    .filter(Boolean)
+    .join(' · ');
+  return { value: gpu.utilPercent != null ? `${Math.round(gpu.utilPercent)}%` : '—', note };
+}
+
+/** One line for a meter: "7% · 379 MB / 2 GB". */
+export function gpuMeterText(gpu: NodeGpu): string {
+  return [gpu.utilPercent != null ? `${Math.round(gpu.utilPercent)}%` : '—', gpuMemory(gpu)].filter(Boolean).join(' · ');
 }
 
 export interface FleetMeter extends StatCard {
