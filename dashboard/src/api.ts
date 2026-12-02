@@ -1152,8 +1152,12 @@ export interface ServerDatabase {
   name: string;
   username: string;
   password: string;
+  /** How its server reaches it: its name on their private network, and the engine port (#490). */
   host: string;
   port: number;
+  /** Set only when an administrator exposed it on the node's LAN. */
+  lanHost: string | null;
+  lanPort: number | null;
   status: string;
   createdAt: string;
 }
@@ -1162,8 +1166,9 @@ export function listDatabases(id: string): Promise<ServerDatabase[]> {
   return request(`/deployments/${id}/databases`);
 }
 
-export function createDatabase(id: string, engine: DatabaseEngine): Promise<ServerDatabase> {
-  return request(`/deployments/${id}/databases`, { method: 'POST', body: JSON.stringify({ engine }) });
+/** `expose` also publishes it on the node's LAN address — platform administrators only (#490). */
+export function createDatabase(id: string, engine: DatabaseEngine, options: { expose?: boolean } = {}): Promise<ServerDatabase> {
+  return request(`/deployments/${id}/databases`, { method: 'POST', body: JSON.stringify({ engine, ...(options.expose ? { expose: true } : {}) }) });
 }
 
 export function deleteDatabase(id: string, dbId: string): Promise<void> {

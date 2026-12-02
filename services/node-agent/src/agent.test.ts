@@ -58,6 +58,12 @@ class FakeRuntime implements ContainerRuntime {
   async purgeDeployment(): Promise<{ containers: number; volumes: number }> {
     return { containers: 0, volumes: 0 };
   }
+  async startDatabase(): Promise<string> {
+    return 'db';
+  }
+  async removeDatabase(): Promise<'removed'> {
+    return 'removed';
+  }
   async restart(containerId: string): Promise<void> {
     this.calls.push(`restart:${containerId}`);
     if (this.failOn === 'restart') throw new Error('restart failed');

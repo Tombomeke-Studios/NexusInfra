@@ -2,7 +2,7 @@ import { Router, raw, type Request, type Response } from 'express';
 import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, publishRabbitEvent, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
-import { generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
+import { canExposeDatabases, generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
 import { isValidCron, isValidTimeZone } from './cron.js';
 import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
@@ -136,8 +136,19 @@ export type SelectNodeFn = (nodes: NodeRecord[], now: number) => NodeRecord | nu
 
 // Each of these talks to a specific node's agent, so they take that node's
 // `agentUrl` — resolved from the owning deployment (#171).
-/** Provisions a database container on the owning Node Agent; returns its id + host port. */
-export type ProvisionDatabaseFn = (req: { agentUrl: string; engine: string; name: string; username: string; password: string }) => Promise<{ containerId: string; port: number }>;
+/**
+ * Provisions a database container on the owning Node Agent (#109, #490). Returns
+ * how its server reaches it (`host`, `port`) and, when exposed, its LAN address.
+ */
+export type ProvisionDatabaseFn = (req: {
+  agentUrl: string;
+  engine: string;
+  name: string;
+  username: string;
+  password: string;
+  deploymentId: string;
+  expose: boolean;
+}) => Promise<{ containerId: string; host: string; port: number; lan: { host: string; port: number } | null }>;
 export type DeprovisionDatabaseFn = (agentUrl: string, containerId: string) => Promise<void>;
 
 /** Snapshot / restore / delete a container backup on the owning Node Agent. */
@@ -258,11 +269,13 @@ const defaultProvisionDatabase: ProvisionDatabaseFn = async ({ agentUrl, ...spec
     body: JSON.stringify(spec),
   });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? 'database provisioning failed');
-  return (await r.json()) as { containerId: string; port: number };
+  return (await r.json()) as { containerId: string; host: string; port: number; lan: { host: string; port: number } | null };
 };
 
 const defaultDeprovisionDatabase: DeprovisionDatabaseFn = async (agentUrl, containerId) => {
-  await agentFetch(`${agentUrl}/databases/${containerId}`, { method: 'DELETE' });
+  const r = await agentFetch(`${agentUrl}/databases/${encodeURIComponent(containerId)}`, { method: 'DELETE' });
+  // Not a database there any more is what the caller wanted; anything else failed.
+  if (!r.ok && r.status !== 404) throw new Error((await r.json().catch(() => ({}))).error ?? `the node refused (${r.status})`);
 };
 
 const defaultPurgeDeploymentData: PurgeDeploymentDataFn = async (agentUrl, deploymentId) => {
@@ -323,8 +336,6 @@ const defaultMigrationTransport: MigrationTransport = {
     await defaultPurgeDeploymentData(agentUrl, deploymentId);
   },
 };
-
-const DB_PUBLIC_HOST = process.env.DATABASE_PUBLIC_HOST || 'localhost';
 
 const defaultSnapshotBackup: SnapshotBackupFn = async ({ agentUrl, ...spec }) => {
   const r = await agentFetch(`${agentUrl}/backups`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(spec) });
@@ -1441,6 +1452,12 @@ export function createApiRouter(deps: ApiDeps): Router {
 
     const engine = (req.body ?? {}).engine;
     if (!isDatabaseEngine(engine)) return res.status(400).json({ error: 'engine must be mysql, mariadb or postgres' });
+    // Reachable from its own server only, unless an administrator also exposes it
+    // on the node's LAN (#490). Managing the server's databases is not enough.
+    const expose = (req.body ?? {}).expose === true;
+    if (expose && !canExposeDatabases(principalOf(req))) {
+      return res.status(403).json({ error: 'only a platform administrator may expose a database on the LAN' });
+    }
 
     // Enforce the plan's database quota across all of the user's servers (hosted).
     const userDeployments = (await repo.listDeployments()).filter((d) => d.userId === detail.userId);
@@ -1452,15 +1469,23 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
 
     const existing = await repo.listDatabases(detail.id);
-    const creds = generateDatabaseCredentials(detail.name, existing.length + 1);
+    const creds = generateDatabaseCredentials(detail.name, existing.map((d) => d.name));
     try {
-      const { containerId, port } = await provisionDatabase({ agentUrl: await agentUrlFor(detail.nodeId), engine, ...creds });
+      const { containerId, host, port, lan } = await provisionDatabase({
+        agentUrl: await agentUrlFor(detail.nodeId),
+        engine,
+        ...creds,
+        deploymentId: detail.id,
+        expose,
+      });
       const db = await repo.createDatabase({
         deploymentId: detail.id,
         engine,
         ...creds,
-        host: DB_PUBLIC_HOST,
+        host,
         port,
+        lanHost: lan?.host ?? null,
+        lanPort: lan?.port ?? null,
         containerId,
       });
       return res.status(201).json(db);

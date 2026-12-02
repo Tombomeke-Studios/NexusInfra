@@ -14,6 +14,7 @@ import { collectDisk, resolveDiskPath, type DiskPathChoice } from './disk.js';
 import { publishPorts } from './ports.js';
 import { digestOf, type ImageFacts } from './images.js';
 import { DEPLOYMENT_LABEL, pathsToPersist, volumeMounts, volumeNameFor, type VolumeMount } from './volumes.js';
+import { DATABASE_LABEL, serverNetworkFor, type DatabaseSpec } from './databases.js';
 import type { TerminalSession } from './terminal.js';
 import type { ContainerEvent } from './agent.js';
 import { createCpuSampler } from './cpuLoad.js';
@@ -67,6 +68,17 @@ export interface ContainerRuntime {
    * deleted server. Never touches a bind-mounted host directory.
    */
   purgeDeployment(deploymentId: string): Promise<{ containers: number; volumes: number }>;
+  // ── Managed databases (#109, #490) ───────────────────────────────────────────
+  /**
+   * Start a database on its server's private network (created on first use), with
+   * its data in a named volume, and connect the server's container to it.
+   */
+  startDatabase(spec: DatabaseSpec): Promise<string>;
+  /**
+   * Remove a database container and its data; the server's network goes with its
+   * last database. `not-a-database` for any other container, which is left alone.
+   */
+  removeDatabase(containerId: string): Promise<'removed' | 'not-a-database'>;
   // ── Migration (#234) — a server's volumes, moved as tar streams ────────────
   /** The data volumes this node holds for one server. */
   listDeploymentVolumes(deploymentId: string): Promise<{ name: string; path: string }[]>;
@@ -237,8 +249,106 @@ export class DockerodeRuntime implements ContainerRuntime {
       },
     });
 
+    // A server with databases shares a private network with them (#490). Joined
+    // before it starts, so the first thing it does can already reach them.
+    if (spec.deploymentId) await this.joinServerNetwork(container.id, spec.deploymentId);
+
     await container.start();
     return container.id;
+  }
+
+  /** Connect a server's container to its database network, when it has one. */
+  private async joinServerNetwork(containerId: string, deploymentId: string): Promise<void> {
+    const network = this.docker.getNetwork(serverNetworkFor(deploymentId));
+    // Asked first, not inferred from connect's 404: Docker accepts a connect to a
+    // missing network for a container that is created but not started, and the
+    // start then fails — every server without a database would not start.
+    if (!(await network.inspect().catch(() => null))) return;
+    try {
+      await network.connect({ Container: containerId });
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode;
+      // 404: the network went in the meantime. 403/409: already connected.
+      if (status === 404 || status === 403 || status === 409) return;
+      // Said, not thrown: the server itself is fine, only its databases are out of reach.
+      console.warn(`[node-agent] could not connect ${containerId.slice(0, 12)} to its database network: ${(err as Error).message}`);
+    }
+  }
+
+  async startDatabase(spec: DatabaseSpec): Promise<string> {
+    await this.ensureImage(spec.image);
+    const labels = { [MANAGED_LABEL]: 'true', [DATABASE_LABEL]: spec.deploymentId };
+
+    const existingNetwork = await this.docker.getNetwork(spec.network).inspect().catch(() => null);
+    if (!existingNetwork) await this.docker.createNetwork({ Name: spec.network, Driver: 'bridge', Labels: labels });
+    // Docker hands back the existing volume for a name it already has, which is
+    // how a re-provisioned database finds its data.
+    await this.docker.createVolume({ Name: spec.volume, Labels: labels });
+
+    // Its own leftover only: the name carries the server id (#490).
+    await this.removeByName(spec.containerName);
+    const port = `${spec.containerPort}/tcp`;
+    const logConfig = await this.gameLogConfig();
+    const container = await this.docker.createContainer({
+      Image: spec.image,
+      name: spec.containerName,
+      Env: Object.entries(spec.env).map(([k, v]) => `${k}=${v}`),
+      Labels: labels,
+      ...(spec.expose ? { ExposedPorts: { [port]: {} } } : {}),
+      HostConfig: {
+        NetworkMode: spec.network,
+        RestartPolicy: { Name: 'unless-stopped' },
+        Mounts: [{ Type: 'volume', Source: spec.volume, Target: spec.dataDir }],
+        // Exposed on the one address the node allows, never on every interface.
+        ...(spec.expose ? { PortBindings: { [port]: [{ HostIp: spec.expose.address, HostPort: String(spec.expose.hostPort) }] } } : {}),
+        ...(logConfig ? { LogConfig: logConfig } : {}),
+      },
+      NetworkingConfig: { EndpointsConfig: { [spec.network]: { Aliases: [spec.alias] } } },
+    });
+    try {
+      await container.start();
+    } catch (err) {
+      await container.remove({ force: true }).catch(() => undefined);
+      throw err;
+    }
+
+    // A server that is already running joins now; one started later joins in start().
+    const servers = await this.docker.listContainers({ all: true, filters: { label: [`${DEPLOYMENT_LABEL}=${spec.deploymentId}`] } });
+    for (const s of servers) {
+      if (!s.NetworkSettings?.Networks?.[spec.network]) await this.joinServerNetwork(s.Id, spec.deploymentId);
+    }
+    return container.id;
+  }
+
+  async removeDatabase(containerId: string): Promise<'removed' | 'not-a-database'> {
+    const info = await this.docker.getContainer(containerId).inspect().catch((err: { statusCode?: number }) => {
+      if (err.statusCode === 404) return null;
+      throw err;
+    });
+    // Already gone counts as removed: the orchestrator is only dropping its record.
+    if (!info) return 'removed';
+    const labels = info.Config?.Labels ?? {};
+    const deploymentId = labels[DATABASE_LABEL];
+    // A database from before #490 has no database label, only the managed label and its name.
+    const legacy = !deploymentId && labels[MANAGED_LABEL] === 'true' && info.Name?.startsWith('/nexusinfra-db-');
+    if (!deploymentId && !legacy) return 'not-a-database';
+
+    const volumes = (info.Mounts ?? []).filter((m) => m.Type === 'volume' && m.Name).map((m) => m.Name as string);
+    await this.docker.getContainer(containerId).remove({ force: true });
+    for (const v of volumes) await this.docker.getVolume(v).remove().catch(() => undefined);
+    if (deploymentId) await this.removeServerNetworkIfUnused(deploymentId);
+    return 'removed';
+  }
+
+  /** Drop a server's database network once it holds no database. */
+  private async removeServerNetworkIfUnused(deploymentId: string): Promise<void> {
+    const left = await this.docker.listContainers({ all: true, filters: { label: [`${DATABASE_LABEL}=${deploymentId}`] } });
+    if (left.length) return;
+    const network = this.docker.getNetwork(serverNetworkFor(deploymentId));
+    const info = await network.inspect().catch(() => null);
+    if (!info) return;
+    for (const id of Object.keys(info.Containers ?? {})) await network.disconnect({ Container: id, Force: true }).catch(() => undefined);
+    await network.remove().catch(() => undefined);
   }
 
   /**
@@ -309,6 +419,8 @@ export class DockerodeRuntime implements ContainerRuntime {
             const containerId = e.Actor?.ID ?? e.id;
             if ((action !== 'die' && action !== 'start') || !containerId) continue;
             const attrs = e.Actor?.Attributes ?? {};
+            // A database is not a server: its stopping is not the server crashing.
+            if (attrs[DATABASE_LABEL]) continue;
             onEvent({
               action,
               containerId,
@@ -390,9 +502,18 @@ export class DockerodeRuntime implements ContainerRuntime {
     const containers = await this.docker.listContainers({ all: true, filters: { label: [filter] } });
     for (const c of containers) await this.docker.getContainer(c.Id).remove({ force: true });
 
+    // Its databases and their network too (#490). The orchestrator removes each
+    // database first; this catches any it could not.
+    const dbFilter = `${DATABASE_LABEL}=${deploymentId}`;
+    const databases = await this.docker.listContainers({ all: true, filters: { label: [dbFilter] } });
+    for (const c of databases) await this.docker.getContainer(c.Id).remove({ force: true });
+    await this.removeServerNetworkIfUnused(deploymentId);
+
     const { Volumes } = await this.docker.listVolumes({ filters: { label: [filter] } });
-    for (const v of Volumes ?? []) await this.docker.getVolume(v.Name).remove();
-    return { containers: containers.length, volumes: (Volumes ?? []).length };
+    const { Volumes: dbVolumes } = await this.docker.listVolumes({ filters: { label: [dbFilter] } });
+    const all = [...(Volumes ?? []), ...(dbVolumes ?? [])];
+    for (const v of all) await this.docker.getVolume(v.Name).remove();
+    return { containers: containers.length + databases.length, volumes: all.length };
   }
 
   async listManaged(): Promise<{ containerId: string; running: boolean }[]> {

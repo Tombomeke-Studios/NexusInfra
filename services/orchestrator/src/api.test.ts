@@ -913,20 +913,21 @@ describe('deployment API', () => {
 
   it('provisions, lists and deletes a managed database', async () => {
     // Wire a fake provisioner/deprovisioner so no node agent is needed.
-    const provisioned: Array<{ engine: string; name: string }> = [];
+    const provisioned: Array<{ engine: string; name: string; deploymentId: string; expose: boolean }> = [];
     const deprovisioned: string[] = [];
     const dbApp = express();
     dbApp.use(express.json());
 
-    dbApp.use(asPrincipal());
+    // A platform administrator: exposing on the LAN is theirs alone (#490).
+    dbApp.use(asPrincipal({ id: OWNER.id, platformRole: 'admin' }));
     dbApp.use(
       createApiRouter({
         repo,
         checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
         publish: async (key, envelope) => (published.push({ key, envelope }), true),
         provisionDatabase: async (req) => {
-          provisioned.push({ engine: req.engine, name: req.name });
-          return { containerId: 'db-c1', port: 33060 };
+          provisioned.push({ engine: req.engine, name: req.name, deploymentId: req.deploymentId, expose: req.expose });
+          return { containerId: `db-c${provisioned.length}`, host: req.name, port: 3306, lan: req.expose ? { host: '192.168.0.229', port: 31000 } : null };
         },
         deprovisionDatabase: async (_agentUrl, id) => void deprovisioned.push(id),
       })
@@ -940,17 +941,55 @@ describe('deployment API', () => {
     expect(make.status).toBe(201);
     expect(make.body.engine).toBe('mysql');
     expect(make.body.name).toBe('my_app_db1');
-    expect(make.body.host).toBe('localhost');
-    expect(make.body.port).toBe(33060);
-    expect(provisioned).toEqual([{ engine: 'mysql', name: 'my_app_db1' }]);
+    // Reached from its server by name, on their private network (#490) — not on a host port.
+    expect(make.body.host).toBe('my_app_db1');
+    expect(make.body.port).toBe(3306);
+    expect(make.body.lanHost).toBeNull();
+    expect(make.body.lanPort).toBeNull();
+    expect(provisioned).toEqual([{ engine: 'mysql', name: 'my_app_db1', deploymentId: created.body.id, expose: false }]);
+
+    // An administrator may also expose it on the node's LAN.
+    const exposed = await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql', expose: true });
+    expect(exposed.status).toBe(201);
+    expect(exposed.body).toMatchObject({ name: 'my_app_db2', lanHost: '192.168.0.229', lanPort: 31000 });
 
     const list = await request(dbApp).get(`/deployments/${created.body.id}/databases`);
-    expect(list.body).toHaveLength(1);
+    expect(list.body).toHaveLength(2);
 
     const del = await request(dbApp).delete(`/deployments/${created.body.id}/databases/${make.body.id}`);
     expect(del.status).toBe(204);
     expect(deprovisioned).toEqual(['db-c1']);
-    expect((await request(dbApp).get(`/deployments/${created.body.id}/databases`)).body).toEqual([]);
+    expect((await request(dbApp).get(`/deployments/${created.body.id}/databases`)).body).toHaveLength(1);
+
+    // The first one is gone, the second remains: the next must not be a second db2 (#490).
+    const again = await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'postgres' });
+    expect(again.body.name).toBe('my_app_db3');
+  });
+
+  it('lets only a platform administrator expose a database on the LAN (#490)', async () => {
+    const provisioned: boolean[] = [];
+    const userApp = express();
+    userApp.use(express.json());
+    userApp.use(asPrincipal({ id: 'plain-user', platformRole: 'user' }));
+    userApp.use(
+      createApiRouter({
+        repo,
+        checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
+        publish: async () => true,
+        provisionDatabase: async (req) => (provisioned.push(req.expose), { containerId: 'db-x', host: req.name, port: 5432, lan: null }),
+      })
+    );
+    await seedHealthyNode(repo);
+    const created = await request(userApp).post('/deployments').send({ name: 'mine', dockerImage: 'nginx' });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'running', containerId: 'abc', nodeId: 'node-local' });
+
+    const refused = await request(userApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'postgres', expose: true });
+    expect(refused.status).toBe(403);
+    expect(provisioned).toEqual([]);
+
+    // Their own server's database, reachable from that server, is still theirs to make.
+    expect((await request(userApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'postgres' })).status).toBe(201);
+    expect(provisioned).toEqual([false]);
   });
 
   it('rejects a database on a stopped deployment or with a bad engine', async () => {
@@ -1589,7 +1628,7 @@ describe('plan quota enforcement (#148)', () => {
     app.use(express.json());
 
     app.use(asPrincipal());
-    app.use(createApiRouter({ repo, publish: async () => true, checkQuota, getEntitlements: noPlan, getStanding: noStanding, provisionDatabase: async () => ({ containerId: 'db-c', port: 5432 }) }));
+    app.use(createApiRouter({ repo, publish: async () => true, checkQuota, getEntitlements: noPlan, getStanding: noStanding, provisionDatabase: async (req) => ({ containerId: 'db-c', host: req.name, port: 5432, lan: null }) }));
     return app;
   }
 
@@ -1647,7 +1686,7 @@ describe('multi-node agent routing (#171)', () => {
         repo,
         checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
         publish: async () => true,
-        provisionDatabase: async (req) => (calls.push(req.agentUrl), { containerId: 'db-1', port: 5432 }),
+        provisionDatabase: async (req) => (calls.push(req.agentUrl), { containerId: 'db-1', host: req.name, port: 5432, lan: null }),
         snapshotBackup: async (req) => (calls.push(req.agentUrl), { ref: 'bk', sizeBytes: 1, path: '/data' }),
       })
     );

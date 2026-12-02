@@ -244,7 +244,9 @@ model ServerBackup {
 }
 
 // A managed database provisioned for a server: its own engine container with
-// generated credentials, started by the owning node agent (#109).
+// generated credentials, started by the owning node agent (#109). `host`/`port`
+// are how the server reaches it on their private network (#490); `lanHost`/
+// `lanPort` are set only when it is also exposed on the node's LAN address.
 model ServerDatabase {
   id           String     @id
   deployment   Deployment @relation(fields: [deploymentId], references: [id])
@@ -255,6 +257,8 @@ model ServerDatabase {
   password     String
   host         String
   port         Int
+  lanHost      String?
+  lanPort      Int?
   containerId  String?
   status       String     @default("running")
   createdAt    DateTime   @default(now())

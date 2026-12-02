@@ -69,6 +69,7 @@ import {
   type SubuserRole,
   ApiError,
 } from '../api';
+import { isLegacyDatabase, lanConnection, serverConnection } from '../databaseView';
 import { StatusBadge } from '../components/StatusBadge';
 import { cpuCard, memoryCard, networkCard } from '../statsView';
 import { ScheduleForm, type NewSchedule } from '../components/ScheduleForm';
@@ -741,6 +742,10 @@ function DatabasesTab({ id, running }: { id: string; running: boolean }) {
   const { confirm } = useDialog();
   const [dbs, setDbs] = useState<ServerDatabase[]>([]);
   const [engine, setEngine] = useState<DatabaseEngine>('mysql');
+  // Exposing on the LAN is for platform administrators (#490); the API decides,
+  // this only keeps the option away from people it would refuse.
+  const [admin, setAdmin] = useState(false);
+  const [expose, setExpose] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -757,10 +762,16 @@ function DatabasesTab({ id, running }: { id: string; running: boolean }) {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    void getCurrentUser()
+      .then((me) => setAdmin(me.platformRole === 'admin' || me.platformRole === 'owner'))
+      .catch(() => undefined);
+  }, []);
+
   const create = async () => {
     setBusy(true);
     try {
-      const db = await createDatabase(id, engine);
+      const db = await createDatabase(id, engine, { expose: admin && expose });
       toast(`Database ${db.name} provisioned`, 'success', 'Database');
       await load();
     } catch (e) {
@@ -790,7 +801,7 @@ function DatabasesTab({ id, running }: { id: string; running: boolean }) {
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
-        <strong style={{ fontSize: '.92rem' }}>Databases<InfoHint text="Each database is its own engine container with generated credentials. MySQL/MariaDB are interchangeable SQL engines; Postgres is a more advanced SQL engine. Pick one, then connect with the host, port and password shown." label="Databases help" /></strong>
+        <strong style={{ fontSize: '.92rem' }}>Databases<InfoHint text="Each database is its own engine container with generated credentials, on a network it shares with this server only. The server connects with the host, port and password shown — the host is the database's name. MySQL/MariaDB are interchangeable SQL engines; Postgres is a more advanced SQL engine." label="Databases help" /></strong>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', gap: 6 }}>
             {DB_ENGINES.map((e) => (
@@ -799,6 +810,16 @@ function DatabasesTab({ id, running }: { id: string; running: boolean }) {
               </button>
             ))}
           </div>
+          {admin && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '.82rem' }}>
+              <input type="checkbox" checked={expose} onChange={(e) => setExpose(e.target.checked)} />
+              Also on the LAN
+              <InfoHint
+                text="Also publish it on a port of the node's LAN address, for a desktop tool. Only the address the node allows (DATABASE_EXPOSE_ADDRESS on its node agent); a node without one refuses. A router that forwards that port would make it public."
+                label="LAN exposure help"
+              />
+            </label>
+          )}
           <button className="btn btn--primary btn--sm" data-ripple data-burst="primary" onClick={create} disabled={busy || !running} title={running ? '' : 'Start the server first'}>
             {busy ? 'Provisioning…' : 'New database'}
           </button>
@@ -812,8 +833,19 @@ function DatabasesTab({ id, running }: { id: string; running: boolean }) {
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="mono" style={{ fontSize: '.86rem', fontWeight: 600 }}>{db.name} <span className="badge badge--info" style={{ marginLeft: 6 }}>{db.engine}</span></div>
               <div className="mono subtle" style={{ fontSize: '.78rem', marginTop: 3, wordBreak: 'break-all' }}>
-                {db.username}@{db.host}:{db.port} · pw {db.password}
+                {serverConnection(db)} · pw {db.password}
               </div>
+              {lanConnection(db) && (
+                <div className="subtle" style={{ fontSize: '.78rem', marginTop: 3 }}>
+                  On the LAN: <span className="mono">{lanConnection(db)}</span>
+                </div>
+              )}
+              {isLegacyDatabase(db) && (
+                <p role="note" className="alert alert--error" style={{ margin: '8px 0 0', fontSize: '.8rem' }}>
+                  Made before databases got their own network: its port is open on every interface of the node, and this
+                  server cannot reach it at the address above. Copy its data out (a dump), delete it, and create a new one.
+                </p>
+              )}
             </div>
             <button className="icon-btn" data-ripple aria-label={`Delete ${db.name}`} onClick={() => remove(db)}>🗑</button>
           </div>

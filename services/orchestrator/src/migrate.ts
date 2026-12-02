@@ -55,6 +55,11 @@ export async function planMigration(deps: MigrationDeps, deploymentId: string, t
   if (config.dataPath) {
     return { ok: false, status: 409, error: `this server runs on an imported directory (${config.dataPath}) that exists only on its node, and cannot be moved` };
   }
+  // Its databases stay on its node and are reachable only on that node's network
+  // (#490), so a moved server would start without them.
+  if ((await repo.listDatabases(deploymentId)).length) {
+    return { ok: false, status: 409, error: 'this server has databases, which cannot be moved with it yet — delete them first' };
+  }
 
   const nodes = await repo.listNodes();
   const target = nodes.find((n) => n.id === targetNodeId);

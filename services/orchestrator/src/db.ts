@@ -291,6 +291,8 @@ function toDatabaseRecord(d: PrismaDatabase): ServerDatabaseRecord {
     password: d.password,
     host: d.host,
     port: d.port,
+    lanHost: d.lanHost,
+    lanPort: d.lanPort,
     containerId: d.containerId,
     status: d.status,
     createdAt: d.createdAt.toISOString(),

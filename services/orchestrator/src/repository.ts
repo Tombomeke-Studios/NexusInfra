@@ -613,6 +613,8 @@ export class InMemoryRepository implements Repository {
       password: input.password,
       host: input.host,
       port: input.port,
+      lanHost: input.lanHost,
+      lanPort: input.lanPort,
       containerId: input.containerId,
       status: 'running',
       createdAt: new Date().toISOString(),
