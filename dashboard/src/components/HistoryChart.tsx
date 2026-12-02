@@ -279,7 +279,8 @@ export function NodeHistoryCard({ nodeId }: { nodeId: string }) {
             points: data.points.map((p) => ({ t: at(p), v: p.gpuPercent })),
             describe: (t) => {
               const p = byTime.get(t);
-              return p?.gpuPercent != null ? pct(p.gpuPercent) : '—';
+              // The title stays short for a phone; the read-out says what the figure covers.
+              return p?.gpuPercent != null ? `${pct(p.gpuPercent)} (all cards)` : '—';
             },
           },
           {
@@ -299,7 +300,7 @@ export function NodeHistoryCard({ nodeId }: { nodeId: string }) {
     body = (
       <>
         <HistoryChart title="CPU and memory" series={series} {...props} />
-        {gpu.length > 0 && <HistoryChart title="GPU (all cards together)" series={gpu} {...props} />}
+        {gpu.length > 0 && <HistoryChart title="GPU" series={gpu} {...props} />}
         <HistoryTable series={[...series, ...gpu]} range={range} />
       </>
     );

@@ -258,9 +258,9 @@ describe('NodeDetail resource history', () => {
   it('charts the GPUs of a node with one: utilisation and memory', async () => {
     const { default: userEvent } = await import('@testing-library/user-event');
     stub('admin', true);
-    expect(await screen.findByRole('img', { name: /GPU \(all cards together\), past hour/ })).toBeInTheDocument();
+    expect(await screen.findByRole('img', { name: /^GPU, past hour/ })).toBeInTheDocument();
     await userEvent.click(screen.getByText('Show as table'));
-    expect(screen.getByText('30%')).toBeInTheDocument();
+    expect(screen.getByText('30% (all cards)')).toBeInTheDocument();
     expect(screen.getByText('50% · 1.0 GB / 2.0 GB')).toBeInTheDocument();
   });
 
