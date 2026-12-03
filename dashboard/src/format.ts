@@ -41,7 +41,17 @@ export function formatLimits(limits: ResourceLimits | undefined): string {
  */
 export function isGameServer(d: { type: string; dockerImage: string }): boolean {
   if (d.type === 'game' || d.dockerImage.startsWith('nexusinfra/')) return true;
-  return Boolean(d.type) && d.type !== 'app' && d.type !== 'generic';
+  // `app:<id>` is a server made from the app catalogue — WordPress, a website.
+  return Boolean(d.type) && d.type !== 'app' && d.type !== 'generic' && !d.type.startsWith('app:');
+}
+
+/** The website kinds of the app catalogue; everything else from it is an app. */
+const WEBSITE_TYPES = new Set(['app:static-site', 'app:php-site']);
+
+/** What the server list calls a server: a game, a website or an app. */
+export function serverKind(d: { type: string; dockerImage: string }): 'game' | 'website' | 'app' {
+  if (WEBSITE_TYPES.has(d.type)) return 'website';
+  return isGameServer(d) ? 'game' : 'app';
 }
 
 /**
