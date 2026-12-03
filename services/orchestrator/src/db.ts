@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { assertMigrated, isPostgresUrl, migrationsDirFor, shippedMigrations, type AppliedMigration } from 'shared';
 import { parseRetention, type BackupRetention } from './retention.js';
 import { PortConflictError } from './portPool.js';
+import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
   DeploymentDetail,
@@ -196,12 +197,29 @@ function toApiTokenRecord(t: {
   };
 }
 
+/** A node's stored LAN ranges; anything unreadable counts as unset, which is the private ranges. */
+function parseLanRanges(raw: string | null): string[] | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as unknown;
+    return Array.isArray(value) && value.every((v) => typeof v === 'string') ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
+  return { id: r.id, deploymentId: r.deploymentId, domain: r.domain, containerPort: r.containerPort, lanOnly: r.lanOnly, createdBy: r.createdBy, createdAt: r.createdAt.toISOString() };
+}
+
 function toNodeRecord(n: PrismaNode): NodeRecord {
   return {
     maintenance: n.maintenance,
     portRangeStart: n.portRangeStart ?? null,
     portRangeEnd: n.portRangeEnd ?? null,
     connection: n.connection === 'outbound' ? 'outbound' : 'direct',
+    proxyEnabled: n.proxyEnabled,
+    proxyLanRanges: parseLanRanges(n.proxyLanRanges),
     cpuCores: n.cpuCores,
     id: n.id,
     name: n.name,
@@ -672,6 +690,8 @@ export class PrismaRepository implements Repository {
         portRangeStart: input.portRange?.start ?? null,
         portRangeEnd: input.portRange?.end ?? null,
         connection: input.connection ?? 'direct',
+        proxyEnabled: input.proxyEnabled ?? false,
+        proxyLanRanges: input.proxyLanRanges ? JSON.stringify(input.proxyLanRanges) : null,
         // Registered-but-unseen → epoch so it reads offline until its agent beats.
         lastHeartbeat: new Date(0),
       },
@@ -681,6 +701,8 @@ export class PrismaRepository implements Repository {
         ...(input.agentUrl !== undefined ? { agentUrl: input.agentUrl } : {}),
         ...(input.maintenance !== undefined ? { maintenance: input.maintenance } : {}),
         ...(input.connection !== undefined ? { connection: input.connection } : {}),
+        ...(input.proxyEnabled !== undefined ? { proxyEnabled: input.proxyEnabled } : {}),
+        ...(input.proxyLanRanges !== undefined ? { proxyLanRanges: input.proxyLanRanges ? JSON.stringify(input.proxyLanRanges) : null } : {}),
         ...(input.portRange !== undefined
           ? { portRangeStart: input.portRange?.start ?? null, portRangeEnd: input.portRange?.end ?? null }
           : {}),
@@ -930,6 +952,7 @@ export class PrismaRepository implements Repository {
       this.client.serverSubuser.deleteMany({ where: { deploymentId: id } }),
       this.client.portAllocation.deleteMany({ where: { deploymentId: id } }),
       this.client.serverSample.deleteMany({ where: { deploymentId: id } }),
+      this.client.proxyRoute.deleteMany({ where: { deploymentId: id } }),
       this.client.deployment.delete({ where: { id } }),
     ]);
     await this.client.serverConfig.delete({ where: { id: deployment.serverConfigId } }).catch(() => {
@@ -954,6 +977,29 @@ export class PrismaRepository implements Repository {
 
   async deleteDatabase(id: string): Promise<void> {
     await this.client.serverDatabase.delete({ where: { id } });
+  }
+
+  async createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord> {
+    try {
+      return toProxyRouteRecord(await this.client.proxyRoute.create({ data: { id: randomUUID(), ...input } }));
+    } catch (err) {
+      // The unique index on the domain is the real guard: two administrators
+      // adding the same domain at once both pass any check made before this.
+      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain);
+      throw err;
+    }
+  }
+
+  async listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]> {
+    const rows = await this.client.proxyRoute.findMany({
+      where: deploymentId === undefined ? {} : { deploymentId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(toProxyRouteRecord);
+  }
+
+  async deleteProxyRoute(id: string): Promise<void> {
+    await this.client.proxyRoute.deleteMany({ where: { id } });
   }
 
   async createNotificationChannel(input: Omit<NotificationChannelRecord, 'id' | 'lastDeliveryAt' | 'lastError' | 'createdAt'>): Promise<NotificationChannelRecord> {

@@ -496,6 +496,35 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   database. It should be encrypted at rest (the `FINVAULT_MESSAGE_KEY` primitives already exist) or
   vaulted before production — tracked with the auth/secrets hardening (#21).
 
+## The built-in reverse proxy
+
+- **One Traefik per node, run by the agent, with as little as Traefik can have.** No Docker socket,
+  no API or dashboard, no Docker provider; it runs as `nobody` with every capability dropped,
+  `no-new-privileges` and a read-only filesystem, on unprivileged ports inside the container. The
+  agent writes its routes into a file on a named volume — the only way to change what it does. It
+  never talks to the orchestrator, so no node holds a credential for the control plane. (A hand-built
+  Traefik with `api.insecure` and the socket mounted is an open dashboard on the LAN and root on the host.)
+- **A routed server shares a network with Traefik and nothing else** (`nexusinfra-proxy-<id>`): not
+  the server's database network, where Traefik would reach the database, and not one network for every
+  routed server, where they would reach each other (checked against real Docker).
+- **Who may add a domain:** platform administrators only, for now — a domain is a name on the
+  internet, and delegating zones belongs to custom roles later. A domain is unique on the platform.
+  It is checked strictly (lower-case ASCII labels, no wildcard, no address) by the orchestrator and
+  again by the agent, because it is written into a Traefik rule between backticks: a looser check
+  is a way to write a rule of one's own. A lookalike Unicode name has to be entered as `xn--`.
+- **LAN only is by the connection's source address**, never `X-Forwarded-For`. It relies on Docker
+  keeping the client's address on a published port, which it does with its default iptables NAT.
+  With `userland-proxy` forced or rootless Docker every client arrives as the Docker gateway — an
+  address inside the private ranges — and LAN only would let everyone through. New routes are LAN only
+  unless an administrator unticks it.
+- **Headers that alias Traefik's** (`X_Forwarded_For` for `X-Forwarded-For`) are dropped
+  (`aliasHeadersStrategy=delete`): PHP, nginx and CGI read them as the real one, so a client could
+  spoof what Traefik sets.
+- Traefik waits 10 s to reach a server and 600 s for its headers; by default it waited forever, and a
+  request to a server whose network had just gone never ended.
+- **Known gap:** HTTPS answers with Traefik's self-signed certificate. Certificates (Let's Encrypt over
+  HTTP and over Cloudflare DNS) are the next step.
+
 ## Backups (#110)
 
 - A backup is a tar the agent writes under an **opaque, filesystem-safe ref** (validated so a crafted

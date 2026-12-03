@@ -774,6 +774,31 @@ administrator, `502` if provisioning on the agent fails (including a node withou
 | `POST /deployments/:id/databases` | Provision one — body `{ engine: 'mysql'\|'mariadb'\|'postgres', expose?: true }` → `201` with `{ name, username, password, host, port, lanHost, lanPort, … }` |
 | `DELETE /deployments/:id/databases/:dbId` | Stop + remove the database container and drop the record → `204` |
 
+### Reverse proxy  *(platform administrators · community edition)*
+
+Each node can run a Traefik that the node's agent manages; a **route** sends a domain to one of a
+server's container ports, over a network only the proxy and that server share — the port need not be
+published. Point the domain's DNS at the node. HTTPS answers with Traefik's own self-signed certificate
+until certificates exist. Every route below is administrators only (`403` otherwise; `404` as usual for
+someone without access to the server). The hosted edition does not have these routes.
+
+Every change is handed to the node at once, and the answer carries how that went:
+`sync: { ok: true }`, `{ ok: true, skipped: true }` (no node, or its proxy is off — the route is kept
+and works once it is on) or `{ ok: false, error }` (saved; the node is told again within five minutes,
+when its agent starts, and when a routed server starts there).
+
+| Method + path | Purpose |
+|---|---|
+| `GET /nodes/:id/proxy` | `{ enabled, lanRanges, lanRangesAreDefault, routes: [{ …route, serverName }], agent }` — `agent` is `{ reachable: true, status: { running, ports, routes, configuredPorts, problem } }` or `{ reachable: false, error }` |
+| `PATCH /nodes/:id/proxy` | Body `{ enabled?: boolean, lanRanges?: string[] \| null }` — `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
+| `GET /deployments/:id/routes` | `{ routes, node: { id, name, proxyEnabled } \| null }` |
+| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already |
+| `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
+
+A LAN-only route answers only connections **from** an address in the node's LAN ranges (the address
+the connection comes from, never a forwarded header); anything else gets `403`. A domain with no route
+gets `404` from the proxy.
+
 ### Backups  *(running deployment)*
 
 A backup is a tar snapshot of the server's data directory, stored on the owning node and restorable

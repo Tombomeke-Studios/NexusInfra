@@ -95,7 +95,21 @@ alongside FinVault) while agents run anywhere. Practical caveats for a real mult
 - **Networking & security:** the broker must be reachable from each node, over authenticated, ideally
   TLS-secured AMQP — do **not** expose `guest/guest` beyond localhost. This is Phase 5 hardening.
 - **Published ports are per-node:** a container's published port lives on *that node's* host, so you
-  reach a deployed server at that node's IP:port. A unifying reverse proxy / gateway is a later phase.
+  reach a deployed server at that node's IP:port — or by a domain, through that node's reverse proxy.
+
+### The built-in reverse proxy
+
+A node can run a Traefik that its agent manages: switch it on in the node's **Settings** tab, then give
+a server a domain in **its** Settings tab and point the domain's DNS at the node. The server's port does
+not have to be published; the proxy reaches it over a network the two share. Traefik takes the node's
+ports 80 and 443 — `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` on the agent to use others, e.g. while an
+existing proxy still holds them. Routes are LAN only unless unticked; what counts as the LAN is a node
+setting (the private ranges by default). HTTPS uses Traefik's self-signed certificate for now.
+Community edition only, and administrators only. What it does and does not trust: [security.md](security.md).
+
+The agent pulls `traefik:v3.8.0` the first time; a node without access to Docker Hub needs that image
+loaded by hand. Each routed server uses one more Docker network, and so one more subnet from the daemon's
+default pools (about 30 on a stock daemon, shared with the database networks).
 - Multi-node placement is tracked as roadmap item #21.
 
 ## Putting it behind TLS (#245)

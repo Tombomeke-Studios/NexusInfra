@@ -127,6 +127,11 @@ model Node {
   // The digest of this node's agent link token — never the token. Null until an
   // administrator mints one.
   linkTokenHash String?
+  // The built-in reverse proxy: whether this node runs one, and what counts as
+  // the LAN for routes marked LAN only (a JSON list of address ranges; null
+  // means the private ranges). Administrator settings: a heartbeat never touches them.
+  proxyEnabled   Boolean     @default(false)
+  proxyLanRanges String?
   createdAt     DateTime     @default(now())
   deployments   Deployment[]
 }
@@ -182,6 +187,22 @@ model Deployment {
   backups        ServerBackup[]
   schedules      ServerSchedule[]
   subusers       ServerSubuser[]
+  proxyRoutes    ProxyRoute[]
+}
+
+// A domain the node's reverse proxy sends to one of a server's container ports.
+// A domain names one route on the whole platform, whichever node it is on.
+model ProxyRoute {
+  id            String     @id
+  deployment    Deployment @relation(fields: [deploymentId], references: [id])
+  deploymentId  String
+  domain        String     @unique
+  containerPort Int
+  lanOnly       Boolean    @default(true)
+  createdBy     String
+  createdAt     DateTime   @default(now())
+
+  @@index([deploymentId])
 }
 
 // A person granted access to a server, with a role (#112). These are the grants

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { createSystemRouter, featureChecklist, probeHealth, systemReport, versionProblem, type ComponentReport, type SystemDeps } from './systemReport.js';
+import { createSystemRouter, featureChecklist, probeHealth, proxyFeature, systemReport, versionProblem, type ComponentReport, type SystemDeps } from './systemReport.js';
 import type { NodeRecord } from './types.js';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -121,5 +121,18 @@ describe('GET /admin/system', () => {
     const res = await request(appAs('admin')).get('/admin/system');
     expect(res.status).toBe(200);
     expect(res.body.features.length).toBeGreaterThan(5);
+  });
+});
+
+describe('proxyFeature', () => {
+  it('names the nodes that run a reverse proxy', () => {
+    const row = proxyFeature([{ name: 'box', proxyEnabled: true }, { name: 'nas', proxyEnabled: false }]);
+    expect(row).toMatchObject({ id: 'reverse-proxy', state: 'on' });
+    expect(row.summary).toMatch(/on box\./);
+  });
+  it('is off, and says where to switch it on, when no node runs one', () => {
+    const row = proxyFeature([{ name: 'box', proxyEnabled: false }]);
+    expect(row.state).toBe('off');
+    expect(row.summary).toMatch(/node’s Settings/);
   });
 });

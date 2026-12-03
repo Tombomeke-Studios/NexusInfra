@@ -204,6 +204,24 @@ export async function probeHealth(
   }
 }
 
+/**
+ * The built-in reverse proxy's row. A per-node setting, not an environment
+ * variable, so it is worked out from the nodes; community only, as the proxy.
+ * Its variables are the node agent's.
+ */
+export function proxyFeature(nodes: Pick<NodeRecord, 'name' | 'proxyEnabled'>[]): FeatureReport {
+  const on = nodes.filter((n) => n.proxyEnabled).map((n) => n.name);
+  return {
+    id: 'reverse-proxy',
+    label: 'Reverse proxy',
+    state: on.length ? 'on' : 'off',
+    summary: on.length
+      ? `Domains reach servers on ${on.join(', ')}. HTTPS uses a self-signed certificate.`
+      : 'Off: no node runs one. Switch it on in a node’s Settings to give servers domains.',
+    variables: ['PROXY_HTTP_PORT', 'PROXY_HTTPS_PORT'],
+  };
+}
+
 export interface SystemDeps {
   self: BuildInfo;
   env: Env;
@@ -224,13 +242,16 @@ export async function systemReport(deps: SystemDeps) {
     probeHealth({ service: 'control-room', label: 'Control Room' }, (signal) => plainFetch(`${deps.controlRoomUrl}/health`, { signal })),
   ];
   if (deps.hosted) probes.push(probeHealth({ service: 'billing-bridge', label: 'Billing Bridge' }, (signal) => deps.bridgeFetch('/health', { signal })));
-  for (const node of await deps.listNodes()) {
+  const nodes = await deps.listNodes();
+  for (const node of nodes) {
     probes.push(
       probeHealth({ service: 'node-agent', nodeId: node.id, label: `Node agent · ${node.name}` }, async (signal) => deps.agentFetch(`${await deps.agentUrlFor(node.id)}/health`, { signal })),
     );
   }
   const components = await Promise.all(probes);
-  return { components, versionProblem: versionProblem(components), features: featureChecklist(deps.env, deps.hosted) };
+  const features = featureChecklist(deps.env, deps.hosted);
+  if (!deps.hosted) features.push(proxyFeature(nodes));
+  return { components, versionProblem: versionProblem(components), features };
 }
 
 export function createSystemRouter(deps: SystemDeps): Router {

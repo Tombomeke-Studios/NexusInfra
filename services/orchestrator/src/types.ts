@@ -78,6 +78,10 @@ export interface NodeRecord {
   portRangeEnd: number | null;
   /** How the control plane reaches this node's agent (#416). */
   connection: NodeConnection;
+  /** Whether this node runs the built-in reverse proxy (proxyRoutes.ts). An administrator's setting. */
+  proxyEnabled: boolean;
+  /** What counts as the LAN for its LAN-only routes; null means the private ranges. */
+  proxyLanRanges: string[] | null;
 }
 
 /** One host port held by one server on one node (#233). */
@@ -221,6 +225,20 @@ export interface DeploymentView extends DeploymentRecord {
 }
 
 export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgres';
+
+/** A domain the node's reverse proxy sends to one of a server's container ports (proxyRoutes.ts). */
+export interface ProxyRouteRecord {
+  id: string;
+  deploymentId: string;
+  /** Lower case, unique across the platform. */
+  domain: string;
+  containerPort: number;
+  /** Answered only for addresses in the node's LAN ranges. */
+  lanOnly: boolean;
+  /** The administrator who made it. */
+  createdBy: string;
+  createdAt: string;
+}
 
 export interface ServerDatabaseRecord {
   id: string;
@@ -529,6 +547,10 @@ export interface RegisterNodeInput {
   portRange?: { start: number; end: number } | null;
   /** How the control plane reaches the node's agent (#416); a new node defaults to `direct`. */
   connection?: NodeConnection;
+  /** Switch the node's reverse proxy on or off. */
+  proxyEnabled?: boolean;
+  /** Set (or with null, reset to the private ranges) what counts as the node's LAN. */
+  proxyLanRanges?: string[] | null;
 }
 
 export interface Repository {
@@ -688,6 +710,13 @@ export interface Repository {
   getDatabase(id: string): Promise<ServerDatabaseRecord | null>;
   deleteDatabase(id: string): Promise<void>;
 
+  // The built-in reverse proxy's routes (proxyRoutes.ts). A taken domain is a
+  // `ProxyDomainTakenError` from create, whatever the storage underneath.
+  createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord>;
+  /** One server's routes, or every route when no server is named. Oldest first. */
+  listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]>;
+  deleteProxyRoute(id: string): Promise<void>;
+
   // Backups (#110).
   createBackup(input: CreateServerBackupInput): Promise<ServerBackupRecord>;
   listBackups(deploymentId: string): Promise<ServerBackupRecord[]>;
@@ -716,4 +745,11 @@ export interface Repository {
   claimSubuserInvites(userId: string, email: string): Promise<number>;
   updateSubuserRole(id: string, role: string): Promise<ServerSubuserRecord | null>;
   deleteSubuser(id: string): Promise<void>;
+}
+
+/** A route's domain is already routed somewhere on this platform. */
+export class ProxyDomainTakenError extends Error {
+  constructor(domain: string) {
+    super(`${domain} is already routed`);
+  }
 }

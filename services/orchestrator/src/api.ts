@@ -244,6 +244,8 @@ export interface ApiDeps {
   /** Host ports other containers publish on a node (its agent's `/ports/in-use`). */
   hostPortsInUse?: (agentUrl: string) => Promise<ExternalPorts>;
   checkQuota?: CheckQuotaFn;
+  /** Told after a server is deleted, with the node it was on — the reverse proxy drops its routes there (proxyRoutes.ts). */
+  onServerDeleted?: (nodeId: string | null) => void;
   /** The owner's plan entitlements (#297); null where none apply (community, or the bridge is down). */
   getEntitlements?: (userId: string) => Promise<Entitlements | null>;
   /** The owner's credit standing (#365); null where none applies (community, or the bridge is down). */
@@ -1240,6 +1242,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       }
     }
     await repo.deleteDeployment(detail.id);
+    deps.onServerDeleted?.(detail.nodeId);
     return res.status(204).end();
   });
 
