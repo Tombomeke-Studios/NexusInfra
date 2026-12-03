@@ -333,6 +333,26 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/number from 1 to 65535/);
   });
 
+  it('says at Settings, not at the end, that a node without a port range cannot pick one', async () => {
+    serve(fetchMock, { placement: 'n1', nodes: [box({ name: 'node-local', ramTotalMb: 8000, portRangeStart: null, portRangeEnd: null })] });
+    renderForm();
+    await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+    await next();
+    await screen.findByRole('button', { name: /PHP website/ });
+    await next();
+    expect(screen.getByText(/node-local has no port range/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Name', { exact: true }), 'site');
+    await next();
+    expect(await screen.findByRole('alert')).toHaveTextContent('node-local has no port range to take a free port from');
+    expect(screen.getByText('Step 3 of 5 · Settings')).toBeInTheDocument();
+    // A port of its own is fine.
+    const port = screen.getByLabelText('Host port');
+    await userEvent.clear(port);
+    await userEvent.type(port, '8081');
+    await next();
+    expect(screen.getByText('Step 4 of 5 · Resources')).toBeInTheDocument();
+  });
+
   it('picks an app from the picker by search and filter, logo and all', async () => {
     const { container } = renderForm();
     await next();

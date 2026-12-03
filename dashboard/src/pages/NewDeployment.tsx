@@ -33,6 +33,7 @@ import {
   formatCores,
   formatMemory,
   hostPortProblem,
+  isAutoPort,
   SIZE_IDS,
   SIZE_LABELS,
   supportNote,
@@ -263,7 +264,12 @@ export function NewDeployment() {
     }
     if (s === 2) {
       if (!name.trim()) return 'Give it a name.';
-      if (entry) return hostPortProblem(hostPort);
+      if (entry) {
+        const problem = hostPortProblem(hostPort);
+        if (problem) return problem;
+        // Caught here rather than by the create at the very end.
+        if (noPortRange && isAutoPort(hostPort)) return `${target!.name} has no port range to take a free port from. Type a port, or give the node a range.`;
+      }
     }
     return null;
   };
@@ -284,6 +290,9 @@ export function NewDeployment() {
   // out here (#309): with two or more nodes a figure worked out here could be
   // about a machine the server was never going to land on.
   const target = placement === 'auto' ? nodes.find((n) => n.id === autoNodeId) : nodes.find((n) => n.id === placement);
+  // `null` is a node with no range; `undefined` is a node whose range this
+  // account is not shown, which the create will judge.
+  const noPortRange = target != null && target.portRangeStart === null;
 
   // The container's memory cap in MB on the node this will land on (#271).
   const capMb = ramUnit === 'mb' ? ramMb : target?.ramTotalMb ? Math.round((ram / 100) * target.ramTotalMb) : null;
@@ -521,7 +530,16 @@ export function NewDeployment() {
           <span className="field__label">{entry.category === 'database' ? 'Port' : 'Web port'}</span>
           <input className="input mono" aria-label="Host port" value={hostPort} onChange={(e) => setHostPort(e.target.value)} style={{ maxWidth: 180 }} />
           <span className="field__hint">
-            The port on the node that reaches {entry.name}&apos;s port {entry.port}. <span className="mono">auto</span> takes a free one from the node&apos;s range.
+            The port on the node that reaches {entry.name}&apos;s port {entry.port}.{' '}
+            {noPortRange ? (
+              <>
+                {target!.name} has no port range, so <span className="mono">auto</span> cannot pick one: type a free port, or give the node a range under Nodes → {target!.name} → Settings.
+              </>
+            ) : (
+              <>
+                <span className="mono">auto</span> takes a free one from the node&apos;s range.
+              </>
+            )}
           </span>
         </label>
       ) : (
@@ -788,7 +806,7 @@ export function NewDeployment() {
   ));
 
   return (
-    <div className="page">
+    <div className="page page--wizard">
       <WizardFrame
         step={step}
         title={titles[step]}

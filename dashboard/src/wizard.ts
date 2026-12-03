@@ -103,6 +103,12 @@ export function supportNote(v: Pick<AppVersion, 'support' | 'eol'>): string {
   return '';
 }
 
+/** Blank and `auto` both ask the node for a free port from its range. */
+export function isAutoPort(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  return v === '' || v === 'auto';
+}
+
 /** `auto`, or a port from 1 to 65535. Anything else is a problem worth saying. */
 export function hostPortProblem(value: string): string | null {
   const v = value.trim().toLowerCase();

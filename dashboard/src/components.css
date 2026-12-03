@@ -1522,7 +1522,10 @@ a.appbar__brand:focus-visible {
 /* ── New Deployment wizard ────────────────────────────────────────────────
    One card of a fixed size; the steps slide inside it and the frame never
    moves. The dots under it read . - . . . — the current step is the dash. */
-.wz { width: 760px; max-width: 100%; height: 640px; margin: 0 auto; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+/* As tall as the screen allows, up to 640px: the top bar and the page's own
+   padding are taken off, so the page never scrolls behind the card. */
+.page--wizard { padding-top: var(--space-5); padding-bottom: var(--space-5); }
+.wz { width: 760px; max-width: 100%; height: min(640px, calc(100dvh - var(--nav-height) - 2 * var(--space-5))); min-height: 440px; margin: 0 auto; display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .wz__head { padding: 20px 28px 0; }
 .wz__eyebrow { font-size: .76rem; color: var(--color-text-subtle); font-weight: 550; }
 .wz__title { font-size: 1.15rem; font-weight: 650; margin: 2px 0 0; }
@@ -1537,7 +1540,8 @@ a.appbar__brand:focus-visible {
 .wz-dots i.done { background: color-mix(in srgb, var(--color-primary) 45%, var(--color-border-strong)); }
 .wz-dots i.on { width: 24px; background: var(--color-primary); }
 @media (max-width: 600px) {
-  .wz { height: calc(100dvh - 120px); min-height: 480px; }
+  .page--wizard { padding: 12px; }
+  .wz { height: calc(100dvh - var(--nav-height) - 24px); }
   .wz__head { padding: 16px 18px 0; }
   .wz__panel { padding: 14px 18px 20px; }
 }
