@@ -187,7 +187,8 @@ export class InMemoryRepository implements Repository {
       portRangeStart: existing?.portRangeStart ?? null,
       portRangeEnd: existing?.portRangeEnd ?? null,
       connection: input.connection ?? existing?.connection ?? 'direct',
-      proxyEnabled: existing?.proxyEnabled ?? false,
+      proxyRole: existing?.proxyRole ?? 'off',
+      proxyAddress: existing?.proxyAddress ?? null,
       proxyLanRanges: existing?.proxyLanRanges ?? null,
     };
     this.nodes.set(node.id, node);
@@ -357,7 +358,8 @@ export class InMemoryRepository implements Repository {
           agentUrl: input.agentUrl !== undefined ? input.agentUrl : existing.agentUrl,
           maintenance: input.maintenance !== undefined ? input.maintenance : existing.maintenance,
           connection: input.connection ?? existing.connection,
-          proxyEnabled: input.proxyEnabled ?? existing.proxyEnabled,
+          proxyRole: input.proxyRole ?? existing.proxyRole,
+          proxyAddress: input.proxyAddress !== undefined ? input.proxyAddress : existing.proxyAddress,
           proxyLanRanges: input.proxyLanRanges !== undefined ? input.proxyLanRanges : existing.proxyLanRanges,
           ...(input.portRange !== undefined
             ? { portRangeStart: input.portRange?.start ?? null, portRangeEnd: input.portRange?.end ?? null }
@@ -381,7 +383,8 @@ export class InMemoryRepository implements Repository {
           portRangeStart: input.portRange?.start ?? null,
           portRangeEnd: input.portRange?.end ?? null,
           connection: input.connection ?? 'direct',
-          proxyEnabled: input.proxyEnabled ?? false,
+          proxyRole: input.proxyRole ?? 'off',
+          proxyAddress: input.proxyAddress ?? null,
           proxyLanRanges: input.proxyLanRanges ?? null,
         };
     this.nodes.set(node.id, node);

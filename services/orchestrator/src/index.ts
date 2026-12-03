@@ -24,7 +24,7 @@ import { createEmailVerification, topUpProblem } from './emailVerification.js';
 import { createAccountRouter, createAuthRouter, createRequireAuth, createUserAdminRouter, requireTokenScope, requireTotpEnrolment } from './auth.js';
 import { createUserService, isTotpRequired } from './users.js';
 import { createTeamRouter } from './teams.js';
-import { createProxyRouter, createProxySync, PROXY_SYNC_EVERY_MS } from './proxyRoutes.js';
+import { createProxyRouter, createProxySync, logSyncProblems, PROXY_SYNC_EVERY_MS } from './proxyRoutes.js';
 import { createNodeRegistry } from './nodeRegistry.js';
 import { createHistoryRecorder } from './historyRecorder.js';
 import { LiveNodes, withLiveNodes } from './liveNodes.js';
@@ -120,18 +120,16 @@ const history = createHistoryRecorder(repo);
 setInterval(() => void history.flushNodes().catch((err) => console.error('[Orchestrator] Writing node history failed:', err)), 60_000).unref();
 setInterval(() => void history.sweep().catch(() => undefined), 60 * 60 * 1000).unref();
 const reconcile = createReconcileHandler({ repo, publish: countedPublish });
-// The built-in reverse proxy (proxyRoutes.ts), community only for now: each
-// node's agent is handed its routes on a change, when it starts, when a routed
-// server starts there, and every few minutes, so a missed sync heals itself.
+// The built-in reverse proxy (proxyRoutes.ts), community only for now: every
+// node's proxy is handed the cluster's routes on a change, when an agent
+// starts, when a routed server starts somewhere, and every few minutes, so a
+// missed sync heals itself.
 const proxySync = createProxySync({ repo, agentUrlFor, agentFetch });
 const proxyOn = !isHosted();
-const syncProxy = (nodeId: string | null) => {
-  if (!proxyOn) return;
-  void proxySync.syncNode(nodeId).then((outcome) => {
-    if (!outcome.ok) console.warn(`[Orchestrator] Reverse proxy on node ${nodeId}: ${outcome.error}`);
-  });
+const syncProxy = () => {
+  if (proxyOn) void proxySync.syncCluster().then(logSyncProblems);
 };
-if (proxyOn) setInterval(() => void proxySync.syncAll().catch((err) => console.error('[Orchestrator] Reverse proxy sync failed:', err)), PROXY_SYNC_EVERY_MS).unref();
+if (proxyOn) setInterval(syncProxy, PROXY_SYNC_EVERY_MS).unref();
 // Notifications (#236): channels per account, durable deliveries, retried until
 // they land. Email is on when SMTP_URL is set.
 const transports = defaultTransports(process.env.SMTP_URL, process.env.SMTP_FROM || 'NexusInfra <nexusinfra@localhost>');
@@ -493,8 +491,12 @@ async function start() {
           await history.recordServerStats(envelope);
         } else if (envelope.event.type === 'node.inventory') {
           await reconcile(envelope);
-          // An agent that just started knows no routes; hand it them.
-          syncProxy(String((readPayload(envelope.event) as { nodeId?: unknown }).nodeId ?? '') || null);
+          // An agent that just started knows no routes, and may have other ports; hand it them.
+          if (proxyOn) {
+            const { nodeId } = readPayload(envelope.event) as { nodeId?: unknown };
+            if (typeof nodeId === 'string') proxySync.forget(nodeId);
+            syncProxy();
+          }
         } else if (envelope.event.type === 'billing.server.suspend') {
           await suspend(readPayload(envelope.event) as unknown as SuspendPayload);
         } else if (envelope.event.type === 'billing.credit.low') {
@@ -505,12 +507,11 @@ async function start() {
         } else {
           reports.inc({ type: envelope.event.type });
           await lifecycle.handleReport(envelope);
-          // A routed server that started somewhere new (moved, or placed late) needs its node told.
+          // A routed server that started somewhere new (moved, or placed late):
+          // its node serves it now, and the entry nodes send there.
           if (proxyOn && envelope.event.type === 'server.started') {
             const { deploymentId } = readPayload(envelope.event) as { deploymentId?: unknown };
-            if (typeof deploymentId === 'string' && (await repo.listProxyRoutes(deploymentId)).length) {
-              syncProxy((await repo.getDeployment(deploymentId))?.nodeId ?? null);
-            }
+            if (typeof deploymentId === 'string' && (await repo.listProxyRoutes(deploymentId)).length) syncProxy();
           }
         }
       }

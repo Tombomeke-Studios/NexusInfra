@@ -1,7 +1,9 @@
--- The built-in reverse proxy: a node setting to run it, what counts as the LAN
--- for LAN-only routes, and the routes themselves (a domain to a server's port).
+-- The built-in reverse proxy: a node's role in it (off, entry, internal), the
+-- LAN address the other nodes' proxies reach it on, what counts as the LAN for
+-- LAN-only routes, and the routes themselves (a domain to a server's port).
 -- AlterTable
-ALTER TABLE "Node" ADD COLUMN "proxyEnabled" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Node" ADD COLUMN "proxyRole" TEXT NOT NULL DEFAULT 'off';
+ALTER TABLE "Node" ADD COLUMN "proxyAddress" TEXT;
 ALTER TABLE "Node" ADD COLUMN "proxyLanRanges" TEXT;
 
 -- CreateTable

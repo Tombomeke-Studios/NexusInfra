@@ -95,21 +95,34 @@ alongside FinVault) while agents run anywhere. Practical caveats for a real mult
 - **Networking & security:** the broker must be reachable from each node, over authenticated, ideally
   TLS-secured AMQP — do **not** expose `guest/guest` beyond localhost. This is Phase 5 hardening.
 - **Published ports are per-node:** a container's published port lives on *that node's* host, so you
-  reach a deployed server at that node's IP:port — or by a domain, through that node's reverse proxy.
+  reach a deployed server at that node's IP:port — or by a domain, through the entry nodes' reverse proxy.
 
 ### The built-in reverse proxy
 
-A node can run a Traefik that its agent manages: switch it on in the node's **Settings** tab, then give
-a server a domain in **its** Settings tab and point the domain's DNS at the node. The server's port does
-not have to be published; the proxy reaches it over a network the two share. Traefik takes the node's
-ports 80 and 443 — `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` on the agent to use others, e.g. while an
-existing proxy still holds them. Routes are LAN only unless unticked; what counts as the LAN is a node
-setting (the private ranges by default). HTTPS uses Traefik's self-signed certificate for now.
-Community edition only, and administrators only. What it does and does not trust: [security.md](security.md).
+Each node can run a Traefik that its agent manages, set in the node's **Settings** tab:
+
+- **Entry node** — takes the web traffic for every domain in the cluster, on ports 80 and 443. Point
+  your domains' DNS (or your router's port forward) here. Usually one node; more than one works, and
+  each answers for every domain.
+- **Internal** — serves only its own servers, to the entry nodes, on its forwarding port (8480).
+- **Off** — no proxy. Its servers' domains are kept, but nothing answers for them.
+
+A node with a proxy needs its **LAN address**: the entry nodes send to it there, and an entry node's
+address is the only one the other proxies let in. Give a server a domain in **its** Settings tab; it is
+reached wherever the server runs, so a server that moves keeps its domain and DNS. The server's port
+does not have to be published; the proxy on its node reaches it over a network the two share.
+
+Ports on the agent: `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` (default 80/443, an entry node only — set
+others while an existing proxy still holds them) and `PROXY_FORWARD_PORT` (default 8480, every node with
+a proxy). The nodes must reach one another's forwarding port over the LAN; a node behind NAT (its agent
+dials in) cannot be reached by the entry nodes, so only it can answer for its own servers, and only as an
+entry node. Routes are LAN only unless unticked; what counts as the LAN is a setting of each entry node
+(the private ranges by default). HTTPS uses Traefik's self-signed certificate for now. Community edition
+only, and administrators only. What it does and does not trust: [security.md](security.md).
 
 The agent pulls `traefik:v3.8.0` the first time; a node without access to Docker Hub needs that image
-loaded by hand. Each routed server uses one more Docker network, and so one more subnet from the daemon's
-default pools (about 30 on a stock daemon, shared with the database networks).
+loaded by hand. Each routed server uses one more Docker network on its node, and so one more subnet from
+the daemon's default pools (about 30 on a stock daemon, shared with the database networks).
 - Multi-node placement is tracked as roadmap item #21.
 
 ## Putting it behind TLS (#245)

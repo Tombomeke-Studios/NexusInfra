@@ -2,10 +2,17 @@
 //
 // Each node can run one Traefik, which the node's agent manages (node-agent
 // proxy.ts). Here live the routes — a domain to one of a server's container
-// ports — and the per-node settings, and the sync that hands a node its whole
-// picture: on every change, when its agent starts (inventory), when a routed
-// server starts there, and every few minutes. The agent remembers nothing, so
-// a sync that failed heals on the next one.
+// ports — and the per-node settings, and the sync that hands every proxy its
+// whole picture: on every change, when an agent starts (inventory), when a
+// routed server starts somewhere, and every few minutes. The agents remember
+// nothing, so a sync that failed heals on the next one.
+//
+// The proxy is cluster-wide, because servers move between nodes. An entry
+// node takes the web traffic for every domain: a server on it is reached
+// directly, one on another node through that node's proxy, on its forwarding
+// port, with the domain kept. DNS points at the entry nodes and never changes
+// when a server moves. An internal node only serves its own servers to the
+// entry nodes.
 //
 // Administrators only, community edition only, for now: a domain is a name on
 // the internet, and who may claim which one is the custom roles' and delegated
@@ -15,7 +22,7 @@
 import { Router, type Request, type Response } from 'express';
 import { isIP } from 'net';
 import { principalOf, requirePlatformAdmin } from './auth.js';
-import { ProxyDomainTakenError, type DeploymentDetail, type NodeRecord, type ProxyRouteRecord, type Repository } from './types.js';
+import { ProxyDomainTakenError, type DeploymentDetail, type NodeRecord, type ProxyRole, type ProxyRouteRecord, type Repository } from './types.js';
 
 /** What "on the LAN" means unless an administrator says otherwise. The agent's proxy.ts holds the same list. */
 export const DEFAULT_LAN_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'];
@@ -81,27 +88,120 @@ export function parseRouteInput(body: unknown): { domain: string; containerPort:
   return { domain: domain.domain, containerPort: port as number, lanOnly: b.lanOnly !== false };
 }
 
-/** The whole picture one node's agent is handed. */
+export const PROXY_ROLES: ProxyRole[] = ['off', 'entry', 'internal'];
+
+/** A node's proxy address as an administrator sent it → to store, or why not. One concrete IP: the other proxies are sent there. */
+export function parseProxyAddress(raw: unknown): { address: string | null } | { error: string } {
+  if (raw === null || (typeof raw === 'string' && !raw.trim())) return { address: null };
+  if (typeof raw !== 'string') return { error: 'proxyAddress must be an IP address' };
+  const address = raw.trim();
+  if (!isIP(address)) return { error: `${address} is not an IP address` };
+  if (['0.0.0.0', '::'].includes(address)) return { error: 'proxyAddress must be this node’s own address, not every interface' };
+  return { address };
+}
+
+type Route = { domain: string; deploymentId: string; containerPort: number; lanOnly: boolean };
+
+/** The whole picture one node's agent is handed (node-agent proxy.ts checks it again). */
 export interface ProxyState {
-  enabled: boolean;
+  role: ProxyRole;
   lanRanges: string[];
-  routes: { domain: string; deploymentId: string; containerPort: number; lanOnly: boolean }[];
+  /** The entry nodes' addresses: the only sources this node's forwarding port answers. */
+  entryAddresses: string[];
+  /** Domains of servers on this node. */
+  routes: Route[];
+  /** On an entry node: domains of servers on other nodes, and where their node's proxy is. */
+  remoteRoutes: { domain: string; address: string; port: number; lanOnly: boolean }[];
 }
 
-/** What `node` should be doing: the routes of the servers placed on it, only while its proxy is on. Pure. */
-export function proxyStateFor(node: NodeRecord, routes: ProxyRouteRecord[], deployments: Pick<DeploymentDetail, 'id' | 'nodeId'>[]): ProxyState {
-  const here = new Set(deployments.filter((d) => d.nodeId === node.id).map((d) => d.id));
-  return {
-    enabled: node.proxyEnabled,
-    lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES,
-    routes: node.proxyEnabled
-      ? routes.filter((r) => here.has(r.deploymentId)).map((r) => ({ domain: r.domain, deploymentId: r.deploymentId, containerPort: r.containerPort, lanOnly: r.lanOnly }))
-      : [],
+/** Where a server's domains can be reached from, or why not everywhere. */
+export interface RouteReach {
+  /** The node the server is placed on. */
+  nodeId: string | null;
+  /** The entry nodes that answer for its domains. */
+  entryNodeIds: string[];
+  /** Why some or all entry nodes cannot; null when every one can. */
+  problem: string | null;
+}
+
+export interface ClusterPlan {
+  /** What each node with a proxy is handed. */
+  states: Map<string, ProxyState>;
+  /** Per server with a route. */
+  reach: Map<string, RouteReach>;
+}
+
+/**
+ * What every proxy in the cluster should be doing. Pure.
+ *
+ * `forwardPorts` holds each node's forwarding port, as its agent reported it;
+ * a node not in it cannot be forwarded to yet.
+ */
+export function planCluster(
+  nodes: NodeRecord[],
+  routes: ProxyRouteRecord[],
+  deployments: Pick<DeploymentDetail, 'id' | 'nodeId'>[],
+  forwardPorts: ReadonlyMap<string, number>
+): ClusterPlan {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const nodeOf = new Map(deployments.map((d) => [d.id, d.nodeId]));
+  const entries = nodes.filter((n) => n.proxyRole === 'entry');
+  const entryAddresses = [...new Set(entries.map((n) => n.proxyAddress).filter((a): a is string => Boolean(a)))].sort();
+
+  // Why the entry nodes cannot send to `node`'s proxy; null when they can.
+  const unreachable = (node: NodeRecord): string | null => {
+    if (node.connection === 'outbound') return `${node.name} is behind NAT (its agent dials in), so the entry nodes cannot reach its proxy`;
+    if (!node.proxyAddress) return `${node.name} has no LAN address set for its proxy`;
+    if (!forwardPorts.has(node.id)) return `${node.name}’s proxy has not reported its forwarding port yet`;
+    return null;
   };
+
+  const states = new Map<string, ProxyState>();
+  for (const node of nodes) {
+    if (node.proxyRole === 'off') continue;
+    states.set(node.id, { role: node.proxyRole, lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES, entryAddresses, routes: [], remoteRoutes: [] });
+  }
+
+  const reach = new Map<string, RouteReach>();
+  for (const route of routes) {
+    const nodeId = nodeOf.get(route.deploymentId) ?? null;
+    const node = nodeId ? byId.get(nodeId) : undefined;
+    const r: Route = { domain: route.domain, deploymentId: route.deploymentId, containerPort: route.containerPort, lanOnly: route.lanOnly };
+    if (!node) {
+      reach.set(route.deploymentId, { nodeId: null, entryNodeIds: [], problem: 'this server is not placed on a node' });
+      continue;
+    }
+    if (node.proxyRole === 'off') {
+      reach.set(route.deploymentId, { nodeId: node.id, entryNodeIds: [], problem: `the reverse proxy is off on ${node.name}` });
+      continue;
+    }
+    states.get(node.id)!.routes.push(r);
+    const blocked = unreachable(node);
+    const serving: string[] = [];
+    for (const entry of entries) {
+      if (entry.id === node.id) {
+        serving.push(entry.id);
+      } else if (!blocked) {
+        states.get(entry.id)!.remoteRoutes.push({ domain: r.domain, address: node.proxyAddress!, port: forwardPorts.get(node.id)!, lanOnly: r.lanOnly });
+        serving.push(entry.id);
+      }
+    }
+    let problem: string | null = null;
+    if (!entries.length) problem = 'no node is an entry node yet — make one in its Settings';
+    else if (serving.length < entries.length) problem = serving.length ? `only ${node.name} answers for it: ${blocked}` : blocked;
+    reach.set(route.deploymentId, { nodeId: node.id, entryNodeIds: serving, problem });
+  }
+  return { states, reach };
 }
 
-/** How handing a node its picture went. `skipped`: nothing to tell it (no node, or a proxy that was never on). */
-export type SyncOutcome = { ok: true; skipped?: boolean; status?: unknown } | { ok: false; error: string };
+/** How handing one node its picture went. */
+export type NodeSyncOutcome = { ok: true; status?: unknown } | { ok: false; error: string };
+
+/** How handing the cluster its picture went: every node that was told. */
+export interface SyncOutcome {
+  ok: boolean;
+  nodes: ({ id: string; name: string } & NodeSyncOutcome)[];
+}
 
 export interface ProxySyncDeps {
   repo: Repository;
@@ -110,12 +210,18 @@ export interface ProxySyncDeps {
 }
 
 export interface ProxySync {
-  /** Hand one node its picture. Never throws: a node that cannot be told is an outcome. */
-  syncNode(nodeId: string | null, opts?: { force?: boolean }): Promise<SyncOutcome>;
-  /** Every node with its proxy on — the periodic heal. */
-  syncAll(): Promise<void>;
+  /**
+   * Hand every node with a proxy its picture; and each of `switchedOff` an
+   * empty one, so its Traefik and networks go. Never throws: a node that
+   * cannot be told is an outcome. One at a time.
+   */
+  syncCluster(opts?: { switchedOff?: string[] }): Promise<SyncOutcome>;
+  /** Forget what a node's agent reported (it restarted, and may have other ports now). */
+  forget(nodeId: string): void;
   /** What the node's agent says its proxy is doing. */
   status(nodeId: string): Promise<{ reachable: true; status: unknown } | { reachable: false; error: string }>;
+  /** The plan as it stands, for the panel. */
+  plan(): Promise<ClusterPlan>;
 }
 
 async function errorOf(r: globalThis.Response): Promise<string> {
@@ -123,18 +229,35 @@ async function errorOf(r: globalThis.Response): Promise<string> {
   return typeof body.error === 'string' ? body.error : `the node answered ${r.status}`;
 }
 
+const TOO_OLD = 'this node’s agent is too old for the reverse proxy — update it';
+
+/** The forwarding port in an agent's GET /proxy answer, when it has a usable one. */
+function forwardPortOf(status: unknown): number | null {
+  const port = (status as { configuredPorts?: { forward?: unknown } } | null)?.configuredPorts?.forward;
+  return Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65535 ? (port as number) : null;
+}
+
 export function createProxySync(deps: ProxySyncDeps): ProxySync {
   const { repo, agentUrlFor, agentFetch } = deps;
+  const forwardPorts = new Map<string, number>();
+  let queue: Promise<unknown> = Promise.resolve();
 
-  const syncNode: ProxySync['syncNode'] = async (nodeId, opts = {}) => {
-    if (!nodeId) return { ok: true, skipped: true };
+  const status: ProxySync['status'] = async (nodeId) => {
     try {
-      const node = (await repo.listNodes()).find((n) => n.id === nodeId);
-      if (!node) return { ok: true, skipped: true };
-      // A node whose proxy was never on is left alone; one being switched off
-      // (force) is told, so its Traefik and networks go.
-      if (!node.proxyEnabled && !opts.force) return { ok: true, skipped: true };
-      const state = proxyStateFor(node, await repo.listProxyRoutes(), await repo.listDeployments());
+      const r = await agentFetch(`${await agentUrlFor(nodeId)}/proxy`, { signal: AbortSignal.timeout(8_000) });
+      if (r.status === 404) return { reachable: false, error: TOO_OLD };
+      if (!r.ok) return { reachable: false, error: await errorOf(r) };
+      const body = await r.json();
+      const port = forwardPortOf(body);
+      if (port) forwardPorts.set(nodeId, port);
+      return { reachable: true, status: body };
+    } catch (err) {
+      return { reachable: false, error: err instanceof Error ? err.message : 'the node could not be reached' };
+    }
+  };
+
+  const put = async (nodeId: string, state: ProxyState): Promise<NodeSyncOutcome> => {
+    try {
       const r = await agentFetch(`${await agentUrlFor(nodeId)}/proxy`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -142,7 +265,7 @@ export function createProxySync(deps: ProxySyncDeps): ProxySync {
         // Pulling Traefik the first time can take a while; a hung node should not hold a request forever.
         signal: AbortSignal.timeout(120_000),
       });
-      if (r.status === 404) return { ok: false, error: 'this node’s agent is too old for the reverse proxy — update it' };
+      if (r.status === 404) return { ok: false, error: TOO_OLD };
       if (!r.ok) return { ok: false, error: await errorOf(r) };
       return { ok: true, status: await r.json().catch(() => null) };
     } catch (err) {
@@ -150,26 +273,45 @@ export function createProxySync(deps: ProxySyncDeps): ProxySync {
     }
   };
 
-  return {
-    syncNode,
-    async syncAll() {
-      for (const node of await repo.listNodes()) {
-        if (!node.proxyEnabled) continue;
-        const outcome = await syncNode(node.id);
-        if (!outcome.ok) console.warn(`[orchestrator] reverse proxy on node ${node.id}: ${outcome.error}`);
-      }
-    },
-    async status(nodeId) {
-      try {
-        const r = await agentFetch(`${await agentUrlFor(nodeId)}/proxy`, { signal: AbortSignal.timeout(8_000) });
-        if (r.status === 404) return { reachable: false, error: 'this node’s agent is too old for the reverse proxy — update it' };
-        if (!r.ok) return { reachable: false, error: await errorOf(r) };
-        return { reachable: true, status: await r.json() };
-      } catch (err) {
-        return { reachable: false, error: err instanceof Error ? err.message : 'the node could not be reached' };
-      }
-    },
+  const plan = async () => planCluster(await repo.listNodes(), await repo.listProxyRoutes(), await repo.listDeployments(), forwardPorts);
+
+  const run = async (switchedOff: string[]): Promise<SyncOutcome> => {
+    const nodes = await repo.listNodes();
+    const withProxy = nodes.filter((n) => n.proxyRole !== 'off');
+    // Each proxy's forwarding port, from its agent, before anyone is sent there.
+    await Promise.all(withProxy.filter((n) => !forwardPorts.has(n.id)).map((n) => status(n.id)));
+    const { states } = await plan();
+    const outcomes: SyncOutcome['nodes'] = [];
+    const tell = async (node: NodeRecord, state: ProxyState) => outcomes.push({ id: node.id, name: node.name, ...(await put(node.id, state)) });
+
+    const off: ProxyState = { role: 'off', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: [], routes: [], remoteRoutes: [] };
+    await Promise.all(nodes.filter((n) => n.proxyRole === 'off' && switchedOff.includes(n.id)).map((n) => tell(n, off)));
+    // The nodes requests are forwarded to first, so their forwarding routers
+    // exist by the time an entry node starts sending there.
+    await Promise.all(withProxy.filter((n) => n.proxyRole === 'internal').map((n) => tell(n, states.get(n.id)!)));
+    await Promise.all(withProxy.filter((n) => n.proxyRole === 'entry').map((n) => tell(n, states.get(n.id)!)));
+    return { ok: outcomes.every((o) => o.ok), nodes: outcomes };
   };
+
+  return {
+    syncCluster(opts = {}) {
+      const next = queue.then(() =>
+        run(opts.switchedOff ?? []).catch((err): SyncOutcome => ({ ok: false, nodes: [{ id: '', name: 'cluster', ok: false, error: err instanceof Error ? err.message : String(err) }] }))
+      );
+      queue = next;
+      return next;
+    },
+    forget(nodeId) {
+      forwardPorts.delete(nodeId);
+    },
+    status,
+    plan,
+  };
+}
+
+/** A sync that went wrong somewhere, said once per node in the server log. */
+export function logSyncProblems(outcome: SyncOutcome): void {
+  for (const n of outcome.nodes) if (!n.ok) console.warn(`[Orchestrator] Reverse proxy on node ${n.name}: ${n.error}`);
 }
 
 /**
@@ -181,45 +323,70 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
   const { repo, sync } = deps;
   const router = Router();
   const findNode = async (id: string) => (await repo.listNodes()).find((n) => n.id === id) ?? null;
+  const nodeView = (node: NodeRecord) => ({
+    role: node.proxyRole,
+    address: node.proxyAddress,
+    lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES,
+    lanRangesAreDefault: node.proxyLanRanges === null,
+    connection: node.connection,
+  });
 
   router.get('/nodes/:id/proxy', requirePlatformAdmin, async (req: Request, res: Response) => {
     const node = await findNode(req.params.id);
     if (!node) return res.status(404).json({ error: 'node not found' });
     const here = new Map((await repo.listDeployments()).filter((d) => d.nodeId === node.id).map((d) => [d.id, d.name]));
     const routes = (await repo.listProxyRoutes()).filter((r) => here.has(r.deploymentId)).map((r) => ({ ...r, serverName: here.get(r.deploymentId) ?? null }));
-    return res.json({
-      enabled: node.proxyEnabled,
-      lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES,
-      lanRangesAreDefault: node.proxyLanRanges === null,
-      routes,
-      agent: await sync.status(node.id),
-    });
+    const entryNodes = (await repo.listNodes()).filter((n) => n.proxyRole === 'entry').map((n) => ({ id: n.id, name: n.name, address: n.proxyAddress }));
+    return res.json({ ...nodeView(node), routes, entryNodes, agent: await sync.status(node.id) });
   });
 
   router.patch('/nodes/:id/proxy', requirePlatformAdmin, async (req: Request, res: Response) => {
     const node = await findNode(req.params.id);
     if (!node) return res.status(404).json({ error: 'node not found' });
-    const { enabled, lanRanges } = req.body ?? {};
-    if (enabled !== undefined && typeof enabled !== 'boolean') return res.status(400).json({ error: 'enabled must be true or false' });
+    const { role, address, lanRanges } = req.body ?? {};
+    if (role !== undefined && !(PROXY_ROLES as unknown[]).includes(role)) return res.status(400).json({ error: 'role must be off, entry or internal' });
+    let proxyAddress: string | null | undefined;
+    if (address !== undefined) {
+      const parsed = parseProxyAddress(address);
+      if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+      proxyAddress = parsed.address;
+    }
     let ranges: string[] | null | undefined;
     if (lanRanges !== undefined) {
       const parsed = parseLanRanges(lanRanges);
       if ('error' in parsed) return res.status(400).json({ error: parsed.error });
       ranges = parsed.ranges;
     }
-    const saved = await repo.registerNode({ id: node.id, proxyEnabled: enabled, proxyLanRanges: ranges });
-    const outcome = await sync.syncNode(node.id, { force: node.proxyEnabled !== saved.proxyEnabled });
-    return res.json({ enabled: saved.proxyEnabled, lanRanges: saved.proxyLanRanges ?? DEFAULT_LAN_RANGES, lanRangesAreDefault: saved.proxyLanRanges === null, sync: outcome });
+    // A proxy is reached, and trusted, by its address: none without one.
+    const nextRole: ProxyRole = role ?? node.proxyRole;
+    const nextAddress = proxyAddress !== undefined ? proxyAddress : node.proxyAddress;
+    if (nextRole !== 'off' && !nextAddress) return res.status(400).json({ error: 'set this node’s LAN address first: the other nodes’ proxies reach it there' });
+    if (proxyAddress && (await repo.listNodes()).some((n) => n.id !== node.id && n.proxyAddress === proxyAddress)) {
+      return res.status(409).json({ error: `another node already has ${proxyAddress} as its address` });
+    }
+
+    const saved = await repo.registerNode({ id: node.id, proxyRole: role, proxyAddress, proxyLanRanges: ranges });
+    const outcome = await sync.syncCluster({ switchedOff: node.proxyRole !== 'off' && saved.proxyRole === 'off' ? [node.id] : [] });
+    return res.json({ ...nodeView(saved), sync: outcome });
   });
+
+  /** Where a server's domains answer from, for the panel: its node, the entry nodes that serve them, and what is in the way. */
+  const reachOf = async (deploymentId: string, nodeId: string | null) => {
+    const nodes = await repo.listNodes();
+    const node = nodeId ? nodes.find((n) => n.id === nodeId) : undefined;
+    const entries = nodes.filter((n) => n.proxyRole === 'entry');
+    const r = (await sync.plan()).reach.get(deploymentId);
+    return {
+      node: node ? { id: node.id, name: node.name, role: node.proxyRole } : null,
+      entryNodes: entries.map((n) => ({ id: n.id, name: n.name, address: n.proxyAddress, serves: r ? r.entryNodeIds.includes(n.id) : false })),
+      problem: r ? r.problem : null,
+    };
+  };
 
   router.get('/deployments/:id/routes', requirePlatformAdmin, async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
-    const node = detail.nodeId ? await findNode(detail.nodeId) : null;
-    return res.json({
-      routes: await repo.listProxyRoutes(detail.id),
-      node: node ? { id: node.id, name: node.name, proxyEnabled: node.proxyEnabled } : null,
-    });
+    return res.json({ routes: await repo.listProxyRoutes(detail.id), ...(await reachOf(detail.id, detail.nodeId)) });
   });
 
   router.post('/deployments/:id/routes', requirePlatformAdmin, async (req: Request, res: Response) => {
@@ -235,7 +402,7 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
       throw err;
     }
     await repo.appendDeploymentEvent(detail.id, 'route', `${route.domain} now goes to port ${route.containerPort}${route.lanOnly ? ' (LAN only)' : ''}`);
-    return res.status(201).json({ route, sync: await sync.syncNode(detail.nodeId) });
+    return res.status(201).json({ route, sync: await sync.syncCluster() });
   });
 
   router.delete('/deployments/:id/routes/:routeId', requirePlatformAdmin, async (req: Request, res: Response) => {
@@ -243,8 +410,7 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     if (!route) return res.status(404).json({ error: 'route not found' });
     await repo.deleteProxyRoute(route.id);
     await repo.appendDeploymentEvent(route.deploymentId, 'route', `${route.domain} no longer goes to this server`);
-    const detail = await repo.getDeployment(route.deploymentId);
-    return res.json({ sync: await sync.syncNode(detail?.nodeId ?? null) });
+    return res.json({ sync: await sync.syncCluster() });
   });
 
   return router;

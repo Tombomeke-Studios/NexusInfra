@@ -209,16 +209,19 @@ export async function probeHealth(
  * variable, so it is worked out from the nodes; community only, as the proxy.
  * Its variables are the node agent's.
  */
-export function proxyFeature(nodes: Pick<NodeRecord, 'name' | 'proxyEnabled'>[]): FeatureReport {
-  const on = nodes.filter((n) => n.proxyEnabled).map((n) => n.name);
+export function proxyFeature(nodes: Pick<NodeRecord, 'name' | 'proxyRole'>[]): FeatureReport {
+  const entry = nodes.filter((n) => n.proxyRole === 'entry').map((n) => n.name);
+  const internal = nodes.filter((n) => n.proxyRole === 'internal').map((n) => n.name);
   return {
     id: 'reverse-proxy',
     label: 'Reverse proxy',
-    state: on.length ? 'on' : 'off',
-    summary: on.length
-      ? `Domains reach servers on ${on.join(', ')}. HTTPS uses a self-signed certificate.`
-      : 'Off: no node runs one. Switch it on in a node’s Settings to give servers domains.',
-    variables: ['PROXY_HTTP_PORT', 'PROXY_HTTPS_PORT'],
+    state: entry.length ? 'on' : 'off',
+    summary: entry.length
+      ? `Domains come in through ${entry.join(', ')}${internal.length ? `, and reach servers on ${internal.join(', ')} too` : ''}. HTTPS uses a self-signed certificate.`
+      : internal.length
+        ? `Not reachable yet: ${internal.join(', ')} run one, but no node is an entry node.`
+        : 'Off: no node runs one. Make a node an entry node in its Settings to give servers domains.',
+    variables: ['PROXY_HTTP_PORT', 'PROXY_HTTPS_PORT', 'PROXY_FORWARD_PORT'],
   };
 }
 

@@ -776,28 +776,32 @@ administrator, `502` if provisioning on the agent fails (including a node withou
 
 ### Reverse proxy  *(platform administrators · community edition)*
 
-Each node can run a Traefik that the node's agent manages; a **route** sends a domain to one of a
-server's container ports, over a network only the proxy and that server share — the port need not be
-published. Point the domain's DNS at the node. HTTPS answers with Traefik's own self-signed certificate
-until certificates exist. Every route below is administrators only (`403` otherwise; `404` as usual for
-someone without access to the server). The hosted edition does not have these routes.
+The proxy is cluster-wide. Each node has a **role**: `off`, `entry` (its Traefik takes the web traffic
+for every domain in the cluster on ports 80/443) or `internal` (its Traefik only serves its own servers
+to the entry nodes, on its forwarding port). A **route** sends a domain to one of a server's container
+ports: an entry node reaches a server on its own node over a network only the proxy and that server
+share — the port need not be published — and a server on another node through that node's proxy, at
+the node's **address**, on its forwarding port, with the domain kept. Point the domain's DNS at an entry
+node; it does not change when the server moves. HTTPS answers with Traefik's own self-signed
+certificate until certificates exist. Every route below is administrators only (`403` otherwise; `404`
+as usual for someone without access to the server). The hosted edition does not have these routes.
 
-Every change is handed to the node at once, and the answer carries how that went:
-`sync: { ok: true }`, `{ ok: true, skipped: true }` (no node, or its proxy is off — the route is kept
-and works once it is on) or `{ ok: false, error }` (saved; the node is told again within five minutes,
-when its agent starts, and when a routed server starts there).
+Every change is handed to every node with a proxy at once, and the answer carries how that went:
+`sync: { ok, nodes: [{ id, name, ok, error? }] }` — one entry per node told (none when no node has a
+proxy). A node that failed keeps the saved setting and is told again within five minutes, when its
+agent starts, and when a routed server starts somewhere.
 
 | Method + path | Purpose |
 |---|---|
-| `GET /nodes/:id/proxy` | `{ enabled, lanRanges, lanRangesAreDefault, routes: [{ …route, serverName }], agent }` — `agent` is `{ reachable: true, status: { running, ports, routes, configuredPorts, problem } }` or `{ reachable: false, error }` |
-| `PATCH /nodes/:id/proxy` | Body `{ enabled?: boolean, lanRanges?: string[] \| null }` — `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
-| `GET /deployments/:id/routes` | `{ routes, node: { id, name, proxyEnabled } \| null }` |
-| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already |
+| `GET /nodes/:id/proxy` | `{ role, address, lanRanges, lanRangesAreDefault, connection, routes: [{ …route, serverName }], entryNodes: [{ id, name, address }], agent }` — `routes` are those of servers on this node; `agent` is `{ reachable: true, status: { running, role, ports, routes, configuredPorts: { http, https, forward }, problem } }` or `{ reachable: false, error }` |
+| `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` is the node's own LAN IP (not `0.0.0.0`); a role other than `off` needs one (`400`), and two nodes cannot share one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
+| `GET /deployments/:id/routes` | `{ routes, node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
+| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already. A route is kept whether or not anything can answer for it yet |
 | `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
 
-A LAN-only route answers only connections **from** an address in the node's LAN ranges (the address
-the connection comes from, never a forwarded header); anything else gets `403`. A domain with no route
-gets `404` from the proxy.
+A LAN-only route answers only connections **from** an address in the entry node's LAN ranges (the
+address the connection comes from, never a forwarded header); anything else gets `403`. A node's
+forwarding port answers only the entry nodes' addresses. A domain with no route gets `404` from the proxy.
 
 ### Backups  *(running deployment)*
 

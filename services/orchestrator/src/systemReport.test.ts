@@ -125,14 +125,18 @@ describe('GET /admin/system', () => {
 });
 
 describe('proxyFeature', () => {
-  it('names the nodes that run a reverse proxy', () => {
-    const row = proxyFeature([{ name: 'box', proxyEnabled: true }, { name: 'nas', proxyEnabled: false }]);
+  it('names the entry nodes and the internal ones', () => {
+    const row = proxyFeature([{ name: 'box', proxyRole: 'entry' }, { name: 'gpu', proxyRole: 'internal' }, { name: 'nas', proxyRole: 'off' }]);
     expect(row).toMatchObject({ id: 'reverse-proxy', state: 'on' });
-    expect(row.summary).toMatch(/on box\./);
+    expect(row.summary).toMatch(/through box, and reach servers on gpu too\./);
+    expect(row.variables).toContain('PROXY_FORWARD_PORT');
+  });
+  it('is off, and says why, when no node is an entry node', () => {
+    expect(proxyFeature([{ name: 'gpu', proxyRole: 'internal' }])).toMatchObject({ state: 'off', summary: expect.stringMatching(/no node is an entry node/) });
   });
   it('is off, and says where to switch it on, when no node runs one', () => {
-    const row = proxyFeature([{ name: 'box', proxyEnabled: false }]);
+    const row = proxyFeature([{ name: 'box', proxyRole: 'off' }]);
     expect(row.state).toBe('off');
-    expect(row.summary).toMatch(/node’s Settings/);
+    expect(row.summary).toMatch(/entry node in its Settings/);
   });
 });

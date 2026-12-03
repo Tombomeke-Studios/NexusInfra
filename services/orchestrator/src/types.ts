@@ -46,6 +46,9 @@ export type NodeHealth = 'healthy' | 'degraded' | 'offline';
  */
 export type NodeConnection = 'direct' | 'outbound';
 
+/** A node's part in the built-in reverse proxy: none, the cluster's way in, or serving its own servers to the ways in. */
+export type ProxyRole = 'off' | 'entry' | 'internal';
+
 export interface NodeRecord {
   id: string;
   name: string;
@@ -78,8 +81,10 @@ export interface NodeRecord {
   portRangeEnd: number | null;
   /** How the control plane reaches this node's agent (#416). */
   connection: NodeConnection;
-  /** Whether this node runs the built-in reverse proxy (proxyRoutes.ts). An administrator's setting. */
-  proxyEnabled: boolean;
+  /** This node's part in the built-in reverse proxy (proxyRoutes.ts). An administrator's setting. */
+  proxyRole: ProxyRole;
+  /** The LAN address the other nodes' proxies reach this one on; null until an administrator sets it. */
+  proxyAddress: string | null;
   /** What counts as the LAN for its LAN-only routes; null means the private ranges. */
   proxyLanRanges: string[] | null;
 }
@@ -547,8 +552,10 @@ export interface RegisterNodeInput {
   portRange?: { start: number; end: number } | null;
   /** How the control plane reaches the node's agent (#416); a new node defaults to `direct`. */
   connection?: NodeConnection;
-  /** Switch the node's reverse proxy on or off. */
-  proxyEnabled?: boolean;
+  /** The node's part in the reverse proxy. */
+  proxyRole?: ProxyRole;
+  /** Set (or with null, clear) the LAN address other proxies reach this node on. */
+  proxyAddress?: string | null;
   /** Set (or with null, reset to the private ranges) what counts as the node's LAN. */
   proxyLanRanges?: string[] | null;
 }

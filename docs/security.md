@@ -504,6 +504,14 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   agent writes its routes into a file on a named volume — the only way to change what it does. It
   never talks to the orchestrator, so no node holds a credential for the control plane. (A hand-built
   Traefik with `api.insecure` and the socket mounted is an open dashboard on the LAN and root on the host.)
+- **Cluster-wide, with the entry nodes as the only way in.** An entry node sends a domain whose server
+  runs elsewhere to that node's proxy, on its forwarding port, over the LAN, in plain HTTP. That port
+  answers **only the entry nodes' addresses** (an `ipAllowList` on the connection's source address), and
+  only for the domains of servers on its own node — so it is no way around an entry node's LAN-only
+  check, which happens there. `X-Forwarded-For` is trusted on the forwarding port from the entry nodes
+  only, so a server sees its visitor's address and nobody else can set it. The traffic between nodes is
+  not encrypted: the same as the agents' own traffic, a LAN you control is assumed. A node's address is
+  an administrator's setting, never taken from a heartbeat, and two nodes cannot share one.
 - **A routed server shares a network with Traefik and nothing else** (`nexusinfra-proxy-<id>`): not
   the server's database network, where Traefik would reach the database, and not one network for every
   routed server, where they would reach each other (checked against real Docker).
@@ -512,7 +520,7 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   It is checked strictly (lower-case ASCII labels, no wildcard, no address) by the orchestrator and
   again by the agent, because it is written into a Traefik rule between backticks: a looser check
   is a way to write a rule of one's own. A lookalike Unicode name has to be entered as `xn--`.
-- **LAN only is by the connection's source address**, never `X-Forwarded-For`. It relies on Docker
+- **LAN only is by the connection's source address at the entry node**, never `X-Forwarded-For`. It relies on Docker
   keeping the client's address on a published port, which it does with its default iptables NAT.
   With `userland-proxy` forced or rootless Docker every client arrives as the Docker gateway — an
   address inside the private ranges — and LAN only would let everyone through. New routes are LAN only

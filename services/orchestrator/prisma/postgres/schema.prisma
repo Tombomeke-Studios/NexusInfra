@@ -132,10 +132,13 @@ model Node {
   // The digest of this node's agent link token — never the token. Null until an
   // administrator mints one.
   linkTokenHash String?
-  // The built-in reverse proxy: whether this node runs one, and what counts as
-  // the LAN for routes marked LAN only (a JSON list of address ranges; null
+  // The built-in reverse proxy: this node's role in it ("off", "entry": takes
+  // the cluster's web traffic, "internal": only serves its own servers to the
+  // entry nodes), the LAN address other proxies reach it on, and what counts
+  // as the LAN for routes marked LAN only (a JSON list of address ranges; null
   // means the private ranges). Administrator settings: a heartbeat never touches them.
-  proxyEnabled   Boolean     @default(false)
+  proxyRole      String      @default("off")
+  proxyAddress   String?
   proxyLanRanges String?
   createdAt     DateTime     @default(now())
   deployments   Deployment[]

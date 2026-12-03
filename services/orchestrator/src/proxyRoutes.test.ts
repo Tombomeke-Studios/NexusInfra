@@ -10,8 +10,9 @@ import {
   createProxySync,
   parseDomain,
   parseLanRanges,
+  parseProxyAddress,
   parseRouteInput,
-  proxyStateFor,
+  planCluster,
 } from './proxyRoutes.js';
 import type { NodeRecord, ProxyRouteRecord } from './types.js';
 
@@ -78,6 +79,18 @@ describe('parseRouteInput', () => {
   });
 });
 
+describe('parseProxyAddress', () => {
+  it('takes one address, and clears with null or nothing', () => {
+    expect(parseProxyAddress(' 192.168.0.50 ')).toEqual({ address: '192.168.0.50' });
+    expect(parseProxyAddress('fd00::5')).toEqual({ address: 'fd00::5' });
+    expect(parseProxyAddress(null)).toEqual({ address: null });
+    expect(parseProxyAddress('')).toEqual({ address: null });
+  });
+  it.each(['box.lan', '192.168.0.0/24', '0.0.0.0', '::', 5])('refuses %j', (a) => {
+    expect(parseProxyAddress(a)).toHaveProperty('error');
+  });
+});
+
 const node = (over: Partial<NodeRecord> = {}): NodeRecord => ({
   id: 'node-a',
   name: 'node-a',
@@ -95,7 +108,8 @@ const node = (over: Partial<NodeRecord> = {}): NodeRecord => ({
   portRangeStart: null,
   portRangeEnd: null,
   connection: 'direct',
-  proxyEnabled: true,
+  proxyRole: 'entry',
+  proxyAddress: '192.168.0.50',
   proxyLanRanges: null,
   ...over,
 });
@@ -111,29 +125,93 @@ const routeRecord = (over: Partial<ProxyRouteRecord>): ProxyRouteRecord => ({
   ...over,
 });
 
-describe('proxyStateFor', () => {
+describe('planCluster', () => {
+  const entry = node();
+  const inner = node({ id: 'node-b', name: 'gpu', proxyRole: 'internal', proxyAddress: '192.168.0.229' });
   const deployments = [
     { id: 'dep-1', nodeId: 'node-a' },
     { id: 'dep-2', nodeId: 'node-b' },
   ];
-  const routes = [routeRecord({}), routeRecord({ id: 'r2', deploymentId: 'dep-2', domain: 'b.example.com' })];
+  const routes = [routeRecord({}), routeRecord({ id: 'r2', deploymentId: 'dep-2', domain: 'b.example.com', lanOnly: false })];
+  const ports = new Map([
+    ['node-a', 8480],
+    ['node-b', 9480],
+  ]);
 
-  it('hands a node only the routes of servers placed on it', () => {
-    const state = proxyStateFor(node(), routes, deployments);
-    expect(state.routes).toEqual([{ domain: 'a.example.com', deploymentId: 'dep-1', containerPort: 80, lanOnly: true }]);
+  it('hands an entry node every domain: its own directly, the others to their node\'s forwarding port', () => {
+    const { states } = planCluster([entry, inner], routes, deployments, ports);
+    expect(states.get('node-a')).toEqual({
+      role: 'entry',
+      lanRanges: DEFAULT_LAN_RANGES,
+      entryAddresses: ['192.168.0.50'],
+      routes: [{ domain: 'a.example.com', deploymentId: 'dep-1', containerPort: 80, lanOnly: true }],
+      remoteRoutes: [{ domain: 'b.example.com', address: '192.168.0.229', port: 9480, lanOnly: false }],
+    });
   });
 
-  it('uses the private ranges unless the node has its own', () => {
-    expect(proxyStateFor(node(), routes, deployments).lanRanges).toEqual(DEFAULT_LAN_RANGES);
-    expect(proxyStateFor(node({ proxyLanRanges: ['10.1.0.0/16'] }), routes, deployments).lanRanges).toEqual(['10.1.0.0/16']);
+  it('hands an internal node its own domains and who may forward to it', () => {
+    const { states } = planCluster([entry, inner], routes, deployments, ports);
+    expect(states.get('node-b')).toMatchObject({
+      role: 'internal',
+      entryAddresses: ['192.168.0.50'],
+      routes: [{ domain: 'b.example.com', deploymentId: 'dep-2', containerPort: 80, lanOnly: false }],
+      remoteRoutes: [],
+    });
   });
 
-  it('hands a node whose proxy is off no routes', () => {
-    expect(proxyStateFor(node({ proxyEnabled: false }), routes, deployments)).toMatchObject({ enabled: false, routes: [] });
+  it('sends a domain from every entry node, whichever node its server is on', () => {
+    const second = node({ id: 'node-c', name: 'nas', proxyAddress: '192.168.0.60' });
+    const { states, reach } = planCluster([entry, inner, second], routes, deployments, new Map([...ports, ['node-c', 8480]]));
+    expect(states.get('node-c')!.remoteRoutes.map((r) => r.domain).sort()).toEqual(['a.example.com', 'b.example.com']);
+    expect(states.get('node-b')!.entryAddresses).toEqual(['192.168.0.50', '192.168.0.60']);
+    expect(reach.get('dep-1')).toEqual({ nodeId: 'node-a', entryNodeIds: ['node-a', 'node-c'], problem: null });
+  });
+
+  it('follows a server that moved', () => {
+    const { states } = planCluster([entry, inner], routes, [{ id: 'dep-1', nodeId: 'node-b' }, deployments[1]], ports);
+    expect(states.get('node-a')!.routes).toEqual([]);
+    expect(states.get('node-a')!.remoteRoutes.map((r) => r.domain)).toEqual(['a.example.com', 'b.example.com']);
+    expect(states.get('node-b')!.routes.map((r) => r.domain)).toEqual(['a.example.com', 'b.example.com']);
+  });
+
+  it('uses the node\'s own LAN ranges when it has them', () => {
+    expect(planCluster([node({ proxyLanRanges: ['10.1.0.0/16'] })], routes, deployments, ports).states.get('node-a')!.lanRanges).toEqual(['10.1.0.0/16']);
   });
 
   it('never sends the route id, who made it or when', () => {
-    expect(Object.keys(proxyStateFor(node(), routes, deployments).routes[0]).sort()).toEqual(['containerPort', 'deploymentId', 'domain', 'lanOnly']);
+    expect(Object.keys(planCluster([entry], routes, deployments, ports).states.get('node-a')!.routes[0]).sort()).toEqual(['containerPort', 'deploymentId', 'domain', 'lanOnly']);
+  });
+
+  it.each([
+    ['its proxy is off', { proxyRole: 'off' as const }, /reverse proxy is off on gpu/],
+    ['it is behind NAT', { connection: 'outbound' as const }, /gpu is behind NAT/],
+    ['it has no address', { proxyAddress: null }, /gpu has no LAN address/],
+  ])('keeps a domain but says why it is not reached when its node %s', (_why, over, problem) => {
+    const { states, reach } = planCluster([entry, { ...inner, ...over }], routes, deployments, ports);
+    expect(states.get('node-a')!.remoteRoutes).toEqual([]);
+    expect(reach.get('dep-2')).toMatchObject({ nodeId: 'node-b', entryNodeIds: [], problem: expect.stringMatching(problem) });
+  });
+
+  it('waits for a node\'s forwarding port before sending there', () => {
+    const { reach } = planCluster([entry, inner], routes, deployments, new Map([['node-a', 8480]]));
+    expect(reach.get('dep-2')!.problem).toMatch(/not reported its forwarding port/);
+  });
+
+  it('says when only the server\'s own node answers for it', () => {
+    const second = node({ id: 'node-c', name: 'nas', proxyAddress: '192.168.0.60' });
+    const { reach } = planCluster([node({ connection: 'outbound' }), second], routes, deployments, ports);
+    expect(reach.get('dep-1')).toMatchObject({ entryNodeIds: ['node-a'], problem: expect.stringMatching(/^only node-a answers for it: node-a is behind NAT/) });
+  });
+
+  it('says when there is no entry node at all, or the server is not placed', () => {
+    const { states, reach } = planCluster([inner], routes, [{ id: 'dep-1', nodeId: null }, deployments[1]], ports);
+    expect(states.get('node-b')!.entryAddresses).toEqual([]);
+    expect(reach.get('dep-2')!.problem).toMatch(/no node is an entry node/);
+    expect(reach.get('dep-1')).toMatchObject({ nodeId: null, problem: expect.stringMatching(/not placed/) });
+  });
+
+  it('hands nothing to a node without a proxy', () => {
+    expect(planCluster([entry, { ...inner, proxyRole: 'off' }], routes, deployments, ports).states.has('node-b')).toBe(false);
   });
 });
 
@@ -152,12 +230,20 @@ interface AgentCall {
 describe('proxy routes', () => {
   let repo: InMemoryRepository;
   let calls: AgentCall[];
-  let agentAnswer: { status: number; body: unknown };
+  /** What a node's agent answers a PUT with, by node; anything not here answers 200. */
+  let putAnswer: Record<string, { status: number; body: unknown }>;
   let deploymentId: string;
+  let sync: ReturnType<typeof createProxySync>;
 
+  const nodeOfUrl = (url: string) => /agent-([^:]+):/.exec(url)?.[1] ?? '';
   const fakeAgentFetch = async (url: string, init: RequestInit = {}) => {
-    calls.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(String(init.body)) : undefined });
-    return new Response(JSON.stringify(agentAnswer.body), { status: agentAnswer.status, headers: { 'content-type': 'application/json' } });
+    const method = init.method ?? 'GET';
+    calls.push({ url, method, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    const answer =
+      method === 'PUT'
+        ? (putAnswer[nodeOfUrl(url)] ?? { status: 200, body: { running: true, role: 'entry', ports: { http: 80, https: 443, forward: 8480 }, routes: 1 } })
+        : { status: 200, body: { running: true, role: 'entry', ports: null, routes: null, configuredPorts: { http: 80, https: 443, forward: 8480 }, problem: null } };
+    return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': 'application/json' } });
   };
 
   const appFor = (principal: { id: string; platformRole: 'owner' | 'admin' | 'user' }) => {
@@ -168,7 +254,6 @@ describe('proxy routes', () => {
       (req as express.Request & { userId?: string }).userId = principal.id;
       next();
     });
-    const sync = createProxySync({ repo, agentUrlFor: async (id) => `http://agent-${id}:9100`, agentFetch: fakeAgentFetch });
     app.use(
       createApiRouter({
         repo,
@@ -176,36 +261,41 @@ describe('proxy routes', () => {
         getEntitlements: async () => null,
         publish: async () => true,
         purgeDeploymentData: async () => undefined,
-        onServerDeleted: (nodeId) => void sync.syncNode(nodeId),
+        onServerDeleted: () => void sync.syncCluster(),
       })
     );
     app.use(createProxyRouter({ repo, sync }));
     return app;
   };
+  const admin = () => appFor(ADMIN);
 
   beforeEach(async () => {
     repo = new InMemoryRepository();
     calls = [];
-    agentAnswer = { status: 200, body: { running: true, ports: { http: 80, https: 443 }, routes: 1 } };
+    putAnswer = {};
+    sync = createProxySync({ repo, agentUrlFor: async (id) => `http://agent-${id}:9100`, agentFetch: fakeAgentFetch });
     for (const u of [ADMIN, OWNER, OUTSIDER]) {
       await repo.createUser({ id: u.id, email: u.email, displayName: u.id, passwordHash: '!', platformRole: u.platformRole });
     }
-    await repo.upsertNode({ id: 'node-a', name: 'node-a', lastHeartbeat: new Date().toISOString(), cpuPercent: 5, ramUsedMb: 500, ramTotalMb: 8000 });
+    for (const id of ['node-a', 'node-b']) {
+      await repo.upsertNode({ id, name: id, lastHeartbeat: new Date().toISOString(), cpuPercent: 5, ramUsedMb: 500, ramTotalMb: 8000 });
+    }
     deploymentId = (await request(appFor(OWNER)).post('/deployments').send({ name: 'site', dockerImage: 'nginx' })).body.id;
     await repo.updateDeploymentStatus(deploymentId, { status: 'running', containerId: 'c1', nodeId: 'node-a' });
     calls = [];
   });
 
-  const addRoute = (body: Record<string, unknown> = { domain: 'shop.example.com', containerPort: 80 }) =>
-    request(appFor(ADMIN)).post(`/deployments/${deploymentId}/routes`).send(body);
-  const proxyCalls = () => calls.filter((c) => c.method === 'PUT');
+  const addRoute = (body: Record<string, unknown> = { domain: 'shop.example.com', containerPort: 80 }) => request(admin()).post(`/deployments/${deploymentId}/routes`).send(body);
+  const puts = () => calls.filter((c) => c.method === 'PUT');
+  const lastPutTo = (nodeId: string) => puts().filter((c) => nodeOfUrl(c.url) === nodeId).at(-1)?.body as Record<string, unknown> | undefined;
+  const makeEntry = (nodeId = 'node-a', address = '192.168.0.50') => request(admin()).patch(`/nodes/${nodeId}/proxy`).send({ role: 'entry', address });
 
   describe('who may', () => {
     it('lets the server\'s own owner see none of it — domains are administrators\' for now', async () => {
       expect((await request(appFor(OWNER)).get(`/deployments/${deploymentId}/routes`)).status).toBe(403);
       expect((await request(appFor(OWNER)).post(`/deployments/${deploymentId}/routes`).send({ domain: 'x.example.com', containerPort: 80 })).status).toBe(403);
       expect((await request(appFor(OWNER)).get('/nodes/node-a/proxy')).status).toBe(403);
-      expect((await request(appFor(OWNER)).patch('/nodes/node-a/proxy').send({ enabled: true })).status).toBe(403);
+      expect((await request(appFor(OWNER)).patch('/nodes/node-a/proxy').send({ role: 'entry', address: '192.168.0.50' })).status).toBe(403);
     });
 
     it('answers 404 to someone without access to the server, as every server route does', async () => {
@@ -214,67 +304,96 @@ describe('proxy routes', () => {
   });
 
   describe('node settings', () => {
-    it('switches the proxy on and hands the node its picture', async () => {
-      const res = await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: true });
+    it('makes a node an entry node and hands it its picture', async () => {
+      const res = await makeEntry();
       expect(res.status).toBe(200);
-      expect(res.body).toMatchObject({ enabled: true, lanRangesAreDefault: true, sync: { ok: true } });
-      expect(proxyCalls()).toEqual([{ url: 'http://agent-node-a:9100/proxy', method: 'PUT', body: { enabled: true, lanRanges: DEFAULT_LAN_RANGES, routes: [] } }]);
+      expect(res.body).toMatchObject({ role: 'entry', address: '192.168.0.50', lanRangesAreDefault: true, sync: { ok: true, nodes: [{ id: 'node-a', ok: true }] } });
+      expect(puts()).toEqual([
+        {
+          url: 'http://agent-node-a:9100/proxy',
+          method: 'PUT',
+          body: { role: 'entry', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: ['192.168.0.50'], routes: [], remoteRoutes: [] },
+        },
+      ]);
+    });
+
+    it('will not run a proxy without the node\'s address, nor give two nodes one address', async () => {
+      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ role: 'entry' })).status).toBe(400);
+      await makeEntry();
+      expect((await request(admin()).patch('/nodes/node-b/proxy').send({ role: 'internal', address: '192.168.0.50' })).status).toBe(409);
+      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ address: null })).status).toBe(400);
     });
 
     it('tells the node when it is switched off, so its Traefik goes', async () => {
-      await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: true });
-      await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: false });
-      expect(proxyCalls().at(-1)?.body).toMatchObject({ enabled: false, routes: [] });
+      await makeEntry();
+      const res = await request(admin()).patch('/nodes/node-a/proxy').send({ role: 'off' });
+      expect(res.body.sync.nodes).toEqual([expect.objectContaining({ id: 'node-a', ok: true })]);
+      expect(lastPutTo('node-a')).toMatchObject({ role: 'off', routes: [], remoteRoutes: [] });
     });
 
-    it('leaves a node whose proxy was never on alone', async () => {
-      await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ lanRanges: ['10.0.0.0/8'] });
-      expect(proxyCalls()).toHaveLength(0);
+    it('leaves nodes that have no proxy alone', async () => {
+      await request(admin()).patch('/nodes/node-a/proxy').send({ lanRanges: ['10.0.0.0/8'], address: '192.168.0.50' });
+      expect(puts()).toHaveLength(0);
+    });
+
+    it('re-hands every proxy its picture when one node changes, as the entry nodes are on every node\'s allowlist', async () => {
+      await request(admin()).patch('/nodes/node-b/proxy').send({ role: 'internal', address: '192.168.0.229' });
+      calls = [];
+      await makeEntry();
+      expect(lastPutTo('node-b')).toMatchObject({ role: 'internal', entryAddresses: ['192.168.0.50'] });
+      // The internal node first, so it forwards before the entry node sends.
+      expect(puts().map((c) => nodeOfUrl(c.url))).toEqual(['node-b', 'node-a']);
     });
 
     it('stores the node\'s own LAN ranges and resets them with null', async () => {
-      const set = await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: true, lanRanges: ['10.0.0.0/8'] });
+      const set = await request(admin()).patch('/nodes/node-a/proxy').send({ role: 'entry', address: '192.168.0.50', lanRanges: ['10.0.0.0/8'] });
       expect(set.body).toMatchObject({ lanRanges: ['10.0.0.0/8'], lanRangesAreDefault: false });
-      expect(proxyCalls().at(-1)?.body).toMatchObject({ lanRanges: ['10.0.0.0/8'] });
-      const reset = await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ lanRanges: null });
+      expect(lastPutTo('node-a')).toMatchObject({ lanRanges: ['10.0.0.0/8'] });
+      const reset = await request(admin()).patch('/nodes/node-a/proxy').send({ lanRanges: null });
       expect(reset.body).toMatchObject({ lanRanges: DEFAULT_LAN_RANGES, lanRangesAreDefault: true });
     });
 
     it('refuses bad settings and changes nothing', async () => {
-      expect((await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: 'yes' })).status).toBe(400);
-      expect((await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ lanRanges: ['everyone'] })).status).toBe(400);
-      expect((await repo.listNodes())[0]).toMatchObject({ proxyEnabled: false, proxyLanRanges: null });
+      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ role: 'on', address: '192.168.0.50' })).status).toBe(400);
+      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ enabled: true, address: 'box.lan' })).status).toBe(400);
+      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ lanRanges: ['everyone'] })).status).toBe(400);
+      expect((await repo.listNodes()).find((n) => n.id === 'node-a')).toMatchObject({ proxyRole: 'off', proxyAddress: null, proxyLanRanges: null });
     });
 
     it('says what the node answered when it cannot comply, and keeps the setting', async () => {
-      agentAnswer = { status: 409, body: { error: 'another program on this machine holds one of the proxy\'s ports' } };
-      const res = await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: true });
-      expect(res.body.sync).toEqual({ ok: false, error: 'another program on this machine holds one of the proxy\'s ports' });
-      expect(res.body.enabled).toBe(true);
+      putAnswer['node-a'] = { status: 409, body: { error: 'another program on this machine holds one of the proxy\'s ports' } };
+      const res = await makeEntry();
+      expect(res.body.sync).toEqual({ ok: false, nodes: [{ id: 'node-a', name: 'node-a', ok: false, error: 'another program on this machine holds one of the proxy\'s ports' }] });
+      expect(res.body.role).toBe('entry');
     });
 
     it('names an agent too old to have a proxy', async () => {
-      agentAnswer = { status: 404, body: {} };
-      const res = await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: true });
-      expect(res.body.sync.error).toMatch(/too old/);
+      putAnswer['node-a'] = { status: 404, body: {} };
+      expect((await makeEntry()).body.sync.nodes[0].error).toMatch(/too old/);
     });
 
-    it('shows the settings, the routes on the node with their server, and the agent\'s view', async () => {
-      await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: true });
+    it('shows the settings, the routes on the node with their server, the entry nodes and the agent\'s view', async () => {
+      await makeEntry();
       await addRoute();
-      const res = await request(appFor(ADMIN)).get('/nodes/node-a/proxy');
-      expect(res.body).toMatchObject({ enabled: true, routes: [{ domain: 'shop.example.com', serverName: 'site' }], agent: { reachable: true } });
+      const res = await request(admin()).get('/nodes/node-a/proxy');
+      expect(res.body).toMatchObject({
+        role: 'entry',
+        address: '192.168.0.50',
+        routes: [{ domain: 'shop.example.com', serverName: 'site' }],
+        entryNodes: [{ id: 'node-a', name: 'node-a', address: '192.168.0.50' }],
+        agent: { reachable: true },
+      });
     });
 
     it('answers 404 for a node that does not exist', async () => {
-      expect((await request(appFor(ADMIN)).get('/nodes/nope/proxy')).status).toBe(404);
-      expect((await request(appFor(ADMIN)).patch('/nodes/nope/proxy').send({ enabled: true })).status).toBe(404);
+      expect((await request(admin()).get('/nodes/nope/proxy')).status).toBe(404);
+      expect((await request(admin()).patch('/nodes/nope/proxy').send({ role: 'off' })).status).toBe(404);
     });
   });
 
   describe('a server\'s routes', () => {
     beforeEach(async () => {
-      await request(appFor(ADMIN)).patch('/nodes/node-a/proxy').send({ enabled: true });
+      await makeEntry();
       calls = [];
     });
 
@@ -283,15 +402,39 @@ describe('proxy routes', () => {
       expect(res.status).toBe(201);
       expect(res.body.route).toMatchObject({ domain: 'shop.example.com', containerPort: 80, lanOnly: false, createdBy: ADMIN.id });
       expect(res.body.sync).toMatchObject({ ok: true });
-      expect(proxyCalls().at(-1)?.body).toMatchObject({ routes: [{ domain: 'shop.example.com', deploymentId, containerPort: 80, lanOnly: false }] });
+      expect(lastPutTo('node-a')).toMatchObject({ routes: [{ domain: 'shop.example.com', deploymentId, containerPort: 80, lanOnly: false }] });
       const events = (await repo.getDeployment(deploymentId))!.events;
       expect(events.some((e) => e.message.includes('shop.example.com'))).toBe(true);
     });
 
-    it('lists a server\'s routes with its node', async () => {
+    it('lists a server\'s routes with its node and the entry nodes that answer for them', async () => {
       await addRoute();
-      const res = await request(appFor(ADMIN)).get(`/deployments/${deploymentId}/routes`);
-      expect(res.body).toMatchObject({ routes: [{ domain: 'shop.example.com', lanOnly: true }], node: { id: 'node-a', proxyEnabled: true } });
+      const res = await request(admin()).get(`/deployments/${deploymentId}/routes`);
+      expect(res.body).toEqual({
+        routes: [expect.objectContaining({ domain: 'shop.example.com', lanOnly: true })],
+        node: { id: 'node-a', name: 'node-a', role: 'entry' },
+        entryNodes: [{ id: 'node-a', name: 'node-a', address: '192.168.0.50', serves: true }],
+        problem: null,
+      });
+    });
+
+    it('sends a domain on another node through the entry node, after asking that node its forwarding port', async () => {
+      await request(admin()).patch('/nodes/node-b/proxy').send({ role: 'internal', address: '192.168.0.229' });
+      await repo.updateDeploymentStatus(deploymentId, { status: 'running', containerId: 'c1', nodeId: 'node-b' });
+      calls = [];
+      await addRoute();
+      expect(lastPutTo('node-b')).toMatchObject({ role: 'internal', routes: [{ domain: 'shop.example.com' }], entryAddresses: ['192.168.0.50'] });
+      expect(lastPutTo('node-a')).toMatchObject({ routes: [], remoteRoutes: [{ domain: 'shop.example.com', address: '192.168.0.229', port: 8480, lanOnly: true }] });
+      const res = await request(admin()).get(`/deployments/${deploymentId}/routes`);
+      expect(res.body).toMatchObject({ node: { id: 'node-b', role: 'internal' }, entryNodes: [{ id: 'node-a', serves: true }], problem: null });
+    });
+
+    it('says why a domain is not reached when its server\'s node has no proxy', async () => {
+      await repo.updateDeploymentStatus(deploymentId, { status: 'running', containerId: 'c1', nodeId: 'node-b' });
+      await addRoute();
+      const res = await request(admin()).get(`/deployments/${deploymentId}/routes`);
+      expect(res.body).toMatchObject({ entryNodes: [{ id: 'node-a', serves: false }], problem: 'the reverse proxy is off on node-b' });
+      expect(lastPutTo('node-a')).toMatchObject({ remoteRoutes: [] });
     });
 
     it('refuses a domain already routed anywhere, whatever its case', async () => {
@@ -307,51 +450,58 @@ describe('proxy routes', () => {
     });
 
     it('stores a route even when the node cannot be told, and says so', async () => {
-      agentAnswer = { status: 502, body: { error: 'daemon gone' } };
+      putAnswer['node-a'] = { status: 502, body: { error: 'daemon gone' } };
       const res = await addRoute();
       expect(res.status).toBe(201);
-      expect(res.body.sync).toEqual({ ok: false, error: 'daemon gone' });
+      expect(res.body.sync).toEqual({ ok: false, nodes: [{ id: 'node-a', name: 'node-a', ok: false, error: 'daemon gone' }] });
     });
 
     it('removes a route and hands the node what is left', async () => {
       const id = (await addRoute()).body.route.id;
-      const res = await request(appFor(ADMIN)).delete(`/deployments/${deploymentId}/routes/${id}`);
+      const res = await request(admin()).delete(`/deployments/${deploymentId}/routes/${id}`);
       expect(res.status).toBe(200);
       expect(await repo.listProxyRoutes()).toHaveLength(0);
-      expect(proxyCalls().at(-1)?.body).toMatchObject({ routes: [] });
+      expect(lastPutTo('node-a')).toMatchObject({ routes: [] });
     });
 
     it('will not remove another server\'s route through this one', async () => {
       const id = (await addRoute()).body.route.id;
-      const other = (await request(appFor(ADMIN)).post('/deployments').send({ name: 'other', dockerImage: 'nginx' })).body.id;
-      expect((await request(appFor(ADMIN)).delete(`/deployments/${other}/routes/${id}`)).status).toBe(404);
+      const other = (await request(admin()).post('/deployments').send({ name: 'other', dockerImage: 'nginx' })).body.id;
+      expect((await request(admin()).delete(`/deployments/${other}/routes/${id}`)).status).toBe(404);
       expect(await repo.listProxyRoutes()).toHaveLength(1);
     });
 
-    it('drops a deleted server\'s routes and tells its node', async () => {
+    it('drops a deleted server\'s routes and tells the proxies', async () => {
       await addRoute();
       calls = [];
       expect((await request(appFor(OWNER)).delete(`/deployments/${deploymentId}`)).status).toBe(204);
       expect(await repo.listProxyRoutes()).toHaveLength(0);
-      await new Promise((r) => setTimeout(r, 0));
-      expect(proxyCalls().at(-1)?.body).toMatchObject({ routes: [] });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(lastPutTo('node-a')).toMatchObject({ routes: [] });
     });
 
-    it('keeps a route for a server that is not placed yet, and tells no node', async () => {
+    it('keeps a route for a server that is not placed yet, and says so', async () => {
       await repo.updateDeploymentStatus(deploymentId, { status: 'pending', containerId: null, nodeId: null });
-      const res = await addRoute();
-      expect(res.status).toBe(201);
-      expect(res.body.sync).toEqual({ ok: true, skipped: true });
+      expect((await addRoute()).status).toBe(201);
+      expect((await request(admin()).get(`/deployments/${deploymentId}/routes`)).body).toMatchObject({ node: null, problem: 'this server is not placed on a node' });
     });
   });
 
-  describe('syncAll', () => {
-    it('hands every node with its proxy on its picture, and only those', async () => {
-      await repo.upsertNode({ id: 'node-b', name: 'node-b', lastHeartbeat: new Date().toISOString(), cpuPercent: 5, ramUsedMb: 500, ramTotalMb: 8000 });
-      await repo.registerNode({ id: 'node-a', proxyEnabled: true });
-      const sync = createProxySync({ repo, agentUrlFor: async (id) => `http://agent-${id}:9100`, agentFetch: fakeAgentFetch });
-      await sync.syncAll();
-      expect(proxyCalls().map((c) => c.url)).toEqual(['http://agent-node-a:9100/proxy']);
+  describe('syncCluster', () => {
+    it('hands every node with a proxy its picture, and only those', async () => {
+      await repo.registerNode({ id: 'node-a', proxyRole: 'entry', proxyAddress: '192.168.0.50' });
+      await sync.syncCluster();
+      expect(puts().map((c) => c.url)).toEqual(['http://agent-node-a:9100/proxy']);
+    });
+
+    it('asks a node its forwarding port once, and again after its agent restarts', async () => {
+      await repo.registerNode({ id: 'node-a', proxyRole: 'entry', proxyAddress: '192.168.0.50' });
+      await sync.syncCluster();
+      await sync.syncCluster();
+      expect(calls.filter((c) => c.method === 'GET')).toHaveLength(1);
+      sync.forget('node-a');
+      await sync.syncCluster();
+      expect(calls.filter((c) => c.method === 'GET')).toHaveLength(2);
     });
   });
 });

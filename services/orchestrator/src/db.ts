@@ -218,7 +218,8 @@ function toNodeRecord(n: PrismaNode): NodeRecord {
     portRangeStart: n.portRangeStart ?? null,
     portRangeEnd: n.portRangeEnd ?? null,
     connection: n.connection === 'outbound' ? 'outbound' : 'direct',
-    proxyEnabled: n.proxyEnabled,
+    proxyRole: n.proxyRole === 'entry' || n.proxyRole === 'internal' ? n.proxyRole : 'off',
+    proxyAddress: n.proxyAddress ?? null,
     proxyLanRanges: parseLanRanges(n.proxyLanRanges),
     cpuCores: n.cpuCores,
     id: n.id,
@@ -690,7 +691,8 @@ export class PrismaRepository implements Repository {
         portRangeStart: input.portRange?.start ?? null,
         portRangeEnd: input.portRange?.end ?? null,
         connection: input.connection ?? 'direct',
-        proxyEnabled: input.proxyEnabled ?? false,
+        proxyRole: input.proxyRole ?? 'off',
+        proxyAddress: input.proxyAddress ?? null,
         proxyLanRanges: input.proxyLanRanges ? JSON.stringify(input.proxyLanRanges) : null,
         // Registered-but-unseen → epoch so it reads offline until its agent beats.
         lastHeartbeat: new Date(0),
@@ -701,7 +703,8 @@ export class PrismaRepository implements Repository {
         ...(input.agentUrl !== undefined ? { agentUrl: input.agentUrl } : {}),
         ...(input.maintenance !== undefined ? { maintenance: input.maintenance } : {}),
         ...(input.connection !== undefined ? { connection: input.connection } : {}),
-        ...(input.proxyEnabled !== undefined ? { proxyEnabled: input.proxyEnabled } : {}),
+        ...(input.proxyRole !== undefined ? { proxyRole: input.proxyRole } : {}),
+        ...(input.proxyAddress !== undefined ? { proxyAddress: input.proxyAddress } : {}),
         ...(input.proxyLanRanges !== undefined ? { proxyLanRanges: input.proxyLanRanges ? JSON.stringify(input.proxyLanRanges) : null } : {}),
         ...(input.portRange !== undefined
           ? { portRangeStart: input.portRange?.start ?? null, portRangeEnd: input.portRange?.end ?? null }
