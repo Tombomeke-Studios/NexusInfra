@@ -17,7 +17,7 @@ import { PlayerCount } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
 import { IconStop, IconRestart, IconPlay } from '../components/Icons';
 import { useToast } from '../components/Toast';
-import { formatLimits, formatRelative, isGameServer, shortId } from '../format';
+import { formatLimits, formatRelative, isGameServer, serverKind, shortId } from '../format';
 import { can, ROLE_LABELS, type ServerRole } from '../permissions';
 import { Loading } from '../components/Loading';
 
@@ -449,7 +449,7 @@ function ServerTable({
                         color: 'var(--color-text-subtle)',
                       }}
                     >
-                      {isGameServer(d) ? 'game' : 'app'}
+                      {serverKind(d)}
                     </span>
                   </span>
                 </td>

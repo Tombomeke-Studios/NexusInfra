@@ -373,6 +373,13 @@ it". Every item carries the `edition:hosted` label on GitHub.
 
 ---
 
+### `feature/LS/new-wizard` — New Deployment wizard, websites and apps (PR open)
+- [x] Offer websites and popular apps with their current versions (#492) — `catalogue.ts`, `imageVersions.ts` (Docker Hub ∩ endoflife.date), `GET /apps`, create with `appId` + optional database
+- [x] Turn New Deployment into a step-by-step wizard (#493) — fixed-size card, image picker with bundled logos, size presets in Preferences, hardware preview
+- [x] Refuse a host port another container on the node already publishes (#494) 🐛 — agent `GET /ports/in-use`
+- [x] Stop showing catalogue apps as game servers in the server list (#495) 🐛
+- [x] Let a size in Preferences be cleared and retyped (#496) 🐛
+
 ## Done
 
 ### `feature/agent-link` — agent links for nodes behind NAT (fleet-support, NexusFleet K11)

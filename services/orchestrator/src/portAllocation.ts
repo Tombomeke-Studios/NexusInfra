@@ -4,11 +4,23 @@ import type { NodeRecord, Repository } from './types.js';
 // The repository side of host ports (#233): what a node's servers hold, and
 // taking a set for one server. Pure decisions live in portPool.ts.
 
-export async function takenPorts(repo: Repository, nodeId: string): Promise<TakenPorts> {
+/**
+ * Host ports something other than the panel's servers already publishes on a
+ * node — another stack's containers — keyed by port, naming the container. The
+ * node reports them (`GET /ports/in-use` on its agent); empty when it cannot.
+ */
+export type ExternalPorts = Map<number, string>;
+
+export async function takenPorts(repo: Repository, nodeId: string, external: ExternalPorts = new Map()): Promise<TakenPorts> {
   const names = new Map((await repo.listDeployments()).map((d) => [d.id, d.name]));
   const taken: TakenPorts = new Map();
   for (const a of await repo.listPortAllocations({ nodeId })) {
     taken.set(a.port, { deploymentId: a.deploymentId, name: names.get(a.deploymentId) ?? 'another server' });
+  }
+  // Not a server of this panel, so no deployment holds it — but Docker will
+  // refuse the bind all the same, and `auto` must step over it.
+  for (const [port, container] of external) {
+    if (!taken.has(port)) taken.set(port, { deploymentId: '', name: `${container} (not managed by NexusInfra)` });
   }
   return taken;
 }
@@ -16,8 +28,17 @@ export async function takenPorts(repo: Repository, nodeId: string): Promise<Take
 export type Allocation = { ok: true; ports: Record<string, string>; hostPorts: number[] } | { ok: false; status: 400 | 409; error: string };
 
 /** Plan a server's ports on a node without writing anything — for a check before other work. */
-export async function checkPorts(repo: Repository, node: NodeRecord, ports: Record<string, string>, self?: string): Promise<Allocation> {
-  return planPorts({ ports, range: rangeOf(node), taken: await takenPorts(repo, node.id), self });
+export async function checkPorts(repo: Repository, node: NodeRecord, ports: Record<string, string>, self?: string, external?: ExternalPorts): Promise<Allocation> {
+  return planPorts({ ports, range: rangeOf(node), taken: await takenPorts(repo, node.id, external), self });
+}
+
+/** The first of a server's host ports another container on the node already publishes, or null. */
+export function externalClash(ports: Record<string, string>, external: ExternalPorts): string | null {
+  for (const key of Object.keys(ports)) {
+    const holder = external.get(Number(key));
+    if (holder) return `port ${key} is already used by ${holder} (not managed by NexusInfra) on this node`;
+  }
+  return null;
 }
 
 /**
@@ -25,8 +46,8 @@ export async function checkPorts(repo: Repository, node: NodeRecord, ports: Reco
  * another request that planned the same port a moment earlier; the unique
  * constraint catches that, and it is reported like any other conflict.
  */
-export async function allocatePorts(repo: Repository, deploymentId: string, node: NodeRecord, ports: Record<string, string>): Promise<Allocation> {
-  const plan = await checkPorts(repo, node, ports, deploymentId);
+export async function allocatePorts(repo: Repository, deploymentId: string, node: NodeRecord, ports: Record<string, string>, external?: ExternalPorts): Promise<Allocation> {
+  const plan = await checkPorts(repo, node, ports, deploymentId, external);
   if (!plan.ok) return plan;
   try {
     await repo.replacePortAllocations(deploymentId, node.id, plan.hostPorts);

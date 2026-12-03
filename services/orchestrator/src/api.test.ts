@@ -992,15 +992,25 @@ describe('deployment API', () => {
     expect(provisioned).toEqual([false]);
   });
 
-  it('rejects a database on a stopped deployment or with a bad engine', async () => {
+  it('adds a database to a stopped server, but not to one on no node, nor with a bad engine', async () => {
+    const dbApp = express();
+    dbApp.use(express.json());
+    dbApp.use(asPrincipal());
+    dbApp.use(
+      createApiRouter({
+        repo, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding, publish: async () => true,
+        provisionDatabase: async (req) => ({ containerId: 'db-1', host: req.name, port: 3306, lan: null }),
+      })
+    );
     await seedHealthyNode(repo);
-    const created = await request(app).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
-    // Not running → 409.
-    expect((await request(app).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql' })).status).toBe(409);
+    const created = await request(dbApp).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'stopped', containerId: null });
+    // The server joins the database's network on its next start, so it need not be running.
+    expect((await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql' })).status).toBe(201);
+    expect((await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mongo' })).status).toBe(400);
 
-    await repo.updateDeploymentStatus(created.body.id, { status: 'running', containerId: 'abc', nodeId: 'node-local' });
-    // Running but unknown engine → 400.
-    expect((await request(app).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mongo' })).status).toBe(400);
+    await repo.updateDeploymentStatus(created.body.id, { nodeId: null });
+    expect((await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql' })).status).toBe(409);
   });
 
   it('creates, lists, restores and deletes a backup', async () => {
@@ -2944,5 +2954,137 @@ describe('host ports per node (#233)', () => {
     const res = await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 30000, end: 30010 } });
     expect(res.body.outsideRange).toBe(1);
     expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port)).toEqual([8080]);
+  });
+});
+
+describe('the app catalogue (New Deployment wizard)', () => {
+  let repo: InMemoryRepository;
+  let published: string[];
+  let provisioned: Array<{ engine: string; name: string; deploymentId: string; expose: boolean }>;
+  let failProvisioning: boolean;
+
+  const php = [
+    { version: '8.6', tag: '8.6-alpine', support: 'active' as const, eol: '2030-12-31' },
+    { version: '8.5', tag: '8.5-alpine', support: 'active' as const, eol: '2029-12-31' },
+  ];
+
+  function appsApp() {
+    const app = express();
+    app.use(express.json());
+    app.use(asPrincipal());
+    app.use(
+      createApiRouter({
+        repo, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
+        publish: async (key) => (published.push(key), true),
+        appVersions: async (a) => (a.id === 'mysql' ? [{ version: '26.10', tag: '26.10', support: 'security', eol: null }, { version: '9.7', tag: '9.7', support: 'active', eol: null }] : php),
+        provisionDatabase: async ({ engine, name, deploymentId, expose }) => {
+          if (failProvisioning) throw new Error('pull failed');
+          provisioned.push({ engine, name, deploymentId, expose });
+          return { containerId: 'db-1', host: name, port: engine === 'postgres' ? 5432 : 3306, lan: null };
+        },
+        // Held until the test runs it, so it can look at the server in between.
+        runBeforeStart: (run) => void pending.push(run),
+        // Earshot publishes 8000 on this node.
+        hostPortsInUse: async () => new Map([[8000, 'earshot-api-1']]),
+      })
+    );
+    return app;
+  }
+  let pending: Array<() => Promise<void>>;
+  const runPending = () => Promise.all(pending.map((run) => run()));
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    published = [];
+    provisioned = [];
+    pending = [];
+    failProvisioning = false;
+    await seedUser(repo);
+    await seedHealthyNode(repo);
+  });
+
+  it('lists the apps with their versions and the one a new server gets', async () => {
+    const res = await request(appsApp()).get('/apps');
+    expect(res.status).toBe(200);
+    const byId = Object.fromEntries((res.body as Array<{ id: string }>).map((a) => [a.id, a])) as Record<string, any>;
+    expect(byId['php-site']).toMatchObject({ kind: 'website', logo: 'php', port: 80, defaultTag: '8.6-alpine', database: { required: false } });
+    expect(byId.wordpress.database).toEqual({ engines: ['mariadb', 'mysql'], required: true });
+    // The newest MySQL is on security fixes only; a new server gets the newest still in active support.
+    expect(byId.mysql.defaultTag).toBe('9.7');
+    // The recipe stays on the server.
+    expect(byId['php-site'].env).toBeUndefined();
+  });
+
+  it('creates a PHP website from the catalogue and starts it at once without a database', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'php-site', appVersion: '8.5-alpine', hostPort: 8080, dockerImage: 'ignored/image' });
+    expect(res.status).toBe(201);
+    const config = await repo.getDeploymentConfig(res.body.id);
+    expect(config).toMatchObject({ dockerImage: 'webdevops/php-nginx:8.5-alpine', ports: { '8080': '80' }, type: 'app:php-site', persistPaths: ['/app'] });
+    expect(published).toEqual(['infra.deployment.created', 'infra.server.start']);
+  });
+
+  it('makes the database first, then starts the server with its variables', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'My Site', appId: 'php-site', hostPort: 8080, database: { engine: 'mariadb' } });
+    expect(res.status).toBe(201);
+    expect(published).toEqual(['infra.deployment.created']);
+    await runPending();
+
+    expect(provisioned).toEqual([{ engine: 'mariadb', name: 'my_site_db1', deploymentId: res.body.id, expose: false }]);
+    const [db] = await repo.listDatabases(res.body.id);
+    const config = await repo.getDeploymentConfig(res.body.id);
+    expect(config!.env).toMatchObject({ DB_HOST: 'my_site_db1', DB_PORT: '3306', DB_NAME: 'my_site_db1', DB_USER: db.username, DB_PASSWORD: db.password });
+    expect(published).toEqual(['infra.deployment.created', 'infra.server.start']);
+  });
+
+  it('gives an app that needs a database one without being asked', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'blog', appId: 'wordpress', hostPort: 8081 });
+    expect(res.status).toBe(201);
+    await runPending();
+    expect(provisioned.map((p) => p.engine)).toEqual(['mariadb']);
+  });
+
+  it('marks the server failed, and never starts it, when its database cannot be made', async () => {
+    failProvisioning = true;
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'php-site', hostPort: 8080, database: { engine: 'postgres' } });
+    await runPending();
+    expect((await repo.getDeployment(res.body.id))!.status).toBe('failed');
+    expect(published).not.toContain('infra.server.start');
+  });
+
+  it('refuses a port another stack on the node already publishes, naming it', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8000 });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('port 8000 is already used by earshot-api-1 (not managed by NexusInfra) on this node');
+    expect(await repo.listDeployments()).toHaveLength(0);
+  });
+
+  it('steps over a port another stack publishes when picking one automatically', async () => {
+    await repo.registerNode({ id: 'node-local', portRange: { start: 8000, end: 8010 } });
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'static-site' });
+    expect(res.status).toBe(201);
+    expect((await repo.getDeploymentConfig(res.body.id))!.ports).toEqual({ '8001': '80' });
+  });
+
+  it('refuses to start a server whose port another stack has taken since', async () => {
+    let used = new Map<number, string>();
+    const app = express();
+    app.use(express.json());
+    app.use(asPrincipal());
+    app.use(createApiRouter({ repo, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding, publish: async () => true, hostPortsInUse: async () => used }));
+    const created = await request(app).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8000 });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'stopped', containerId: null });
+    used = new Map([[8000, 'earshot-api-1']]);
+    const start = await request(app).post(`/deployments/${created.body.id}/start`);
+    expect(start.status).toBe(409);
+    expect(start.body.error).toMatch(/port 8000 is already used by earshot-api-1/);
+  });
+
+  it('refuses an unknown app, a bad version, a database without an app, and an engine the app cannot use', async () => {
+    const app = appsApp();
+    expect((await request(app).post('/deployments').send({ name: 'x', appId: 'nope' })).status).toBe(400);
+    expect((await request(app).post('/deployments').send({ name: 'x', appId: 'php-site', appVersion: '8.6; rm -rf /' })).status).toBe(400);
+    expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'nginx', database: { engine: 'mysql' } })).status).toBe(400);
+    expect((await request(app).post('/deployments').send({ name: 'x', appId: 'wordpress', hostPort: 8080, database: { engine: 'postgres' } })).status).toBe(400);
+    expect(await repo.listDeployments()).toHaveLength(0);
   });
 });

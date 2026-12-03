@@ -13,6 +13,7 @@ import { restoreTargetFor } from './backups.js';
 import { collectDisk, resolveDiskPath, type DiskPathChoice } from './disk.js';
 import { publishPorts } from './ports.js';
 import { digestOf, type ImageFacts } from './images.js';
+import { hostPortsInUse, type HostPortUse } from './hostPorts.js';
 import { DEPLOYMENT_LABEL, pathsToPersist, volumeMounts, volumeNameFor, type VolumeMount } from './volumes.js';
 import { DATABASE_LABEL, serverNetworkFor, type DatabaseSpec } from './databases.js';
 import type { TerminalSession } from './terminal.js';
@@ -729,6 +730,11 @@ export class DockerodeRuntime implements ContainerRuntime {
   // code. Cmd is an argv array — never a shell string — so paths can't inject.
   // Public wrapper for the console (#68): the user runs commands in their own
   // container, so a shell string (sh -c) is the intent — no injection concern here.
+  /** Host ports running containers other than the panel's servers publish (hostPorts.ts). */
+  async hostPortsInUse(): Promise<HostPortUse[]> {
+    return hostPortsInUse(await this.docker.listContainers(), DEPLOYMENT_LABEL);
+  }
+
   execCommand(containerId: string, cmd: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     return this.exec(containerId, cmd);
   }

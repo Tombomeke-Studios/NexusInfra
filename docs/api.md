@@ -348,6 +348,23 @@ still means the default, which is how an optional password (default `""`) stays 
 An egg may carry `query: { protocol, port }` (#382) — how to ask a running server of that kind for its
 players and version, on which **container** port. See `GET /deployments/:id/query`.
 
+### `GET /apps`
+
+The app catalogue the New Deployment wizard offers besides game servers: the two website kinds
+(`static-site`, `php-site`), popular self-hosted apps, and databases on their own port. Each entry has
+`id`, `name`, `kind` (`website`/`app`), `category` (`web`/`tools`/`database`/`admin`), `logo`,
+`description`, `image`, `port` (the container's), `database` (`{ engines, required }` or `null`),
+`versions` and `defaultTag`. The recipe itself — variables, data directories, generated secrets —
+stays on the server.
+
+`versions` are **looked up, not typed** (`imageVersions.ts`): the tags the image has on Docker Hub,
+less the release lines endoflife.date says have reached their end of life, newest first. Each is
+`{ version, tag, support, eol }`, where `support` is `active`, `security` (fixes for security only) or
+`unknown` (nobody tracks that software). `defaultTag` is the newest line still in active support —
+not always the newest: MySQL's newest innovation release can already be on security fixes only.
+Cached 12 hours; without a route out, the catalogue's baked versions are served (retried after 10
+minutes). Like Minecraft's versions they are **suggestions**: any tag is accepted at creation.
+
 ### `POST /deployments`
 
 Create and place a deployment.
@@ -390,6 +407,26 @@ dropped rather than passed through as arbitrary container environment, missing o
 default, and the egg's `fixedEnv` (such as Minecraft's `EULA=TRUE`) is applied last. `ports` is still
 honoured, as the host-side override. `400` for an unknown egg or an invalid answer, with the message
 naming the field as the person saw it ("Player slots must be a whole number").
+
+**From the app catalogue:** send `appId`, and optionally `appVersion` (any image tag; default the
+catalogue's newest baked version), `hostPort` (a number, or `auto` from the node's port range — the
+default) and `database: { engine }`. As with an egg, the entry decides the image, the container port,
+the data directories and the variables, and `dockerImage`/`env` are ignored. `400` for an unknown app,
+a version that is not an image tag, an engine the app cannot use, or a `database` without an `appId`.
+
+With a database — asked for, or because the app needs one (WordPress, Ghost) — the server is created
+`pending`, and its database is made **before its first start**, after the response: pulling a database
+image can take longer than a proxy waits. The app's own variables name it (`WORDPRESS_DB_HOST`, …; the
+PHP website gets `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). If it cannot be made the
+server is marked `failed`, with the reason in its events, and never started. Counts against the plan's
+database quota like any other (hosted).
+
+**Ports other containers hold:** the node is asked which host ports its other containers publish
+(another compose stack, a reverse proxy). A port one of them holds is refused with `409`, naming the
+container ("port 8000 is already used by earshot-api-1 (not managed by NexusInfra) on this node"), and
+`auto` steps over it. The same check runs when a server's ports are edited and before it starts. A node
+that cannot answer leaves only the panel's own allocations to check, as before; a port held by a plain
+process rather than a container is still found only at start.
 
 **Keeping data across restarts (#324):** the agent removes a container on every stop, so a server's
 data lives in **named volumes owned by the deployment** instead of in the container. Three sources
@@ -703,13 +740,14 @@ The log and stats streams send an SSE comment (`: keep-alive`) every 25 s and th
 ping, so a proxy in front (Cloudflare closes idle connections after 100 s) does not end them on a
 quiet server.
 
-### Managed databases  *(running deployment)*
+### Managed databases
 
 Each database is its own engine container the owning Node Agent starts, with credentials the Orchestrator
 generates and records (#109). It sits on a network it shares with its server only (#490): `host` is its
 name there and `port` the engine's port, which is how the server connects. `lanHost`/`lanPort` are set
 only when a platform administrator also exposed it on the node's LAN address. `404` if the deployment is
-unknown, `409` if it is not running, `400` on a bad engine, `403` for `expose` from anyone but a platform
+unknown, `409` if it is on no node (it need not be running: the server joins the database's network on
+its next start), `400` on a bad engine, `403` for `expose` from anyone but a platform
 administrator, `502` if provisioning on the agent fails (including a node without
 `DATABASE_EXPOSE_ADDRESS` asked to expose one).
 
