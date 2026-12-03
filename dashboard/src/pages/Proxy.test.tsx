@@ -84,7 +84,8 @@ describe('Proxy page', () => {
   it('says where DNS points, and lists every node and every domain', async () => {
     stubFetch(routed);
     renderPage();
-    expect(await screen.findByText(/Point your domains/)).toHaveTextContent('192.168.0.229');
+    await userEvent.hover(await screen.findByRole('button', { name: 'Where to point DNS' }));
+    expect(screen.getByRole('tooltip')).toHaveTextContent("Point your domains' DNS — and your router's ports 80 and 443 — at 192.168.0.229.");
     expect(screen.getByRole('region', { name: 'Proxy on box' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Proxy on gpu' })).toBeInTheDocument();
     const row = within(screen.getByRole('table')).getByText('shop.example.com').closest('tr')!;

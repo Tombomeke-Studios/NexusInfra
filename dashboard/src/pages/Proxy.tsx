@@ -80,11 +80,7 @@ export function Proxy() {
       )}
       {data && (
         <>
-          {dns ? (
-            <p className="alert alert--success" style={{ marginBottom: 18, fontSize: '.88rem' }}>
-              Point your domains&apos; DNS — and your router&apos;s ports 80 and 443 — at <span className="mono">{dns}</span>.
-            </p>
-          ) : (
+          {!dns && (
             <p role="note" className="alert alert--warning" style={{ marginBottom: 18, fontSize: '.88rem' }}>
               No node is an entry node yet, so no domain is answered. Make one an entry node below — usually the one your router forwards ports 80 and 443 to.
             </p>
@@ -95,7 +91,10 @@ export function Proxy() {
             <ProxyNode key={n.id} node={n} onChanged={() => void load()} />
           ))}
 
-          <h2 style={{ fontSize: '1.05rem', margin: '26px 0 10px' }}>Domains</h2>
+          <h2 style={{ fontSize: '1.05rem', margin: '26px 0 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
+            Domains
+            {dns && <InfoHint label="Where to point DNS" text={`Point your domains' DNS — and your router's ports 80 and 443 — at ${dns}.`} />}
+          </h2>
           <DomainList routes={data.routes} nodes={data.nodes} onChanged={() => void load()} />
         </>
       )}
@@ -273,12 +272,14 @@ function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]
 
   return (
     <div className="card" style={{ padding: '16px 18px' }}>
+      <AddDomain onAdded={onChanged} />
+      <div style={{ borderTop: '1px solid var(--color-border)', margin: '16px -18px 0', padding: '14px 18px 0' }} />
       {routes.length === 0 ? (
-        <p className="subtle" style={{ margin: '0 0 14px', fontSize: '.84rem' }}>
+        <p className="subtle" style={{ margin: 0, fontSize: '.84rem' }}>
           No domains yet.
         </p>
       ) : (
-        <div style={{ overflowX: 'auto', marginBottom: 14 }}>
+        <div style={{ overflowX: 'auto' }}>
           <table className="table" style={{ fontSize: '.84rem', minWidth: 720 }}>
             <thead>
               <tr>
@@ -325,7 +326,6 @@ function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]
           </table>
         </div>
       )}
-      <AddDomain onAdded={onChanged} />
     </div>
   );
 }
