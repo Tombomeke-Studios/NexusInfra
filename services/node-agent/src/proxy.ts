@@ -254,9 +254,13 @@ export function traefikDynamicConfig(state: ProxyState): string {
   if (entry && [...state.routes, ...state.remoteRoutes].some((r) => r.lanOnly)) middlewares[lanOnly] = { ipAllowList: { sourceRange: state.lanRanges } };
   if (state.entryAddresses.length && state.routes.length) middlewares[fromEntry] = { ipAllowList: { sourceRange: state.entryAddresses } };
 
-  const http: Record<string, unknown> = { routers, services };
+  // Empty sections are left out: Traefik refuses a file with an empty
+  // `routers` ("cannot be a standalone element") and then serves nothing from it.
+  const http: Record<string, unknown> = {};
+  if (Object.keys(routers).length) http.routers = routers;
+  if (Object.keys(services).length) http.services = services;
   if (Object.keys(middlewares).length) http.middlewares = middlewares;
-  return `${JSON.stringify({ http }, null, 2)}\n`;
+  return `${JSON.stringify(Object.keys(http).length ? { http } : {}, null, 2)}\n`;
 }
 
 /** Ports the node publishes Traefik on, from `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` / `PROXY_FORWARD_PORT`. */

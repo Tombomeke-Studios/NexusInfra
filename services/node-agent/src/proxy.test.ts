@@ -154,7 +154,7 @@ describe('traefikDynamicConfig', () => {
 
   it('opens nothing on the forwarding port while there is no entry node', () => {
     const config = parse(state({ role: 'internal', routes: [route] }));
-    expect(config).toEqual({ http: { routers: {}, services: { 'srv-dep-1-80': expect.anything() } } });
+    expect(config).toEqual({ http: { services: { 'srv-dep-1-80': expect.anything() } } });
   });
 
   it('puts LAN-only routes behind an allowlist of the given ranges, and only those', () => {
@@ -175,7 +175,8 @@ describe('traefikDynamicConfig', () => {
 
   it('has no middleware when no route is LAN only, and no routers with no routes', () => {
     expect(parse(state({ routes: [route] })).http.middlewares).toBeUndefined();
-    expect(parse(state())).toEqual({ http: { routers: {}, services: {} } });
+    // Never an empty section: Traefik refuses the whole file for one.
+    expect(parse(state())).toEqual({});
   });
 
   it('shares one service between two domains for the same server and port', () => {
