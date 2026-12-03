@@ -1095,6 +1095,61 @@ export function setNodePortRange(nodeId: string, range: { start: number; end: nu
   return request(`/nodes/${nodeId}/ports`, { method: 'PATCH', body: JSON.stringify({ range }) });
 }
 
+// ── The built-in reverse proxy (orchestrator proxyRoutes.ts) — administrators, community edition ──
+
+export interface ProxyRoute {
+  id: string;
+  deploymentId: string;
+  domain: string;
+  containerPort: number;
+  lanOnly: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** How handing the node its routes went. `skipped`: no node to tell, or its proxy is off. */
+export type ProxySyncOutcome = { ok: true; skipped?: boolean } | { ok: false; error: string };
+
+export interface ProxyAgentStatus {
+  running: boolean;
+  ports: { http: number; https: number } | null;
+  routes: number | null;
+  configuredPorts: { http: number; https: number } | null;
+  problem: string | null;
+}
+
+export interface NodeProxy {
+  enabled: boolean;
+  lanRanges: string[];
+  lanRangesAreDefault: boolean;
+  routes: Array<ProxyRoute & { serverName: string | null }>;
+  agent: { reachable: true; status: ProxyAgentStatus } | { reachable: false; error: string };
+}
+
+export function getNodeProxy(nodeId: string): Promise<NodeProxy> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`);
+}
+
+/** Switch a node's proxy on or off, and/or set its LAN ranges (null: back to the private ranges). */
+export function setNodeProxy(
+  nodeId: string,
+  patch: { enabled?: boolean; lanRanges?: string[] | null },
+): Promise<Pick<NodeProxy, 'enabled' | 'lanRanges' | 'lanRangesAreDefault'> & { sync: ProxySyncOutcome }> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export function listServerRoutes(id: string): Promise<{ routes: ProxyRoute[]; node: { id: string; name: string; proxyEnabled: boolean } | null }> {
+  return request(`/deployments/${id}/routes`);
+}
+
+export function addServerRoute(id: string, route: { domain: string; containerPort: number; lanOnly: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
+}
+
+export function removeServerRoute(id: string, routeId: string): Promise<{ sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'DELETE' });
+}
+
 /** Permanently delete a deployment (stops it first if running). */
 export function deleteDeployment(id: string): Promise<void> {
   return request(`/deployments/${id}`, { method: 'DELETE' });
