@@ -365,6 +365,23 @@ not always the newest: MySQL's newest innovation release can already be on secur
 Cached 12 hours; without a route out, the catalogue's baked versions are served (retried after 10
 minutes). Like Minecraft's versions they are **suggestions**: any tag is accepted at creation.
 
+### `GET /images/search?q=<text>[&community=true]`
+
+Images on Docker Hub, for when the catalogue has nothing (`imageSearch.ts`). The orchestrator asks, never
+the browser. `q` is 2–100 characters of letters, digits, spaces and `. _ - /`; anything else is `400`
+before Docker Hub is asked. Answers `{ reachable, results }`, each result
+`{ name, description, source, stars, pulls }`: `name` is what to pull (`nginx`, `grafana/grafana`),
+`source` is who stands behind it — `official` (Docker's own), `verified` (a verified publisher),
+`open-source` (a project Docker sponsors) or `community` (anybody). **Community images are left out
+unless `community=true`.** `reachable: false` means Docker Hub could not be asked — not that nothing
+matched. Cached 10 minutes per search; an unreachable Docker Hub is asked again after a minute.
+
+### `GET /images/tags?repo=<repository>`
+
+A Docker Hub image's tags, newest-updated first with `latest` at the top when it exists, at most 30:
+`{ reachable, tags }`. `repo` is `nginx` or `org/name` — no registry, no tag (`400` otherwise).
+Cached an hour. Images on another registry have no tag list here; the wizard asks for the tag instead.
+
 ### `POST /deployments`
 
 Create and place a deployment.

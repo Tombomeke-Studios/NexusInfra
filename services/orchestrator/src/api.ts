@@ -28,6 +28,7 @@ import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
 import { getMinecraftVersions } from './minecraftVersions.js';
 import { APPS, AppValidationError, buildAppDeployment, getApp, type AppEntry } from './catalogue.js';
 import { defaultVersion, getImageVersions, type OfferedVersion } from './imageVersions.js';
+import { dockerHubTags, isTrusted, parseHubRepo, parseSearchQuery, searchDockerHub, type SearchAnswer, type TagsAnswer } from './imageSearch.js';
 import { fetchEntitlements, ramChangeProblem, ramProblem, usageFor, type Entitlements } from './entitlements.js';
 import { creditProblem, fetchStanding, type Standing } from './credit.js';
 import { bridgeFetch } from './bridge.js';
@@ -231,6 +232,9 @@ export interface ApiDeps {
   minecraftVersions?: () => Promise<string[]>;
   /** The versions to offer for a catalogue app; injected for the same reason. */
   appVersions?: (app: AppEntry) => Promise<OfferedVersion[]>;
+  /** Docker Hub search and tag lists (imageSearch.ts); injected for the same reason. */
+  imageSearch?: (query: string) => Promise<SearchAnswer>;
+  imageTags?: (repo: string) => Promise<TagsAnswer>;
   /**
    * Runs the work a new server waits on before its first start — its database.
    * Tests await it; production lets it run after the response, since pulling a
@@ -426,6 +430,8 @@ export function createApiRouter(deps: ApiDeps): Router {
   const selectNode = deps.selectNode ?? defaultSelectNode;
   const minecraftVersions = deps.minecraftVersions ?? getMinecraftVersions;
   const appVersions = deps.appVersions ?? ((app: AppEntry) => getImageVersions(app.id, app.versions));
+  const imageSearch = deps.imageSearch ?? ((query: string) => searchDockerHub(query));
+  const imageTags = deps.imageTags ?? ((repo: string) => dockerHubTags(repo));
   const hostPortsInUse = deps.hostPortsInUse ?? defaultHostPortsInUse;
   const externalPortsOn = async (nodeId: string) => hostPortsInUse(await agentUrlFor(nodeId));
   const runBeforeStart =
@@ -1283,6 +1289,28 @@ export function createApiRouter(deps: ApiDeps): Router {
         defaultTag: defaultVersion(versions[i])?.tag ?? null,
       }))
     );
+  });
+
+  /**
+   * Images on Docker Hub, for when the catalogue has nothing (imageSearch.ts).
+   * Community images — anybody's — only with `community=true`; the rest are
+   * Docker's own, verified publishers' and sponsored open-source projects'.
+   * `reachable: false` means Docker Hub could not be asked, not that nothing
+   * matched. Readable to any signed-in user, like the catalogue.
+   */
+  router.get('/images/search', async (req: Request, res: Response) => {
+    const query = parseSearchQuery(req.query.q);
+    if (!query) return res.status(400).json({ error: 'search for 2 to 100 letters, digits, spaces or . _ - /' });
+    const withCommunity = req.query.community === 'true';
+    const answer = await imageSearch(query);
+    res.json({ reachable: answer.reachable, results: answer.results.filter((r) => withCommunity || isTrusted(r.source)) });
+  });
+
+  /** A Docker Hub image's tags, newest-updated first (`repo` is `nginx` or `org/name`). */
+  router.get('/images/tags', async (req: Request, res: Response) => {
+    const repo = parseHubRepo(req.query.repo);
+    if (!repo) return res.status(400).json({ error: 'repo must be a Docker Hub repository, e.g. nginx or grafana/grafana' });
+    res.json(await imageTags(repo));
   });
 
   // Node health is what the Overview renders, so it stays readable to any

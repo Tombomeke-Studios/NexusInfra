@@ -3088,3 +3088,64 @@ describe('the app catalogue (New Deployment wizard)', () => {
     expect(await repo.listDeployments()).toHaveLength(0);
   });
 });
+
+describe('finding an image on Docker Hub (New Deployment wizard)', () => {
+  const found = [
+    { name: 'jellyfin/jellyfin', description: 'Media', source: 'open-source' as const, stars: 1611, pulls: '100M+' },
+    { name: 'someone/jellyfin', description: 'Mine', source: 'community' as const, stars: 1, pulls: '1K+' },
+  ];
+  let asked: string[];
+
+  function hubApp(reachable = true) {
+    const app = express();
+    app.use(express.json());
+    app.use(asPrincipal({ id: 'user-2', platformRole: 'user' }));
+    app.use(
+      createApiRouter({
+        repo: new InMemoryRepository(), checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
+        imageSearch: async (q) => (asked.push(q), { reachable, results: reachable ? found : [] }),
+        imageTags: async (repo) => (asked.push(repo), { reachable: true, tags: ['latest', '10.11'] }),
+      })
+    );
+    return app;
+  }
+
+  beforeEach(() => {
+    asked = [];
+  });
+
+  it('hides community images unless they are asked for', async () => {
+    const res = await request(hubApp()).get('/images/search').query({ q: 'Jellyfin' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ reachable: true, results: [found[0]] });
+    expect(asked).toEqual(['jellyfin']);
+
+    const all = await request(hubApp()).get('/images/search').query({ q: 'jellyfin', community: 'true' });
+    expect(all.body.results.map((r: { name: string }) => r.name)).toEqual(['jellyfin/jellyfin', 'someone/jellyfin']);
+  });
+
+  it('says when Docker Hub could not be asked', async () => {
+    expect((await request(hubApp(false)).get('/images/search').query({ q: 'nginx' })).body).toEqual({ reachable: false, results: [] });
+  });
+
+  it('refuses a search that is not one before asking Docker Hub', async () => {
+    for (const q of ['', 'x', 'a&page_size=1000', 'y'.repeat(101)]) {
+      expect((await request(hubApp()).get('/images/search').query({ q })).status).toBe(400);
+    }
+    expect((await request(hubApp()).get('/images/search')).status).toBe(400);
+    expect(asked).toEqual([]);
+  });
+
+  it("lists an image's tags, official images under library/", async () => {
+    const res = await request(hubApp()).get('/images/tags').query({ repo: 'mariadb' });
+    expect(res.body).toEqual({ reachable: true, tags: ['latest', '10.11'] });
+    expect(asked).toEqual(['library/mariadb']);
+  });
+
+  it('refuses tags for anything that is not a Docker Hub repository', async () => {
+    for (const repo of ['ghcr.io/org/app', 'nginx:latest', '../../users', '']) {
+      expect((await request(hubApp()).get('/images/tags').query({ repo })).status).toBe(400);
+    }
+    expect(asked).toEqual([]);
+  });
+});
