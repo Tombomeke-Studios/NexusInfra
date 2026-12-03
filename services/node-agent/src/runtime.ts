@@ -21,7 +21,9 @@ import {
   PROXY_CONFIG_FILE,
   PROXY_CONFIG_VOLUME,
   PROXY_CONTAINER,
+  PROXY_INSTANCE_LABEL,
   PROXY_LABEL,
+  PROXY_SPEC_LABEL,
   PROXY_SETTLE_MS,
   TRAEFIK_IMAGE,
   proxyAliasFor,
@@ -30,6 +32,7 @@ import {
   traefikContainerSpec,
   traefikDynamicConfig,
   type ProxyPorts,
+  type ProxyRole,
   type ProxyState,
 } from './proxy.js';
 import type { TerminalSession } from './terminal.js';
@@ -168,8 +171,10 @@ export interface ContainerRuntime {
 export interface ProxyStatus {
   /** Traefik's container is running. */
   running: boolean;
-  /** The host ports it is published on, when it exists. */
-  ports: ProxyPorts | null;
+  /** The role its container was made for; off when there is none. */
+  role: ProxyRole;
+  /** The host ports it is published on, when it exists. An internal node publishes only `forward`. */
+  ports: PublishedProxyPorts | null;
   /** Routes in the config this agent last wrote; null before its first since it started. */
   routes: number | null;
 }
@@ -187,6 +192,13 @@ export interface ProxyRuntime {
 /** Traefik could not take its host ports — something else on the machine holds one. */
 export class ProxyPortTakenError extends Error {}
 
+export type PublishedProxyPorts = { forward: number; http?: number; https?: number };
+
+/** The ports a proxy in this role actually publishes: an internal node only its forwarding port. */
+function publishedPorts(role: ProxyRole, ports: ProxyPorts): PublishedProxyPorts {
+  return role === 'entry' ? { ...ports } : { forward: ports.forward };
+}
+
 /**
  * Real Docker runtime via dockerode. On Windows this talks to Docker Desktop's
  * named pipe; on Linux/macOS the default unix socket — dockerode auto-detects.
@@ -195,11 +207,25 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
   private docker: Docker;
   /** The routes file this process last wrote, so an unchanged sync writes nothing. */
   private proxyConfigWritten: { content: string; routes: number } | null = null;
+  /** Names of this agent's proxy: its container, config volume, and the instance its networks are labelled with. */
+  private readonly proxy: { instance: string; container: string; volume: string };
   /** Probed once on first start and reused; the kernel does not change under us. */
   private cgroupSupport?: CgroupSupport;
 
-  constructor(docker?: Docker) {
+  /**
+   * `proxyInstance` gives this agent's proxy names of its own, so two agents
+   * can share one Docker daemon — the real-Docker test of a two-node cluster.
+   * Never set in production: one node, one daemon, one proxy.
+   */
+  constructor(docker?: Docker, options: { proxyInstance?: string } = {}) {
     this.docker = docker ?? new Docker();
+    const instance = options.proxyInstance ?? '';
+    if (instance && !/^[a-z0-9]{1,16}$/.test(instance)) throw new Error('proxyInstance must be 1-16 lower-case letters or digits');
+    this.proxy = {
+      instance,
+      container: instance ? `${PROXY_CONTAINER}-${instance}` : PROXY_CONTAINER,
+      volume: instance ? `${PROXY_CONFIG_VOLUME}-${instance}` : PROXY_CONFIG_VOLUME,
+    };
   }
 
   private logConfig?: Promise<LogConfig | undefined>;
@@ -296,7 +322,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     if (spec.deploymentId) await this.joinServerNetwork(container.id, spec.deploymentId);
     // A routed server is reached by the node's proxy over a network of its own;
     // a new container joins it the same way.
-    if (spec.deploymentId) await this.joinNetworkIfPresent(container.id, proxyNetworkFor(spec.deploymentId), [proxyAliasFor(spec.deploymentId)], 'proxy');
+    if (spec.deploymentId) await this.joinNetworkIfPresent(container.id, proxyNetworkFor(spec.deploymentId, this.proxy.instance), [proxyAliasFor(spec.deploymentId)], 'proxy');
 
     await container.start();
     return container.id;
@@ -328,25 +354,32 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
   // ── The built-in reverse proxy (proxy.ts) ──────────────────────────────────
 
   async applyProxy(state: ProxyState, ports: ProxyPorts): Promise<ProxyStatus> {
-    const networks = await this.docker.listNetworks({ filters: { label: [`${PROXY_LABEL}=network`] } });
-    if (!state.enabled) {
-      await this.removeByName(PROXY_CONTAINER);
+    const { instance, container: containerName, volume } = this.proxy;
+    const networks = (await this.docker.listNetworks({ filters: { label: [`${PROXY_LABEL}=network`] } })).filter(
+      (n) => (n.Labels?.[PROXY_INSTANCE_LABEL] ?? '') === instance
+    );
+    if (state.role === 'off') {
+      await this.removeByName(containerName);
       for (const n of networks) await this.removeNetworkWithMembers(n.Name);
       this.proxyConfigWritten = null;
-      return { running: false, ports: null, routes: null };
+      return { running: false, role: 'off', ports: null, routes: null };
     }
 
     await this.ensureImage(TRAEFIK_IMAGE);
-    await this.docker.createVolume({ Name: PROXY_CONFIG_VOLUME, Labels: { [PROXY_LABEL]: 'config' } });
-    const traefik = await this.ensureTraefik(ports);
+    await this.docker.createVolume({ Name: volume, Labels: { [PROXY_LABEL]: 'config' } });
+    const traefik = await this.ensureTraefik(state.role, ports, state.entryAddresses);
 
     // Each routed server's own network, holding Traefik and that server only.
     const wanted = routedDeployments(state.routes);
     const have = new Set(networks.map((n) => n.Name));
     for (const deploymentId of wanted) {
-      const name = proxyNetworkFor(deploymentId);
+      const name = proxyNetworkFor(deploymentId, instance);
       if (!have.has(name)) {
-        await this.docker.createNetwork({ Name: name, Driver: 'bridge', Labels: { [PROXY_LABEL]: 'network', 'nexusinfra.proxy.deployment': deploymentId } });
+        await this.docker.createNetwork({
+          Name: name,
+          Driver: 'bridge',
+          Labels: { [PROXY_LABEL]: 'network', [PROXY_INSTANCE_LABEL]: instance, 'nexusinfra.proxy.deployment': deploymentId },
+        });
       }
       await this.joinNetworkIfPresent(traefik, name, [], 'proxy');
       // Running ones only: stop removes a server's container, and the next one joins in start().
@@ -358,43 +391,49 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
     // The routes, once their networks exist. Traefik notices the file change itself.
     const content = traefikDynamicConfig(state);
+    const routes = state.routes.length + state.remoteRoutes.length;
     if (this.proxyConfigWritten?.content !== content) {
       await this.docker.getContainer(traefik).putArchive(buildTarball(PROXY_CONFIG_FILE, content), { path: PROXY_CONFIG_DIR });
-      this.proxyConfigWritten = { content, routes: state.routes.length };
+      this.proxyConfigWritten = { content, routes };
     }
 
-    // Networks of servers that no longer have a route — once Traefik has read
-    // the new file, or a request still routed there would hang.
+    // Networks of servers that no longer have a route here — once Traefik has
+    // read the new file, or a request still routed there would hang.
     const stale = networks.filter((n) => !wanted.includes(n.Labels?.['nexusinfra.proxy.deployment'] ?? ''));
     if (stale.length) {
       await new Promise((resolve) => setTimeout(resolve, PROXY_SETTLE_MS));
       for (const n of stale) await this.removeNetworkWithMembers(n.Name);
     }
-    return { running: true, ports, routes: state.routes.length };
+    return { running: true, role: state.role, ports: publishedPorts(state.role, ports), routes };
   }
 
   async proxyStatus(): Promise<ProxyStatus> {
-    const info = await this.docker.getContainer(PROXY_CONTAINER).inspect().catch(() => null);
-    if (!info) return { running: false, ports: null, routes: null };
-    const [http, https] = (info.Config?.Labels?.['nexusinfra.proxy.ports'] ?? '').split(',').map(Number);
+    const info = await this.docker.getContainer(this.proxy.container).inspect().catch(() => null);
+    if (!info) return { running: false, role: 'off', ports: null, routes: null };
+    const labels = info.Config?.Labels ?? {};
+    const role: ProxyRole = labels['nexusinfra.proxy.role'] === 'internal' ? 'internal' : 'entry';
+    const [http, https, forward] = (labels['nexusinfra.proxy.ports'] ?? '').split(',').map(Number);
     return {
       running: Boolean(info.State?.Running),
-      ports: http && https ? { http, https } : null,
+      role,
+      ports: http && https && forward ? publishedPorts(role, { http, https, forward }) : null,
       routes: this.proxyConfigWritten?.routes ?? null,
     };
   }
 
-  /** Traefik's container as `ports` and the pinned image say it should be, running. Its id. */
-  private async ensureTraefik(ports: ProxyPorts): Promise<string> {
-    const spec = traefikContainerSpec(ports);
-    const info = await this.docker.getContainer(PROXY_CONTAINER).inspect().catch(() => null);
-    const current = info && info.Config?.Image === spec.Image && info.Config?.Labels?.['nexusinfra.proxy.ports'] === spec.Labels['nexusinfra.proxy.ports'];
+  /** Traefik's container as the role, ports and pinned image say it should be, running. Its id. */
+  private async ensureTraefik(role: Exclude<ProxyRole, 'off'>, ports: ProxyPorts, entryAddresses: string[]): Promise<string> {
+    const spec = traefikContainerSpec({ name: this.proxy.container, volume: this.proxy.volume, role, ports, entryAddresses });
+    const info = await this.docker.getContainer(this.proxy.container).inspect().catch(() => null);
+    // The spec label covers the image, the command and the ports: a change in
+    // any of them (a role, an entry node added) means a container made again.
+    const current = info && info.Config?.Labels?.[PROXY_SPEC_LABEL] === spec.Labels[PROXY_SPEC_LABEL];
     if (info && current) {
       if (!info.State?.Running) await this.startTraefik(this.docker.getContainer(info.Id));
       return info.Id;
     }
-    // Another version or other ports: made again. Its routes are on the volume,
-    // and its networks are joined again by the caller.
+    // Made again. Its routes are on the volume, and its networks are joined
+    // again by the caller.
     if (info) await this.docker.getContainer(info.Id).remove({ force: true });
     this.proxyConfigWritten = null;
     const logConfig = await this.gameLogConfig();

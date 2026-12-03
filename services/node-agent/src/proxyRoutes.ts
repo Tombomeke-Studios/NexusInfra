@@ -8,7 +8,7 @@ import { ProxyPortTakenError, type ProxyRuntime } from './runtime.js';
 // has to remember anything itself, and a missed sync heals on the next one.
 
 export interface ProxyRouterOptions {
-  /** The node's proxy ports, or why its settings are unusable (`PROXY_HTTP_PORT`/`PROXY_HTTPS_PORT`). */
+  /** The node's proxy ports, or why its settings are unusable (`PROXY_HTTP_PORT`/`PROXY_HTTPS_PORT`/`PROXY_FORWARD_PORT`). */
   ports: ProxyPorts | { problem: string };
 }
 
@@ -30,7 +30,7 @@ export function createProxyRouter(runtime: ProxyRuntime, options: ProxyRouterOpt
     const parsed = parseProxyState(req.body);
     if ('error' in parsed) return res.status(400).json({ error: parsed.error });
     const ports = options.ports;
-    if (parsed.state.enabled && 'problem' in ports) return res.status(409).json({ error: `this node's proxy settings are wrong: ${ports.problem}` });
+    if (parsed.state.role !== 'off' && 'problem' in ports) return res.status(409).json({ error: `this node's proxy settings are wrong: ${ports.problem}` });
 
     const run = queue.then(() => runtime.applyProxy(parsed.state, ports as ProxyPorts));
     queue = run.catch(() => undefined);
