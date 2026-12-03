@@ -651,7 +651,8 @@ for one port cannot both succeed. A clash answers `409` naming the holder: *"por
 used by survival on this node"*. Checked on create, on a `ports` edit (`PATCH /deployments/:id`),
 on first placement, and on the target of a migration; released on delete.
 
-A node may have a **port range**. Then explicit ports must lie inside it (`400` otherwise), and a
+A node may have a **port range**. Then new explicit ports must lie inside it (`400` otherwise) — a port
+a server already holds there stays its own, even outside a range set after it took it — and a
 host port written as **`auto`** — `{ "ports": { "auto": "25565" } }` — takes the lowest free port in
 the range (`409` when the range is full). Without a range, any free port may be named and `auto` is
 refused.

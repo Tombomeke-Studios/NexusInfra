@@ -42,6 +42,16 @@ describe('planPorts (#233)', () => {
     });
   });
 
+  it('lets a server keep a port it already holds outside a pool set later', () => {
+    const own: TakenPorts = new Map([[25565, { deploymentId: 'me', name: 'minecraft' }]]);
+    const range = { start: 8000, end: 8050 };
+    expect(planPorts({ ports: { '25565': '25565' }, range, taken: own, self: 'me' })).toEqual({ ok: true, ports: { '25565': '25565' }, hostPorts: [25565] });
+    // Only its own: another server's port, a new one, or a request with no server, is still held to the pool.
+    expect(planPorts({ ports: { '25565': '25565' }, range, taken: own, self: 'other' })).toMatchObject({ ok: false, status: 400 });
+    expect(planPorts({ ports: { '25566': '25565' }, range, taken: own, self: 'me' })).toMatchObject({ ok: false, error: expect.stringMatching(/outside this node's port range/) });
+    expect(planPorts({ ports: { '25565': '25565' }, range, taken: own })).toMatchObject({ ok: false });
+  });
+
   it('refuses something that is not a port', () => {
     for (const bad of ['0', '70000', 'http', '12.5']) expect(planPorts({ ports: { [bad]: '80' }, range: null, taken }).ok).toBe(false);
   });

@@ -398,6 +398,10 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
 
+### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
+- [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused — `orchestrator/src/portPool.ts`
+- [ ] Later: several port ranges per node, and administrators may name any free port outside them
+
 ### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round)
 - [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation (#501) 🐛 — `activity.ts`
 - [x] Link each server in the recent activity to its page (#502)

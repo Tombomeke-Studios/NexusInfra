@@ -39,7 +39,10 @@ export type PortPlan = { ok: true; ports: Record<string, string>; hostPorts: num
 /**
  * Resolve a server's port map on one node: `auto` becomes a free port from the
  * pool, explicit ports are checked against the pool and against every other
- * server there. The server's own current ports never count against it.
+ * server there. The server's own current ports never count against it — not
+ * as taken, and not against a pool set after it took them, which keeps them
+ * (`PATCH /nodes/:id/ports`); otherwise any later edit of the server, even of
+ * its description, was refused for a port it already had.
  */
 export function planPorts(input: { ports: Record<string, string>; range: PortRange | null; taken: TakenPorts; self?: string }): PortPlan {
   const { range, taken, self } = input;
@@ -57,7 +60,8 @@ export function planPorts(input: { ports: Record<string, string>; range: PortRan
     if (key.toLowerCase() === AUTO_PORT) continue;
     const port = asPort(key);
     if (port === null) return { ok: false, status: 400, error: `${key} is not a port — use a number from 1 to 65535, or "auto"` };
-    if (range && (port < range.start || port > range.end)) {
+    const held = self !== undefined && taken.get(port)?.deploymentId === self;
+    if (range && !held && (port < range.start || port > range.end)) {
       return { ok: false, status: 400, error: `port ${port} is outside this node's port range ${range.start}–${range.end}` };
     }
     const holder = taken.get(port);
