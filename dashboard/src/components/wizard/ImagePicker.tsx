@@ -1,28 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppEntry } from '../../api';
-import { filterApps, looksLikeImage, PICKER_FILTERS, type PickerFilter } from '../../wizard';
+import { searchImages, type AppEntry, type HubImage } from '../../api';
+import { LOGOS } from '../../logos';
+import { filterApps, imageReference, looksLikeImage, PICKER_FILTERS, REGISTRIES, shortImageName, SOURCE_LABELS, type PickerFilter } from '../../wizard';
 import { AppLogo } from './AppLogo';
+
+/** Docker's own and vouched-for images read as safe; anybody's as a caution. */
+const SOURCE_TONE: Record<HubImage['source'], string> = { official: 'info', verified: 'success', 'open-source': 'success', community: 'warning' };
+
+/** How long typing has to pause before Docker Hub is asked. */
+const SEARCH_DELAY_MS = 400;
+
+type HubState =
+  | { status: 'idle' }
+  | { status: 'searching'; query: string }
+  | { status: 'done'; query: string; reachable: boolean; results: HubImage[] };
 
 /**
  * "Choose image": a card over the wizard's body with a search bar and filters.
- * Picks a catalogue app, or — when nothing matches and what was typed is an
- * image reference — that image as it is.
+ * Picks a catalogue app; when the catalogue has nothing, an image found on
+ * Docker Hub (asked by the orchestrator); or any image — typed as it is, or
+ * put together under "Or add another image" from a registry, a name and a tag.
  */
 export function ImagePicker({
   open,
   apps,
   onPickApp,
   onPickImage,
+  onPickHub,
   onClose,
 }: {
   open: boolean;
   apps: AppEntry[];
   onPickApp: (app: AppEntry) => void;
   onPickImage: (image: string) => void;
+  /** A Docker Hub image by its name (`nginx`, `grafana/grafana`); the tag is chosen after. */
+  onPickHub: (name: string) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<PickerFilter>('all');
+  const [mode, setMode] = useState<'browse' | 'other'>('browse');
+  const [community, setCommunity] = useState(false);
+  const [hub, setHub] = useState<HubState>({ status: 'idle' });
   const search = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
 
@@ -36,6 +55,7 @@ export function ImagePicker({
     // of the tab order and the accessibility tree.
     if (root.current) root.current.inert = !open;
     if (!open) {
+      setMode('browse');
       // Closed some other way (Cancel, a pick): take back the entry it added,
       // or the phone's back button would first "close" a picker already shut.
       if (pushed.current) {
@@ -60,6 +80,33 @@ export function ImagePicker({
   const list = filterApps(apps, filter, query);
   const typed = query.trim();
   const canUseTyped = typed !== '' && looksLikeImage(typed);
+  // Docker Hub is asked only when the catalogue has nothing, and only for what
+  // could be a search: a full reference with a registry or tag is used as it is.
+  const hubQuery = open && mode === 'browse' && !list.length && /^[a-z0-9][a-z0-9._/ -]{1,99}$/i.test(typed) ? typed.toLowerCase() : '';
+
+  useEffect(() => {
+    if (!hubQuery) {
+      setHub({ status: 'idle' });
+      return;
+    }
+    let live = true;
+    setHub({ status: 'searching', query: hubQuery });
+    const timer = setTimeout(() => {
+      searchImages(hubQuery, community)
+        .then((answer) => {
+          if (!live) return;
+          const results = Array.isArray(answer?.results) ? answer.results : [];
+          setHub({ status: 'done', query: hubQuery, reachable: answer?.reachable === true, results });
+        })
+        .catch(() => live && setHub({ status: 'done', query: hubQuery, reachable: false, results: [] }));
+    }, SEARCH_DELAY_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [hubQuery, community]);
+
+  const showHub = hubQuery !== '';
 
   return (
     <div
@@ -75,57 +122,219 @@ export function ImagePicker({
         }
       }}
     >
+      {mode === 'other' ? (
+        <OtherImageForm onUse={onPickImage} onBack={() => setMode('browse')} onCancel={onClose} />
+      ) : (
+        <>
+          <div className="wz-picker__top">
+            <div className="wz-picker__search">
+              <input
+                ref={search}
+                className="input"
+                aria-label="Search apps or type an image"
+                placeholder="Search apps and Docker Hub, or type any image (ghcr.io/org/app:1.2)"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (list.length === 1) onPickApp(list[0]);
+                    else if (!list.length && canUseTyped && !showHub) onPickImage(typed);
+                  }
+                }}
+              />
+              <button type="button" className="btn btn--ghost" onClick={onClose}>
+                Cancel
+              </button>
+            </div>
+            <div className="wz-chips" role="group" aria-label="Filter">
+              {PICKER_FILTERS.map((f) => (
+                <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="wz-picker__grid">
+            {list.map((a) => (
+              <button key={a.id} type="button" className="wz-app" onClick={() => onPickApp(a)} title={a.description}>
+                <AppLogo logo={a.logo} name={a.name} />
+                <span>
+                  <b>{a.name}</b>
+                  <span className="mono">{a.defaultTag ? `${a.image}:${a.defaultTag}` : a.image}</span>
+                </span>
+              </button>
+            ))}
+            {showHub && (
+              <HubResults
+                hub={hub}
+                community={community}
+                onCommunity={setCommunity}
+                onPick={onPickHub}
+              />
+            )}
+            {canUseTyped && (
+              <div className="wz-picker__own">
+                {list.length || showHub ? 'Or ' : 'No popular app matches. '}
+                <button type="button" className="link-button" onClick={() => onPickImage(typed)}>
+                  use “{typed}” as the image
+                </button>
+              </div>
+            )}
+            {!list.length && !canUseTyped && !showHub && (
+              <div className="wz-picker__own">{typed ? 'No popular app matches, and that is not an image name.' : 'Nothing in this category yet.'}</div>
+            )}
+            <div className="wz-picker__own">
+              <button type="button" className="link-button" onClick={() => setMode('other')}>
+                Or add another image
+              </button>{' '}
+              from GitHub, Quay, GitLab or a registry of your own.
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function HubResults({
+  hub,
+  community,
+  onCommunity,
+  onPick,
+}: {
+  hub: HubState;
+  community: boolean;
+  onCommunity: (on: boolean) => void;
+  onPick: (name: string) => void;
+}) {
+  return (
+    <section className="wz-hub" aria-label="Docker Hub" aria-busy={hub.status === 'searching'}>
+      <div className="wz-hub__head">
+        <span className="wz-sec">On Docker Hub</span>
+        <label className="wz-hub__toggle">
+          <input type="checkbox" checked={community} onChange={(e) => onCommunity(e.target.checked)} /> Show community images
+        </label>
+      </div>
+      {hub.status === 'searching' && <p className="wz-hub__note" role="status">Searching Docker Hub…</p>}
+      {hub.status === 'done' && !hub.reachable && (
+        <p className="wz-hub__note" role="status">Docker Hub cannot be reached from this panel. You can still type an image name.</p>
+      )}
+      {hub.status === 'done' && hub.reachable && !hub.results.length && (
+        <p className="wz-hub__note" role="status">
+          Nothing on Docker Hub matches{community ? '.' : ' from Docker, verified publishers or sponsored open-source projects. Tick “Show community images” to see everyone’s.'}
+        </p>
+      )}
+      {hub.status === 'done' && hub.results.length > 0 && (
+        <div className="wz-hub__list">
+          {hub.results.map((r) => {
+            const short = shortImageName(r.name);
+            // A logo only for Docker's own images: anyone can call theirs "nginx".
+            const logo = r.source === 'official' && LOGOS[short] ? short : '';
+            return (
+              <button key={r.name} type="button" className="wz-app" onClick={() => onPick(r.name)} title={r.description || r.name}>
+                <AppLogo logo={logo} name={short} />
+                <span>
+                  <b>
+                    {r.name} <span className={`badge badge--${SOURCE_TONE[r.source]} wz-src`}>{SOURCE_LABELS[r.source]}</span>
+                  </b>
+                  <span className="wz-hub__desc">{r.description || 'No description'}</span>
+                  <span className="wz-hub__meta">
+                    {[r.pulls && `${r.pulls} pulls`, r.stars !== null && `${r.stars.toLocaleString()} ★`].filter(Boolean).join(' · ')}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {community && hub.status === 'done' && hub.results.some((r) => r.source === 'community') && (
+        <p className="wz-hub__note">Community images are published by anyone. Check who made one before you run it.</p>
+      )}
+    </section>
+  );
+}
+
+function OtherImageForm({ onUse, onBack, onCancel }: { onUse: (image: string) => void; onBack: () => void; onCancel: () => void }) {
+  const [registry, setRegistry] = useState('ghcr');
+  const [host, setHost] = useState('');
+  const [name, setName] = useState('');
+  const [tag, setTag] = useState('');
+  const [tried, setTried] = useState(false);
+  const first = useRef<HTMLSelectElement>(null);
+  useEffect(() => first.current?.focus(), []);
+
+  const chosen = REGISTRIES.find((r) => r.id === registry)!;
+  const { ref, problem } = imageReference({ registry, host, name, tag });
+  const use = () => {
+    setTried(true);
+    if (ref) onUse(ref);
+  };
+
+  return (
+    <form
+      className="wz-other"
+      aria-label="Add another image"
+      onSubmit={(e) => {
+        e.preventDefault();
+        use();
+      }}
+    >
       <div className="wz-picker__top">
-        <div className="wz-picker__search">
-          <input
-            ref={search}
-            className="input"
-            aria-label="Search apps or type an image"
-            placeholder="Search apps, or type any image (ghcr.io/org/app:1.2)"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                if (list.length === 1) onPickApp(list[0]);
-                else if (!list.length && canUseTyped) onPickImage(typed);
-              }
-            }}
-          />
-          <button type="button" className="btn btn--ghost" onClick={onClose}>
+        <div className="wz-picker__search" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <b>Add another image</b>
+          <button type="button" className="btn btn--ghost" onClick={onCancel}>
             Cancel
           </button>
         </div>
-        <div className="wz-chips" role="group" aria-label="Filter">
-          {PICKER_FILTERS.map((f) => (
-            <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
-              {f.label}
-            </button>
-          ))}
+      </div>
+      <div className="wz-other__body">
+        <label className="field">
+          <span className="field__label">Registry</span>
+          <select ref={first} className="select" aria-label="Registry" value={registry} onChange={(e) => setRegistry(e.target.value)}>
+            {REGISTRIES.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {chosen.host === null && (
+          <label className="field">
+            <span className="field__label">Registry address</span>
+            <input className="input mono" aria-label="Registry address" value={host} onChange={(e) => setHost(e.target.value)} placeholder="registry.example.com:5000" autoComplete="off" spellCheck={false} />
+          </label>
+        )}
+        <div className="wz-other__row">
+          <label className="field" style={{ flex: 2 }}>
+            <span className="field__label">Image</span>
+            <input className="input mono" aria-label="Image" value={name} onChange={(e) => setName(e.target.value)} placeholder={chosen.example} autoComplete="off" spellCheck={false} />
+          </label>
+          <label className="field" style={{ flex: 1 }}>
+            <span className="field__label">Tag</span>
+            <input className="input mono" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="latest" autoComplete="off" spellCheck={false} />
+          </label>
+        </div>
+        <p className="field__hint" aria-live="polite">
+          {ref ? (
+            <>
+              Your nodes will pull <span className="mono">{ref}</span>
+            </>
+          ) : tried || name || host ? (
+            <span className="wz-other__error">{problem}</span>
+          ) : (
+            'The image must be public: a registry that needs a login is not supported yet.'
+          )}
+        </p>
+        <div className="wz-other__actions">
+          <button type="button" className="btn btn--secondary" onClick={onBack}>
+            Back to search
+          </button>
+          <button type="submit" className="btn btn--primary" disabled={tried && !ref}>
+            Use this image
+          </button>
         </div>
       </div>
-      <div className="wz-picker__grid">
-        {list.map((a) => (
-          <button key={a.id} type="button" className="wz-app" onClick={() => onPickApp(a)} title={a.description}>
-            <AppLogo logo={a.logo} name={a.name} />
-            <span>
-              <b>{a.name}</b>
-              <span className="mono">{a.defaultTag ? `${a.image}:${a.defaultTag}` : a.image}</span>
-            </span>
-          </button>
-        ))}
-        {canUseTyped && (
-          <div className="wz-picker__own">
-            {list.length ? 'Or ' : 'No popular app matches. '}
-            <button type="button" className="link-button" onClick={() => onPickImage(typed)}>
-              use “{typed}” as the image
-            </button>
-          </div>
-        )}
-        {!list.length && !canUseTyped && (
-          <div className="wz-picker__own">{typed ? 'No popular app matches, and that is not an image name.' : 'Nothing in this category yet.'}</div>
-        )}
-      </div>
-    </div>
+    </form>
   );
 }

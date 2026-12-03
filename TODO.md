@@ -382,7 +382,7 @@ it". Every item carries the `edition:hosted` label on GitHub.
 
 ### `feature/LS/wizard-images` — images beyond the catalogue in the New Deployment wizard
 - [x] Search Docker Hub when the image picker's catalogue has no match (#498) — `imageSearch.ts`, `GET /images/search` (community images only when asked) + `GET /images/tags`
-- [ ] Add an image from another registry in the New Deployment wizard (#499) — public images; registries that need a login come later
+- [x] Add an image from another registry in the New Deployment wizard (#499) — public images; registries that need a login come later
 
 ## Done
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NewDeployment } from './NewDeployment';
@@ -64,7 +64,10 @@ const APPS = [STATIC_SITE, PHP_SITE, WORDPRESS, GITEA];
 
 type Json = unknown;
 /** Answers the wizard's reads; anything else is the create, which answers 201. */
-function serve(fetchMock: ReturnType<typeof vi.fn>, over: { nodes?: Json; placement?: string | null; eggs?: Json; apps?: Json; create?: () => Response } = {}) {
+function serve(
+  fetchMock: ReturnType<typeof vi.fn>,
+  over: { nodes?: Json; placement?: string | null; eggs?: Json; apps?: Json; create?: () => Response; hub?: (url: string) => Json; tags?: Json } = {}
+) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const path = String(url);
     const json = (body: Json, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body } as Response);
@@ -73,6 +76,8 @@ function serve(fetchMock: ReturnType<typeof vi.fn>, over: { nodes?: Json; placem
     if (path.includes('/nodes')) return json(over.nodes ?? []);
     if (path.includes('/eggs')) return json(over.eggs ?? [MINECRAFT_EGG]);
     if (path.includes('/apps')) return json(over.apps ?? APPS);
+    if (path.includes('/images/search')) return json(over.hub ? over.hub(path) : { reachable: true, results: [] });
+    if (path.includes('/images/tags')) return json(over.tags ?? { reachable: true, tags: [] });
     return json({});
   });
 }
@@ -386,6 +391,96 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     await create();
     await screen.findByText('Servers page');
     expect(sent(fetchMock)).toMatchObject({ appId: 'wordpress', appVersion: '7.1-apache', database: { engine: 'mariadb' } });
+  });
+
+  it('searches Docker Hub when no popular app matches, community images only when ticked', async () => {
+    const hubUrls: string[] = [];
+    serve(fetchMock, {
+      hub: (url) => {
+        hubUrls.push(url);
+        const results = [{ name: 'jellyfin/jellyfin', description: 'The Free Software Media Browser', source: 'open-source', stars: 1611, pulls: '100M+' }];
+        if (url.includes('community=true')) results.push({ name: 'someone/jellyfin', description: '', source: 'community', stars: 1, pulls: null } as never);
+        return { reachable: true, results };
+      },
+      tags: { reachable: true, tags: ['latest', '10.11.4', '10.10'] },
+    });
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.type(screen.getByLabelText('Search apps or type an image'), 'Jellyfin');
+    const hub = await screen.findByRole('region', { name: 'Docker Hub' });
+    expect(await within(hub).findByRole('button', { name: /jellyfin\/jellyfin/ })).toHaveTextContent('Open source');
+    // Asked once, after typing stopped — not once per letter.
+    expect(hubUrls).toEqual(['/api/images/search?q=jellyfin']);
+    expect(within(hub).queryByRole('button', { name: /someone\/jellyfin/ })).not.toBeInTheDocument();
+
+    await userEvent.click(within(hub).getByRole('checkbox', { name: 'Show community images' }));
+    expect(await within(hub).findByRole('button', { name: /someone\/jellyfin/ })).toHaveTextContent('Community');
+    expect(within(hub).getByText(/published by anyone/)).toBeInTheDocument();
+
+    await userEvent.click(within(hub).getByRole('button', { name: /jellyfin\/jellyfin/ }));
+    expect(container.querySelector('.wz-picker')).not.toHaveClass('is-open');
+    const tag = await screen.findByRole('combobox', { name: 'Tag' });
+    expect(tag).toHaveValue('latest');
+    await userEvent.selectOptions(tag, '10.11.4');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'media');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({ name: 'media', dockerImage: 'jellyfin/jellyfin:10.11.4', type: 'app' });
+  });
+
+  it('takes the newest tag when the image has no latest, and lets one be typed when Docker Hub gives none', async () => {
+    serve(fetchMock, {
+      hub: () => ({ reachable: true, results: [{ name: 'org/app', description: '', source: 'verified', stars: null, pulls: null }] }),
+      tags: { reachable: true, tags: ['2.1', '2.0'] },
+    });
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.type(screen.getByLabelText('Search apps or type an image'), 'orgapp');
+    await userEvent.click(await screen.findByRole('button', { name: /org\/app/ }));
+    expect(await screen.findByRole('combobox', { name: 'Tag' })).toHaveValue('2.1');
+  });
+
+  it('says when Docker Hub cannot be reached, and still offers the typed name', async () => {
+    serve(fetchMock, { hub: () => ({ reachable: false, results: [] }) });
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.type(screen.getByLabelText('Search apps or type an image'), 'nothing-here');
+    expect(await screen.findByText(/Docker Hub cannot be reached/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'use “nothing-here” as the image' })).toBeInTheDocument();
+  });
+
+  it('adds an image from another registry', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.selectOptions(within(form).getByLabelText('Registry'), 'other');
+    await userEvent.type(within(form).getByLabelText('Registry address'), 'myregistry');
+    await userEvent.type(within(form).getByLabelText('Image'), 'team/app');
+    // Docker would pull that from a Docker Hub account called myregistry.
+    expect(within(form).getByText(/Docker Hub account/)).toBeInTheDocument();
+    await userEvent.type(within(form).getByLabelText('Registry address'), '.lan:5000');
+    await userEvent.type(within(form).getByLabelText('Tag'), '1.4');
+    expect(within(form).getByText('myregistry.lan:5000/team/app:1.4')).toBeInTheDocument();
+    await userEvent.click(within(form).getByRole('button', { name: 'Use this image' }));
+    expect(screen.getByText('Your own image')).toBeInTheDocument();
+    expect(document.querySelector('.wz-line .mono')).toHaveTextContent('myregistry.lan:5000/team/app:1.4');
+  });
+
+  it('goes back from another registry to the search', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back to search' }));
+    expect(screen.getByLabelText('Search apps or type an image')).toBeInTheDocument();
   });
 
   it('closes the picker on Cancel, choosing nothing', async () => {

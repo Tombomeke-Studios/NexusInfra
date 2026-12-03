@@ -215,6 +215,33 @@ export function listApps(): Promise<AppEntry[]> {
   return request('/apps');
 }
 
+/** Who stands behind an image on Docker Hub: Docker, a verified publisher, a sponsored project, or anybody. */
+export type ImageSource = 'official' | 'verified' | 'open-source' | 'community';
+
+/** One Docker Hub search result (`GET /images/search`). `name` is what to pull. */
+export interface HubImage {
+  name: string;
+  description: string;
+  source: ImageSource;
+  stars: number | null;
+  pulls: string | null;
+}
+
+/**
+ * Images on Docker Hub, asked by the orchestrator. Community images only when
+ * asked for. `reachable: false` means Docker Hub could not be asked.
+ */
+export function searchImages(query: string, community: boolean): Promise<{ reachable: boolean; results: HubImage[] }> {
+  const params = new URLSearchParams({ q: query });
+  if (community) params.set('community', 'true');
+  return request(`/images/search?${params}`);
+}
+
+/** A Docker Hub image's tags, newest-updated first, `latest` at the top when it has one. */
+export function imageTags(repo: string): Promise<{ reachable: boolean; tags: string[] }> {
+  return request(`/images/tags?${new URLSearchParams({ repo })}`);
+}
+
 /**
  * Creating a server is one of two things, and the types say so: an egg decides
  * its own image (#231), or you name an image yourself. Requiring both would let
