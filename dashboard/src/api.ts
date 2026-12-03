@@ -1133,8 +1133,10 @@ export interface ProxyEntryNode {
 
 export interface NodeProxy {
   role: ProxyRole;
-  /** The LAN address the other nodes' proxies reach this one on. */
+  /** The address an administrator typed, which wins; null to use the detected one. */
   address: string | null;
+  /** The address in use and where it came from: typed, the agent link, or the machine itself. Null when none was found. */
+  effectiveAddress: { address: string; source: 'set' | 'agent-link' | 'machine' } | null;
   lanRanges: string[];
   lanRangesAreDefault: boolean;
   /** `outbound`: behind NAT, so the entry nodes cannot reach its proxy. */

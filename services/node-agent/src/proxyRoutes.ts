@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { parseProxyState, type ProxyPorts } from './proxy.js';
 import { ProxyPortTakenError, type ProxyRuntime } from './runtime.js';
+import type { HostAddressWatcher } from './hostAddress.js';
 
 // The built-in reverse proxy's internal HTTP (proxy.ts), reached only through
 // the orchestrator. The orchestrator sends the whole picture every time — on
@@ -10,6 +11,8 @@ import { ProxyPortTakenError, type ProxyRuntime } from './runtime.js';
 export interface ProxyRouterOptions {
   /** The node's proxy ports, or why its settings are unusable (`PROXY_HTTP_PORT`/`PROXY_HTTPS_PORT`/`PROXY_FORWARD_PORT`). */
   ports: ProxyPorts | { problem: string };
+  /** The machine's own address, detected; absent in tests that do not care. */
+  hostAddress?: HostAddressWatcher;
 }
 
 export function createProxyRouter(runtime: ProxyRuntime, options: ProxyRouterOptions): Router {
@@ -19,8 +22,13 @@ export function createProxyRouter(runtime: ProxyRuntime, options: ProxyRouterOpt
 
   router.get('/proxy', async (_req: Request, res: Response) => {
     try {
-      const status = await runtime.proxyStatus();
-      return res.json({ ...status, configuredPorts: 'problem' in options.ports ? null : options.ports, problem: 'problem' in options.ports ? options.ports.problem : null });
+      const [status, hostAddress] = await Promise.all([runtime.proxyStatus(), options.hostAddress?.current() ?? Promise.resolve(null)]);
+      return res.json({
+        ...status,
+        configuredPorts: 'problem' in options.ports ? null : options.ports,
+        problem: 'problem' in options.ports ? options.ports.problem : null,
+        hostAddress,
+      });
     } catch (err) {
       return res.status(502).json({ error: (err as Error).message });
     }

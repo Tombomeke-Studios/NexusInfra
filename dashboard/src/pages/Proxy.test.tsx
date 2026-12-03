@@ -14,7 +14,8 @@ const node = (over: Record<string, unknown> = {}) => ({
   id: 'node-1',
   name: 'box',
   role: 'entry',
-  address: '192.168.0.229',
+  address: null,
+  effectiveAddress: { address: '192.168.0.229', source: 'machine' },
   lanRanges: ['10.0.0.0/8', '192.168.0.0/16'],
   lanRangesAreDefault: true,
   connection: 'direct',
@@ -52,7 +53,7 @@ function stubFetch(handler: Handler) {
   return calls;
 }
 
-const overview = (over: Record<string, unknown> = {}) => ({ nodes: [node(), node({ id: 'node-2', name: 'gpu', role: 'off', address: null, agent: { reachable: true, status: { ...STATUS, running: false, role: 'off', ports: null } } })], routes: [route()], ...over });
+const overview = (over: Record<string, unknown> = {}) => ({ nodes: [node(), node({ id: 'node-2', name: 'gpu', role: 'off', address: null, effectiveAddress: null, agent: { reachable: true, status: { ...STATUS, running: false, role: 'off', ports: null } } })], routes: [route()], ...over });
 const DEPLOYMENTS = { items: [{ id: 'dep-2', name: 'wiki' }, { id: 'dep-1', name: 'site' }], total: 2, limit: 200, offset: 0 };
 
 const renderPage = () =>
@@ -104,12 +105,37 @@ describe('Proxy page', () => {
     const calls = stubFetch((path, init) => (init?.method === 'PATCH' ? { ...node(), sync: OK } : routed(path, init)));
     renderPage();
     const gpu = await screen.findByRole('region', { name: 'Proxy on gpu' });
-    await userEvent.type(within(gpu).getByLabelText('LAN address of gpu'), '192.168.0.50');
+    expect(within(gpu).getByText(/No address found for this node yet/)).toBeInTheDocument();
+    await userEvent.type(within(gpu).getByLabelText('Address override for gpu'), '192.168.0.50');
     await userEvent.selectOptions(within(gpu).getByLabelText('Role of gpu'), 'internal');
     await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
     const patch = calls.find((c) => c.init?.method === 'PATCH')!;
     expect(patch.path).toContain('/nodes/node-2/proxy');
     expect(JSON.parse(String(patch.init!.body))).toEqual({ role: 'internal', address: '192.168.0.50' });
+  });
+
+  it('shows the address found on the machine, and needs none typed to set a role', async () => {
+    const calls = stubFetch((path, init) => (init?.method === 'PATCH' ? { ...node(), sync: OK } : routed(path, init)));
+    renderPage();
+    const box = await screen.findByRole('region', { name: 'Proxy on box' });
+    expect(within(box).getByText(/Reached at/)).toHaveTextContent('Reached at 192.168.0.229 (found on the machine)');
+    expect(within(box).getByLabelText('Address override for box')).toHaveValue('');
+    await userEvent.selectOptions(within(box).getByLabelText('Role of box'), 'internal');
+    await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
+    expect(JSON.parse(String(calls.find((c) => c.init?.method === 'PATCH')!.init!.body))).toEqual({ role: 'internal' });
+  });
+
+  it('clears a typed address to go back to the detected one', async () => {
+    const calls = stubFetch((path, init) =>
+      init?.method === 'PATCH' ? { ...node(), sync: OK } : path.endsWith('/proxy') ? overview({ nodes: [node({ address: '10.0.0.9', effectiveAddress: { address: '10.0.0.9', source: 'set' } })] }) : routed(path, init)
+    );
+    renderPage();
+    const field = await screen.findByLabelText('Address override for box');
+    expect(screen.getByText(/Reached at/)).toHaveTextContent('(typed in)');
+    await userEvent.clear(field);
+    await userEvent.click(screen.getByRole('button', { name: 'Use the detected address' }));
+    await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
+    expect(JSON.parse(String(calls.find((c) => c.init?.method === 'PATCH')!.init!.body))).toEqual({ address: null });
   });
 
   it('saves a node\'s LAN ranges typed one per line', async () => {

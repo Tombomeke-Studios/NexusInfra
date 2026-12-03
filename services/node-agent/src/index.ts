@@ -11,6 +11,8 @@ import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
 import { createHostPortsRouter } from './hostPorts.js';
 import { createProxyRouter } from './proxyRoutes.js';
+import { createHostAddressWatcher } from './hostAddress.js';
+import Docker from 'dockerode';
 import { proxyPortsFromEnv } from './proxy.js';
 import { parseExposeAddress } from './databases.js';
 import { createBackupRouter } from './bkRoutes.js';
@@ -190,7 +192,8 @@ app.use(createDatabaseRouter(runtime, { exposeAddress: databaseExposeAddress }))
 // here and refused when the proxy is switched on; the agent itself keeps running.
 const proxyPorts = proxyPortsFromEnv(process.env);
 if ('problem' in proxyPorts) console.warn(`[Node Agent ${NODE_ID}] ${proxyPorts.problem} — the reverse proxy cannot be switched on`);
-app.use(createProxyRouter(runtime, { ports: proxyPorts }));
+// The machine's own address, worked out when asked (hostAddress.ts): the entry nodes send to it.
+app.use(createProxyRouter(runtime, { ports: proxyPorts, hostAddress: createHostAddressWatcher(new Docker()) }));
 
 // ── HTTP: host ports other containers on this machine already publish ─────────
 app.use(createHostPortsRouter(() => runtime.hostPortsInUse()));

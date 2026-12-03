@@ -511,7 +511,16 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   check, which happens there. `X-Forwarded-For` is trusted on the forwarding port from the entry nodes
   only, so a server sees its visitor's address and nobody else can set it. The traffic between nodes is
   not encrypted: the same as the agents' own traffic, a LAN you control is assumed. A node's address is
-  an administrator's setting, never taken from a heartbeat, and two nodes cannot share one.
+  never taken from a heartbeat: it is an administrator's override, else the IP in the agent URL the
+  administrator gave, else what the node's agent reports over the authenticated internal API (checked
+  as a plain address; loopback and link-local refused). Two nodes cannot share a typed address. A
+  detected address is never stored — it is asked again on every sync, so a stale one cannot linger.
+- **Finding the machine's address:** the agent in a container on a bridge network sees only its
+  container's address, so it starts a helper from **its own image** (nothing pulled) on the host's
+  network: user `nobody`, no capabilities, `no-new-privileges`, read-only, no mounts, 64 MiB, labelled
+  `nexusinfra.probe`, removed after. It only opens a UDP socket towards a documentation address
+  (`192.0.2.1`), which sends nothing, and prints the source address the route picks. Only on demand —
+  a node without a proxy never starts one — and kept for 4 minutes.
 - **A routed server shares a network with Traefik and nothing else** (`nexusinfra-proxy-<id>`): not
   the server's database network, where Traefik would reach the database, and not one network for every
   routed server, where they would reach each other (checked against real Docker).

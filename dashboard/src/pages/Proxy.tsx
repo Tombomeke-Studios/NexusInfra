@@ -14,7 +14,7 @@ import {
   type ProxyRole,
 } from '../api';
 import { useEdition } from '../edition';
-import { PROXY_ROLE_LABELS, dnsTargets, normalizeDomain, parseRangesText, proxyStatusLine, syncProblem, tcpContainerPorts } from '../proxyView';
+import { ADDRESS_SOURCE_LABELS, PROXY_ROLE_LABELS, dnsTargets, normalizeDomain, parseRangesText, proxyStatusLine, syncProblem, tcpContainerPorts } from '../proxyView';
 import { InfoHint } from '../components/InfoHint';
 import { useDialog } from '../components/Dialog';
 import { useToast } from '../components/Toast';
@@ -60,7 +60,7 @@ export function Proxy() {
     );
   }
 
-  const entries = (data?.nodes ?? []).filter((n) => n.role === 'entry');
+  const entries = (data?.nodes ?? []).filter((n) => n.role === 'entry').map((n) => ({ address: n.effectiveAddress?.address ?? null }));
   const dns = dnsTargets(entries);
 
   return (
@@ -132,6 +132,7 @@ export function ProxyNode({ node, onChanged }: { node: ProxyOverviewNode; onChan
   };
 
   const status = proxyStatusLine(node);
+  const detected = node.effectiveAddress ?? null;
   const configured = node.agent.reachable ? node.agent.status.configuredPorts : null;
   const typedAddress = address.trim();
   // The role goes with the address in the field, so both are set in one go the first time.
@@ -173,8 +174,18 @@ export function ProxyNode({ node, onChanged }: { node: ProxyOverviewNode; onChan
           </select>
         </label>
         <label style={{ flex: '1 1 180px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>LAN address</span>
-          <input className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="e.g. 192.168.1.10" autoComplete="off" spellCheck={false} aria-label={`LAN address of ${node.name}`} />
+          <span className="field__label" style={{ fontSize: '.78rem' }}>
+            Address <span className="subtle" style={{ fontWeight: 400 }}>(optional — only to override)</span>
+          </span>
+          <input
+            className="input mono"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder={detected && detected.source !== 'set' ? detected.address : 'e.g. 192.168.1.10'}
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={`Address override for ${node.name}`}
+          />
         </label>
         <button
           className="btn btn--secondary btn--sm"
@@ -183,11 +194,21 @@ export function ProxyNode({ node, onChanged }: { node: ProxyOverviewNode; onChan
           onClick={() => void save({ address: typedAddress || null }, 'Address saved')}
           style={{ minHeight: 40 }}
         >
-          Save address
+          {typedAddress || !node.address ? 'Save address' : 'Use the detected address'}
         </button>
       </div>
+      <p style={{ margin: '0 0 4px', fontSize: '.84rem' }}>
+        {detected ? (
+          <>
+            Reached at <span className="mono">{detected.address}</span> <span className="subtle">({ADDRESS_SOURCE_LABELS[detected.source]})</span>
+          </>
+        ) : (
+          <span style={{ color: 'var(--color-warning)' }}>No address found for this node yet — type its LAN address above.</span>
+        )}
+      </p>
       <p className="subtle" style={{ margin: '0 0 10px', fontSize: '.8rem' }}>
-        The node&apos;s own address on the LAN: the entry nodes send to it there, and an entry node&apos;s address is the only one the other proxies let in.
+        The node&apos;s own address on the LAN, found again every few minutes so a changed IP is followed: the entry nodes send to it there, and an entry
+        node&apos;s address is the only one the other proxies let in. Type one only if it picks the wrong network (a VPN, say).
         {configured && (
           <>
             {' '}

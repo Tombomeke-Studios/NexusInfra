@@ -108,8 +108,12 @@ also lists every domain in the cluster and where it answers:
 - **Internal** — serves only its own servers, to the entry nodes, on its forwarding port (8480).
 - **Off** — no proxy. Its servers' domains are kept, but nothing answers for them.
 
-A node with a proxy needs its **LAN address**: the entry nodes send to it there, and an entry node's
-address is the only one the other proxies let in. Give a server a domain on the Proxy tab or in the server's own Settings tab; it is
+A node with a proxy is reached at its **LAN address**: the entry nodes send to it there, and an entry
+node's address is the only one the other proxies let in. The panel finds it itself, every few minutes,
+so a machine whose address changes is followed: the address in the node's agent link when that is an
+IP, otherwise the address the machine itself uses on its network (the agent asks a short-lived helper
+container on the host's network). Type one on the Proxy tab only to override that — for a machine with
+several networks whose default route is not the LAN. Give a server a domain on the Proxy tab or in the server's own Settings tab; it is
 reached wherever the server runs, so a server that moves keeps its domain and DNS. The server's port
 does not have to be published; the proxy on its node reaches it over a network the two share.
 

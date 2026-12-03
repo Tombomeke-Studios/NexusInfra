@@ -129,7 +129,8 @@ const proxyOn = !isHosted();
 const syncProxy = () => {
   if (proxyOn) void proxySync.syncCluster().then(logSyncProblems);
 };
-if (proxyOn) setInterval(syncProxy, PROXY_SYNC_EVERY_MS).unref();
+// Every few minutes the agents are asked again too, so a machine whose address changed is followed.
+if (proxyOn) setInterval(() => void proxySync.syncCluster({ refresh: true }).then(logSyncProblems), PROXY_SYNC_EVERY_MS).unref();
 // Notifications (#236): channels per account, durable deliveries, retried until
 // they land. Email is on when SMTP_URL is set.
 const transports = defaultTransports(process.env.SMTP_URL, process.env.SMTP_FROM || 'NexusInfra <nexusinfra@localhost>');

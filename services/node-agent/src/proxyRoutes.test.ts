@@ -78,6 +78,14 @@ describe('proxy router', () => {
     expect(runtime.maxInFlight).toBe(1);
   });
 
+  it('reports the machine\'s own address when it has a way to find it', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use(createProxyRouter(runtime, { ports: { http: 80, https: 443, forward: 8480 }, hostAddress: { current: async () => '192.168.0.229' } }));
+    expect((await request(app).get('/proxy')).body.hostAddress).toBe('192.168.0.229');
+    expect((await request(appWith()).get('/proxy')).body.hostAddress).toBeNull();
+  });
+
   it('reports its status and the ports it is configured with', async () => {
     const res = await request(appWith({ http: 8081, https: 8443, forward: 9480 })).get('/proxy');
     expect(res.status).toBe(200);

@@ -54,6 +54,13 @@ export function proxyStatusLine(proxy: Pick<NodeProxy, 'role' | 'agent'>): { ton
   return { tone: 'ok', text: `Running${forward}` };
 }
 
+/** Where a node's address came from, said plainly. */
+export const ADDRESS_SOURCE_LABELS: Record<'set' | 'agent-link' | 'machine', string> = {
+  set: 'typed in',
+  'agent-link': 'from its agent link',
+  machine: 'found on the machine',
+};
+
 /** Where a domain's DNS should point: the entry nodes' addresses. Null while there is none to point at. */
 export function dnsTargets(entryNodes: Array<Pick<ProxyEntryNode, 'address'> & { serves?: boolean }>): string | null {
   const addresses = entryNodes.filter((n) => n.serves !== false && n.address).map((n) => n.address as string);

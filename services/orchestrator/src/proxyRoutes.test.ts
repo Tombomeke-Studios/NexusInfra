@@ -10,6 +10,8 @@ import {
   createProxySync,
   parseDomain,
   parseLanRanges,
+  addressFromAgentUrl,
+  nodeAddress,
   parseProxyAddress,
   parseRouteInput,
   planCluster,
@@ -125,6 +127,22 @@ const routeRecord = (over: Partial<ProxyRouteRecord>): ProxyRouteRecord => ({
   ...over,
 });
 
+describe('where a node is reached', () => {
+  it('takes the IP in an agent link, never a name or loopback', () => {
+    expect(addressFromAgentUrl('http://192.168.0.50:9100')).toBe('192.168.0.50');
+    expect(addressFromAgentUrl('http://[fd00::5]:9100')).toBe('fd00::5');
+    for (const url of ['http://node-agent:9100', 'http://127.0.0.1:9100', 'not a url', null]) expect(addressFromAgentUrl(url)).toBeNull();
+  });
+
+  it('prefers a typed address, then the agent link, then what the machine says', () => {
+    const facts = { forward: 8480, hostAddress: '192.168.0.229' };
+    expect(nodeAddress({ proxyAddress: '10.0.0.9', agentUrl: 'http://192.168.0.50:9100' }, facts)).toEqual({ address: '10.0.0.9', source: 'set' });
+    expect(nodeAddress({ proxyAddress: null, agentUrl: 'http://192.168.0.50:9100' }, facts)).toEqual({ address: '192.168.0.50', source: 'agent-link' });
+    expect(nodeAddress({ proxyAddress: null, agentUrl: 'http://node-agent:9100' }, facts)).toEqual({ address: '192.168.0.229', source: 'machine' });
+    expect(nodeAddress({ proxyAddress: null, agentUrl: 'http://node-agent:9100' })).toBeNull();
+  });
+});
+
 describe('planCluster', () => {
   const entry = node();
   const inner = node({ id: 'node-b', name: 'gpu', proxyRole: 'internal', proxyAddress: '192.168.0.229' });
@@ -134,8 +152,8 @@ describe('planCluster', () => {
   ];
   const routes = [routeRecord({}), routeRecord({ id: 'r2', deploymentId: 'dep-2', domain: 'b.example.com', lanOnly: false })];
   const ports = new Map([
-    ['node-a', 8480],
-    ['node-b', 9480],
+    ['node-a', { forward: 8480, hostAddress: null }],
+    ['node-b', { forward: 9480, hostAddress: null }],
   ]);
 
   it('hands an entry node every domain: its own directly, the others to their node\'s forwarding port', () => {
@@ -161,7 +179,7 @@ describe('planCluster', () => {
 
   it('sends a domain from every entry node, whichever node its server is on', () => {
     const second = node({ id: 'node-c', name: 'nas', proxyAddress: '192.168.0.60' });
-    const { states, reach } = planCluster([entry, inner, second], routes, deployments, new Map([...ports, ['node-c', 8480]]));
+    const { states, reach } = planCluster([entry, inner, second], routes, deployments, new Map([...ports, ['node-c', { forward: 8480, hostAddress: null }]]));
     expect(states.get('node-c')!.remoteRoutes.map((r) => r.domain).sort()).toEqual(['a.example.com', 'b.example.com']);
     expect(states.get('node-b')!.entryAddresses).toEqual(['192.168.0.50', '192.168.0.60']);
     expect(reach.get('dep-1')).toEqual({ nodeId: 'node-a', entryNodeIds: ['node-a', 'node-c'], problem: null });
@@ -185,7 +203,7 @@ describe('planCluster', () => {
   it.each([
     ['its proxy is off', { proxyRole: 'off' as const }, /reverse proxy is off on gpu/],
     ['it is behind NAT', { connection: 'outbound' as const }, /gpu is behind NAT/],
-    ['it has no address', { proxyAddress: null }, /gpu has no LAN address/],
+    ['no address can be found for it', { proxyAddress: null }, /no address could be found for gpu/],
   ])('keeps a domain but says why it is not reached when its node %s', (_why, over, problem) => {
     const { states, reach } = planCluster([entry, { ...inner, ...over }], routes, deployments, ports);
     expect(states.get('node-a')!.remoteRoutes).toEqual([]);
@@ -193,7 +211,7 @@ describe('planCluster', () => {
   });
 
   it('waits for a node\'s forwarding port before sending there', () => {
-    const { reach } = planCluster([entry, inner], routes, deployments, new Map([['node-a', 8480]]));
+    const { reach } = planCluster([entry, inner], routes, deployments, new Map([['node-a', { forward: 8480, hostAddress: null }]]));
     expect(reach.get('dep-2')!.problem).toMatch(/not reported its forwarding port/);
   });
 
@@ -208,6 +226,21 @@ describe('planCluster', () => {
     expect(states.get('node-b')!.entryAddresses).toEqual([]);
     expect(reach.get('dep-2')!.problem).toMatch(/no node is an entry node/);
     expect(reach.get('dep-1')).toMatchObject({ nodeId: null, problem: expect.stringMatching(/not placed/) });
+  });
+
+  it('uses the address each machine reports when none is typed, and follows it when it changes', () => {
+    const detected = (a: string, b: string) =>
+      new Map([
+        ['node-a', { forward: 8480, hostAddress: a }],
+        ['node-b', { forward: 9480, hostAddress: b }],
+      ]);
+    const nodes = [{ ...entry, proxyAddress: null }, { ...inner, proxyAddress: null }];
+    const before = planCluster(nodes, routes, deployments, detected('192.168.0.229', '192.168.0.50'));
+    expect(before.states.get('node-a')!.remoteRoutes[0].address).toBe('192.168.0.50');
+    expect(before.states.get('node-b')!.entryAddresses).toEqual(['192.168.0.229']);
+    const after = planCluster(nodes, routes, deployments, detected('192.168.0.230', '192.168.0.51'));
+    expect(after.states.get('node-a')!.remoteRoutes[0].address).toBe('192.168.0.51');
+    expect(after.states.get('node-b')!.entryAddresses).toEqual(['192.168.0.230']);
   });
 
   it('hands nothing to a node without a proxy', () => {
@@ -232,6 +265,8 @@ describe('proxy routes', () => {
   let calls: AgentCall[];
   /** What a node's agent answers a PUT with, by node; anything not here answers 200. */
   let putAnswer: Record<string, { status: number; body: unknown }>;
+  /** The machine's address each node's agent reports, by node. */
+  let hostAddress: Record<string, string>;
   let deploymentId: string;
   let sync: ReturnType<typeof createProxySync>;
 
@@ -242,7 +277,7 @@ describe('proxy routes', () => {
     const answer =
       method === 'PUT'
         ? (putAnswer[nodeOfUrl(url)] ?? { status: 200, body: { running: true, role: 'entry', ports: { http: 80, https: 443, forward: 8480 }, routes: 1 } })
-        : { status: 200, body: { running: true, role: 'entry', ports: null, routes: null, configuredPorts: { http: 80, https: 443, forward: 8480 }, problem: null } };
+        : { status: 200, body: { running: true, role: 'entry', ports: null, routes: null, configuredPorts: { http: 80, https: 443, forward: 8480 }, problem: null, hostAddress: hostAddress[nodeOfUrl(url)] ?? null } };
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': 'application/json' } });
   };
 
@@ -273,6 +308,7 @@ describe('proxy routes', () => {
     repo = new InMemoryRepository();
     calls = [];
     putAnswer = {};
+    hostAddress = {};
     sync = createProxySync({ repo, agentUrlFor: async (id) => `http://agent-${id}:9100`, agentFetch: fakeAgentFetch });
     for (const u of [ADMIN, OWNER, OUTSIDER]) {
       await repo.createUser({ id: u.id, email: u.email, displayName: u.id, passwordHash: '!', platformRole: u.platformRole });
@@ -317,11 +353,23 @@ describe('proxy routes', () => {
       ]);
     });
 
-    it('will not run a proxy without the node\'s address, nor give two nodes one address', async () => {
-      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ role: 'entry' })).status).toBe(400);
+    it('finds the node\'s address itself when none is typed', async () => {
+      hostAddress['node-a'] = '192.168.0.229';
+      const res = await request(admin()).patch('/nodes/node-a/proxy').send({ role: 'entry' });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ role: 'entry', address: null, effectiveAddress: { address: '192.168.0.229', source: 'machine' } });
+      expect(lastPutTo('node-a')).toMatchObject({ entryAddresses: ['192.168.0.229'] });
+    });
+
+    it('lets a typed address win, and clearing it go back to the detected one', async () => {
+      hostAddress['node-a'] = '192.168.0.229';
+      expect((await makeEntry()).body.effectiveAddress).toEqual({ address: '192.168.0.50', source: 'set' });
+      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ address: null })).body.effectiveAddress).toEqual({ address: '192.168.0.229', source: 'machine' });
+    });
+
+    it('will not give two nodes one typed address', async () => {
       await makeEntry();
       expect((await request(admin()).patch('/nodes/node-b/proxy').send({ role: 'internal', address: '192.168.0.50' })).status).toBe(409);
-      expect((await request(admin()).patch('/nodes/node-a/proxy').send({ address: null })).status).toBe(400);
     });
 
     it('tells the node when it is switched off, so its Traefik goes', async () => {
@@ -516,6 +564,18 @@ describe('proxy routes', () => {
       await repo.registerNode({ id: 'node-a', proxyRole: 'entry', proxyAddress: '192.168.0.50' });
       await sync.syncCluster();
       expect(puts().map((c) => c.url)).toEqual(['http://agent-node-a:9100/proxy']);
+    });
+
+    it('asks every proxy again on a refresh, and follows a changed machine address', async () => {
+      hostAddress['node-a'] = '192.168.0.229';
+      await repo.registerNode({ id: 'node-a', proxyRole: 'entry' });
+      await sync.syncCluster();
+      expect(lastPutTo('node-a')).toMatchObject({ entryAddresses: ['192.168.0.229'] });
+      hostAddress['node-a'] = '192.168.0.77';
+      await sync.syncCluster();
+      expect(lastPutTo('node-a')).toMatchObject({ entryAddresses: ['192.168.0.229'] });
+      await sync.syncCluster({ refresh: true });
+      expect(lastPutTo('node-a')).toMatchObject({ entryAddresses: ['192.168.0.77'] });
     });
 
     it('asks a node its forwarding port once, and again after its agent restarts', async () => {

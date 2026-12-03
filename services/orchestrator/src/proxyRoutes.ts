@@ -100,6 +100,41 @@ export function parseProxyAddress(raw: unknown): { address: string | null } | { 
   return { address };
 }
 
+/** What a node's agent last said about itself (its `GET /proxy`): its forwarding port and the machine's own address. */
+export interface AgentFacts {
+  forward: number | null;
+  hostAddress: string | null;
+}
+
+export type AddressSource = 'set' | 'agent-link' | 'machine';
+
+/** The IP in a node's agent link (`http://192.168.0.50:9100`), when it is one another machine can use. */
+export function addressFromAgentUrl(agentUrl: string | null): string | null {
+  if (!agentUrl) return null;
+  let host: string;
+  try {
+    host = new URL(agentUrl).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return null;
+  }
+  if (!isIP(host) || /^127\./.test(host) || host === '::1' || host === '0.0.0.0' || host === '::') return null;
+  return host;
+}
+
+/**
+ * The address the other proxies reach `node` at, and where it came from — or
+ * null. Worked out on every sync, never stored, because a machine's address
+ * changes: an administrator's typed address wins, then the IP in the node's
+ * agent link, then the address its agent finds on the machine itself.
+ */
+export function nodeAddress(node: Pick<NodeRecord, 'proxyAddress' | 'agentUrl'>, facts?: AgentFacts): { address: string; source: AddressSource } | null {
+  if (node.proxyAddress) return { address: node.proxyAddress, source: 'set' };
+  const fromLink = addressFromAgentUrl(node.agentUrl);
+  if (fromLink) return { address: fromLink, source: 'agent-link' };
+  if (facts?.hostAddress) return { address: facts.hostAddress, source: 'machine' };
+  return null;
+}
+
 type Route = { domain: string; deploymentId: string; containerPort: number; lanOnly: boolean };
 
 /** The whole picture one node's agent is handed (node-agent proxy.ts checks it again). */
@@ -134,25 +169,26 @@ export interface ClusterPlan {
 /**
  * What every proxy in the cluster should be doing. Pure.
  *
- * `forwardPorts` holds each node's forwarding port, as its agent reported it;
- * a node not in it cannot be forwarded to yet.
+ * `facts` holds what each node's agent reported (its forwarding port, the
+ * machine's address); a node without a forwarding port cannot be forwarded to yet.
  */
 export function planCluster(
   nodes: NodeRecord[],
   routes: ProxyRouteRecord[],
   deployments: Pick<DeploymentDetail, 'id' | 'nodeId'>[],
-  forwardPorts: ReadonlyMap<string, number>
+  facts: ReadonlyMap<string, AgentFacts>
 ): ClusterPlan {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const nodeOf = new Map(deployments.map((d) => [d.id, d.nodeId]));
   const entries = nodes.filter((n) => n.proxyRole === 'entry');
-  const entryAddresses = [...new Set(entries.map((n) => n.proxyAddress).filter((a): a is string => Boolean(a)))].sort();
+  const addressOf = (n: NodeRecord) => nodeAddress(n, facts.get(n.id))?.address ?? null;
+  const entryAddresses = [...new Set(entries.map(addressOf).filter((a): a is string => Boolean(a)))].sort();
 
   // Why the entry nodes cannot send to `node`'s proxy; null when they can.
   const unreachable = (node: NodeRecord): string | null => {
     if (node.connection === 'outbound') return `${node.name} is behind NAT (its agent dials in), so the entry nodes cannot reach its proxy`;
-    if (!node.proxyAddress) return `${node.name} has no LAN address set for its proxy`;
-    if (!forwardPorts.has(node.id)) return `${node.name}’s proxy has not reported its forwarding port yet`;
+    if (!addressOf(node)) return `no address could be found for ${node.name} — type one on the Proxy tab`;
+    if (!facts.get(node.id)?.forward) return `${node.name}’s proxy has not reported its forwarding port yet`;
     return null;
   };
 
@@ -182,7 +218,7 @@ export function planCluster(
       if (entry.id === node.id) {
         serving.push(entry.id);
       } else if (!blocked) {
-        states.get(entry.id)!.remoteRoutes.push({ domain: r.domain, address: node.proxyAddress!, port: forwardPorts.get(node.id)!, lanOnly: r.lanOnly });
+        states.get(entry.id)!.remoteRoutes.push({ domain: r.domain, address: addressOf(node)!, port: facts.get(node.id)!.forward!, lanOnly: r.lanOnly });
         serving.push(entry.id);
       }
     }
@@ -215,7 +251,9 @@ export interface ProxySync {
    * empty one, so its Traefik and networks go. Never throws: a node that
    * cannot be told is an outcome. One at a time.
    */
-  syncCluster(opts?: { switchedOff?: string[] }): Promise<SyncOutcome>;
+  syncCluster(opts?: { switchedOff?: string[]; refresh?: boolean }): Promise<SyncOutcome>;
+  /** Where the other proxies reach `node`, with what its agent last said. */
+  addressOf(node: NodeRecord): { address: string; source: AddressSource } | null;
   /** Forget what a node's agent reported (it restarted, and may have other ports now). */
   forget(nodeId: string): void;
   /** What the node's agent says its proxy is doing. */
@@ -232,14 +270,20 @@ async function errorOf(r: globalThis.Response): Promise<string> {
 const TOO_OLD = 'this node’s agent is too old for the reverse proxy — update it';
 
 /** The forwarding port in an agent's GET /proxy answer, when it has a usable one. */
-function forwardPortOf(status: unknown): number | null {
-  const port = (status as { configuredPorts?: { forward?: unknown } } | null)?.configuredPorts?.forward;
-  return Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65535 ? (port as number) : null;
+function factsOf(status: unknown): AgentFacts {
+  const s = (status ?? {}) as { configuredPorts?: { forward?: unknown }; hostAddress?: unknown };
+  const port = s.configuredPorts?.forward;
+  // Checked like a typed address: it is sent to the other proxies and put on their allowlists.
+  const host = typeof s.hostAddress === 'string' ? parseProxyAddress(s.hostAddress) : null;
+  return {
+    forward: Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65535 ? (port as number) : null,
+    hostAddress: host && 'address' in host ? host.address : null,
+  };
 }
 
 export function createProxySync(deps: ProxySyncDeps): ProxySync {
   const { repo, agentUrlFor, agentFetch } = deps;
-  const forwardPorts = new Map<string, number>();
+  const facts = new Map<string, AgentFacts>();
   let queue: Promise<unknown> = Promise.resolve();
 
   const status: ProxySync['status'] = async (nodeId) => {
@@ -248,8 +292,7 @@ export function createProxySync(deps: ProxySyncDeps): ProxySync {
       if (r.status === 404) return { reachable: false, error: TOO_OLD };
       if (!r.ok) return { reachable: false, error: await errorOf(r) };
       const body = await r.json();
-      const port = forwardPortOf(body);
-      if (port) forwardPorts.set(nodeId, port);
+      facts.set(nodeId, factsOf(body));
       return { reachable: true, status: body };
     } catch (err) {
       return { reachable: false, error: err instanceof Error ? err.message : 'the node could not be reached' };
@@ -273,13 +316,14 @@ export function createProxySync(deps: ProxySyncDeps): ProxySync {
     }
   };
 
-  const plan = async () => planCluster(await repo.listNodes(), await repo.listProxyRoutes(), await repo.listDeployments(), forwardPorts);
+  const plan = async () => planCluster(await repo.listNodes(), await repo.listProxyRoutes(), await repo.listDeployments(), facts);
 
-  const run = async (switchedOff: string[]): Promise<SyncOutcome> => {
+  const run = async (switchedOff: string[], refresh: boolean): Promise<SyncOutcome> => {
     const nodes = await repo.listNodes();
     const withProxy = nodes.filter((n) => n.proxyRole !== 'off');
-    // Each proxy's forwarding port, from its agent, before anyone is sent there.
-    await Promise.all(withProxy.filter((n) => !forwardPorts.has(n.id)).map((n) => status(n.id)));
+    // Each proxy's forwarding port and address, from its agent, before anyone
+    // is sent there — asked again on a refresh, so a changed address is followed.
+    await Promise.all(withProxy.filter((n) => refresh || !facts.get(n.id)?.forward).map((n) => status(n.id)));
     const { states } = await plan();
     const outcomes: SyncOutcome['nodes'] = [];
     const tell = async (node: NodeRecord, state: ProxyState) => outcomes.push({ id: node.id, name: node.name, ...(await put(node.id, state)) });
@@ -296,16 +340,17 @@ export function createProxySync(deps: ProxySyncDeps): ProxySync {
   return {
     syncCluster(opts = {}) {
       const next = queue.then(() =>
-        run(opts.switchedOff ?? []).catch((err): SyncOutcome => ({ ok: false, nodes: [{ id: '', name: 'cluster', ok: false, error: err instanceof Error ? err.message : String(err) }] }))
+        run(opts.switchedOff ?? [], opts.refresh ?? false).catch((err): SyncOutcome => ({ ok: false, nodes: [{ id: '', name: 'cluster', ok: false, error: err instanceof Error ? err.message : String(err) }] }))
       );
       queue = next;
       return next;
     },
     forget(nodeId) {
-      forwardPorts.delete(nodeId);
+      facts.delete(nodeId);
     },
     status,
     plan,
+    addressOf: (node) => nodeAddress(node, facts.get(node.id)),
   };
 }
 
@@ -325,7 +370,10 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
   const findNode = async (id: string) => (await repo.listNodes()).find((n) => n.id === id) ?? null;
   const nodeView = (node: NodeRecord) => ({
     role: node.proxyRole,
+    /** The address an administrator typed, which wins; null to use the detected one. */
     address: node.proxyAddress,
+    /** The address in use and where it came from, or null when none could be found. */
+    effectiveAddress: sync.addressOf(node),
     lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES,
     lanRangesAreDefault: node.proxyLanRanges === null,
     connection: node.connection,
@@ -339,8 +387,9 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     const deployments = await repo.listDeployments();
     const byDeployment = new Map(deployments.map((d) => [d.id, d]));
     const nodeName = new Map(nodes.map((n) => [n.id, n.name]));
-    const plan = await sync.plan();
+    // The agents first: what they say (forwarding port, the machine's address) goes into the plan.
     const agents = await Promise.all(nodes.map((n) => sync.status(n.id)));
+    const plan = await sync.plan();
     const routes = (await repo.listProxyRoutes()).map((r) => {
       const d = byDeployment.get(r.deploymentId);
       const reach = plan.reach.get(r.deploymentId);
@@ -364,8 +413,9 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     if (!node) return res.status(404).json({ error: 'node not found' });
     const here = new Map((await repo.listDeployments()).filter((d) => d.nodeId === node.id).map((d) => [d.id, d.name]));
     const routes = (await repo.listProxyRoutes()).filter((r) => here.has(r.deploymentId)).map((r) => ({ ...r, serverName: here.get(r.deploymentId) ?? null }));
-    const entryNodes = (await repo.listNodes()).filter((n) => n.proxyRole === 'entry').map((n) => ({ id: n.id, name: n.name, address: n.proxyAddress }));
-    return res.json({ ...nodeView(node), routes, entryNodes, agent: await sync.status(node.id) });
+    const entryNodes = (await repo.listNodes()).filter((n) => n.proxyRole === 'entry').map((n) => ({ id: n.id, name: n.name, address: sync.addressOf(n)?.address ?? null }));
+    const agent = await sync.status(node.id);
+    return res.json({ ...nodeView(node), routes, entryNodes, agent });
   });
 
   router.patch('/nodes/:id/proxy', requirePlatformAdmin, async (req: Request, res: Response) => {
@@ -385,10 +435,8 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
       if ('error' in parsed) return res.status(400).json({ error: parsed.error });
       ranges = parsed.ranges;
     }
-    // A proxy is reached, and trusted, by its address: none without one.
-    const nextRole: ProxyRole = role ?? node.proxyRole;
-    const nextAddress = proxyAddress !== undefined ? proxyAddress : node.proxyAddress;
-    if (nextRole !== 'off' && !nextAddress) return res.status(400).json({ error: 'set this node’s LAN address first: the other nodes’ proxies reach it there' });
+    // No address is needed here: it is detected, and a node none can be found
+    // for is shown as such on the Proxy tab. A typed one is checked, and unique.
     if (proxyAddress && (await repo.listNodes()).some((n) => n.id !== node.id && n.proxyAddress === proxyAddress)) {
       return res.status(409).json({ error: `another node already has ${proxyAddress} as its address` });
     }
@@ -406,7 +454,7 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     const r = (await sync.plan()).reach.get(deploymentId);
     return {
       node: node ? { id: node.id, name: node.name, role: node.proxyRole } : null,
-      entryNodes: entries.map((n) => ({ id: n.id, name: n.name, address: n.proxyAddress, serves: r ? r.entryNodeIds.includes(n.id) : false })),
+      entryNodes: entries.map((n) => ({ id: n.id, name: n.name, address: sync.addressOf(n)?.address ?? null, serves: r ? r.entryNodeIds.includes(n.id) : false })),
       problem: r ? r.problem : null,
     };
   };
