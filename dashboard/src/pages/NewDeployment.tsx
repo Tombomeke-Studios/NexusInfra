@@ -811,8 +811,9 @@ export function NewDeployment() {
         step={step}
         title={titles[step]}
         panels={panels}
-        onBack={() => go(step - 1)}
-        onNext={onNext}
+        // While the picker is open, Back and Next close it first.
+        onBack={() => (pickerOpen ? setPickerOpen(false) : go(step - 1))}
+        onNext={() => (pickerOpen ? setPickerOpen(false) : onNext())}
         onSubmit={() => void submit()}
         nextLabel={step === WIZARD_STEPS.length - 1 ? (busy ? 'Creating…' : 'Create') : 'Next'}
         busy={busy}

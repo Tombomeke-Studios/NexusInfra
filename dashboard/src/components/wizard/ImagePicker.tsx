@@ -26,11 +26,35 @@ export function ImagePicker({
   const search = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
 
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  // Whether this picker put an entry in the browser's history.
+  const pushed = useRef(false);
+
   useEffect(() => {
     // React 18 does not know `inert`; set it by hand so a closed picker is out
     // of the tab order and the accessibility tree.
     if (root.current) root.current.inert = !open;
-    if (open) search.current?.focus();
+    if (!open) {
+      // Closed some other way (Cancel, a pick): take back the entry it added,
+      // or the phone's back button would first "close" a picker already shut.
+      if (pushed.current) {
+        pushed.current = false;
+        window.history.back();
+      }
+      return;
+    }
+    search.current?.focus();
+    // On a phone, back means "close this", not "leave the page". The entry
+    // keeps the router's own state, so the router sees no navigation.
+    window.history.pushState({ ...(window.history.state ?? {}), wizardPicker: true }, '');
+    pushed.current = true;
+    const onPop = () => {
+      pushed.current = false;
+      closeRef.current();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, [open]);
 
   const list = filterApps(apps, filter, query);

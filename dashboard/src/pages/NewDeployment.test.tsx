@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NewDeployment } from './NewDeployment';
@@ -395,6 +395,28 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(container.querySelector('.wz-picker')).not.toHaveClass('is-open');
     expect(screen.getByText('No image chosen')).toBeInTheDocument();
+  });
+
+  it('closes the picker on Back, staying on the step', async () => {
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    await back();
+    expect(container.querySelector('.wz-picker')).not.toHaveClass('is-open');
+    expect(screen.getByText('Step 2 of 5 · Source')).toBeInTheDocument();
+  });
+
+  it('closes the picker on the phone\u2019s back button instead of leaving the page', async () => {
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    // Opening it adds an entry of its own for back to take away.
+    expect(window.history.state).toMatchObject({ wizardPicker: true });
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(container.querySelector('.wz-picker')).not.toHaveClass('is-open');
+    expect(screen.getByText('Step 2 of 5 · Source')).toBeInTheDocument();
   });
 
   it('offers no free-form environment rows for a catalogue app', async () => {
