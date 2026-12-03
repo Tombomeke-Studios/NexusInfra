@@ -421,6 +421,13 @@ PHP website gets `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). If 
 server is marked `failed`, with the reason in its events, and never started. Counts against the plan's
 database quota like any other (hosted).
 
+**Ports other containers hold:** the node is asked which host ports its other containers publish
+(another compose stack, a reverse proxy). A port one of them holds is refused with `409`, naming the
+container ("port 8000 is already used by earshot-api-1 (not managed by NexusInfra) on this node"), and
+`auto` steps over it. The same check runs when a server's ports are edited and before it starts. A node
+that cannot answer leaves only the panel's own allocations to check, as before; a port held by a plain
+process rather than a container is still found only at start.
+
 **Keeping data across restarts (#324):** the agent removes a container on every stop, so a server's
 data lives in **named volumes owned by the deployment** instead of in the container. Three sources
 decide which directories get one: the egg's `dataPath`, every `VOLUME` the image itself declares, and

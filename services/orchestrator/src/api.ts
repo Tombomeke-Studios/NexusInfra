@@ -21,7 +21,7 @@ import { requestImageUpdate } from './imageUpdate.js';
 import { BackupPathMissingError, enforceRetention, takeBackup, type Snapshot } from './backups.js';
 import { parseRetention } from './retention.js';
 import { isMigrating, planMigration, type MigrationTransport } from './migrate.js';
-import { allocatePorts, checkPorts } from './portAllocation.js';
+import { allocatePorts, checkPorts, externalClash, type ExternalPorts } from './portAllocation.js';
 import { parsePortRange } from './portPool.js';
 import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
@@ -237,6 +237,8 @@ export interface ApiDeps {
    * database image can outlast a proxy's patience (Cloudflare gives up at 100 s).
    */
   runBeforeStart?: (run: () => Promise<void>) => void;
+  /** Host ports other containers publish on a node (its agent's `/ports/in-use`). */
+  hostPortsInUse?: (agentUrl: string) => Promise<ExternalPorts>;
   checkQuota?: CheckQuotaFn;
   /** The owner's plan entitlements (#297); null where none apply (community, or the bridge is down). */
   getEntitlements?: (userId: string) => Promise<Entitlements | null>;
@@ -271,6 +273,24 @@ const defaultCheckQuota: CheckQuotaFn = async (userId, resource, current) => {
 
 /** The port each engine listens on inside its container — how a server reaches its database. */
 const DATABASE_PORTS: Record<DatabaseEngine, number> = { mysql: 3306, mariadb: 3306, postgres: 5432 };
+
+// Asks the node which host ports its other containers publish. Fails open: a
+// node that cannot answer (or an agent too old to know the route) leaves the
+// check to the panel's own allocations, as before, and Docker has the last word.
+const defaultHostPortsInUse = async (agentUrl: string): Promise<ExternalPorts> => {
+  try {
+    const r = await agentFetch(`${agentUrl}/ports/in-use`, { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) return new Map();
+    const list = (await r.json()) as { port?: unknown; container?: unknown }[];
+    const out: ExternalPorts = new Map();
+    for (const u of Array.isArray(list) ? list : []) {
+      if (typeof u?.port === 'number' && Number.isInteger(u.port)) out.set(u.port, typeof u.container === 'string' ? u.container.slice(0, 128) : 'another container');
+    }
+    return out;
+  } catch {
+    return new Map();
+  }
+};
 
 const noopScheduleActions: ScheduleActions = { restart: async () => {}, backup: async () => {}, update: async () => {} };
 
@@ -406,6 +426,8 @@ export function createApiRouter(deps: ApiDeps): Router {
   const selectNode = deps.selectNode ?? defaultSelectNode;
   const minecraftVersions = deps.minecraftVersions ?? getMinecraftVersions;
   const appVersions = deps.appVersions ?? ((app: AppEntry) => getImageVersions(app.id, app.versions));
+  const hostPortsInUse = deps.hostPortsInUse ?? defaultHostPortsInUse;
+  const externalPortsOn = async (nodeId: string) => hostPortsInUse(await agentUrlFor(nodeId));
   const runBeforeStart =
     deps.runBeforeStart ??
     ((run: () => Promise<void>) => {
@@ -637,7 +659,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     // Host ports on this node (#233): `auto` resolved from its pool, and a port
     // another server here already holds refused by name, instead of a start
     // that fails on the bind.
-    const portPlan = await checkPorts(repo, node, spec.ports);
+    const external = await externalPortsOn(node.id);
+    const portPlan = await checkPorts(repo, node, spec.ports, undefined, external);
     if (!portPlan.ok) return res.status(portPlan.status).json({ error: portPlan.error });
     spec.ports = portPlan.ports;
 
@@ -654,7 +677,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       type: spec.type,
     });
     const deployment = await repo.createDeployment(config.id, node.id);
-    const allocated = await allocatePorts(repo, deployment.id, node, config.ports);
+    const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external);
     if (!allocated.ok) {
       // Lost a race for a port between the check and the write.
       await repo.deleteDeployment(deployment.id);
@@ -867,7 +890,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     // New ports are claimed on the server's node before they are stored (#233),
     // so a config can never name a port that another server there holds.
     if (patch.ports && node) {
-      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports);
+      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports, await externalPortsOn(node.id));
       if (!allocated.ok) return res.status(allocated.status).json({ error: allocated.error });
       patch.ports = allocated.ports;
     }
@@ -979,9 +1002,15 @@ export function createApiRouter(deps: ApiDeps): Router {
 
       // A first placement claims its ports there (#233); on its own node it
       // already holds them.
+      const external = await externalPortsOn(node.id);
       if (!home) {
-        const allocated = await allocatePorts(repo, detail.id, node, config.ports);
+        const allocated = await allocatePorts(repo, detail.id, node, config.ports, external);
         if (!allocated.ok) return { status: allocated.status, body: { error: allocated.error } };
+      } else {
+        // Its own ports are held, but another stack may have taken one since —
+        // say which, rather than starting into Docker's "already allocated".
+        const clash = externalClash(config.ports, external);
+        if (clash) return { status: 409, body: { error: clash } };
       }
 
       await repo.updateDeploymentStatus(detail.id, {

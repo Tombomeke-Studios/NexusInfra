@@ -2984,6 +2984,8 @@ describe('the app catalogue (New Deployment wizard)', () => {
         },
         // Held until the test runs it, so it can look at the server in between.
         runBeforeStart: (run) => void pending.push(run),
+        // Earshot publishes 8000 on this node.
+        hostPortsInUse: async () => new Map([[8000, 'earshot-api-1']]),
       })
     );
     return app;
@@ -3047,6 +3049,34 @@ describe('the app catalogue (New Deployment wizard)', () => {
     await runPending();
     expect((await repo.getDeployment(res.body.id))!.status).toBe('failed');
     expect(published).not.toContain('infra.server.start');
+  });
+
+  it('refuses a port another stack on the node already publishes, naming it', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8000 });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('port 8000 is already used by earshot-api-1 (not managed by NexusInfra) on this node');
+    expect(await repo.listDeployments()).toHaveLength(0);
+  });
+
+  it('steps over a port another stack publishes when picking one automatically', async () => {
+    await repo.registerNode({ id: 'node-local', portRange: { start: 8000, end: 8010 } });
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'static-site' });
+    expect(res.status).toBe(201);
+    expect((await repo.getDeploymentConfig(res.body.id))!.ports).toEqual({ '8001': '80' });
+  });
+
+  it('refuses to start a server whose port another stack has taken since', async () => {
+    let used = new Map<number, string>();
+    const app = express();
+    app.use(express.json());
+    app.use(asPrincipal());
+    app.use(createApiRouter({ repo, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding, publish: async () => true, hostPortsInUse: async () => used }));
+    const created = await request(app).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8000 });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'stopped', containerId: null });
+    used = new Map([[8000, 'earshot-api-1']]);
+    const start = await request(app).post(`/deployments/${created.body.id}/start`);
+    expect(start.status).toBe(409);
+    expect(start.body.error).toMatch(/port 8000 is already used by earshot-api-1/);
   });
 
   it('refuses an unknown app, a bad version, a database without an app, and an engine the app cannot use', async () => {
