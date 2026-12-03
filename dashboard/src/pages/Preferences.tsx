@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { getDeploymentDefaults, setDeploymentDefaults, resetDeploymentDefaults, DEFAULT_DEPLOYMENT, type DeploymentDefaults } from '../prefs';
 import { InfoHint } from '../components/InfoHint';
 import { useToast } from '../components/Toast';
@@ -92,14 +92,49 @@ function SizeRow({ id, cores, ramMb, onChange }: { id: SizeId; cores: number; ra
     <>
       <span style={{ fontSize: '.86rem', fontWeight: 550 }}>{label}</span>
       <label className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-        <input className="input mono" type="number" min={0.25} step={0.25} value={cores} aria-label={`${label} cores`} onChange={(e) => onChange(Math.max(0.25, Number(e.target.value) || 0.25), ramMb)} />
+        <NumberField value={cores} min={0.25} label={`${label} cores`} onChange={(v) => onChange(v, ramMb)} />
         <span className="subtle" style={{ fontSize: '.8rem' }}>cores</span>
       </label>
       <label className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-        <input className="input mono" type="number" min={0.25} step={0.25} value={ramMb / 1024} aria-label={`${label} memory in GB`} onChange={(e) => onChange(cores, Math.max(256, Math.round((Number(e.target.value) || 0.25) * 1024)))} />
+        <NumberField value={ramMb / 1024} min={0.25} label={`${label} memory in GB`} onChange={(v) => onChange(cores, Math.round(v * 1024))} />
         <span className="subtle" style={{ fontSize: '.8rem' }}>GB</span>
       </label>
     </>
+  );
+}
+
+/**
+ * A number field that keeps what is typed. Clearing it to type a new value
+ * used to snap it to the minimum at once, so the new digits landed after it
+ * ("0.25" then "4" read "0.254"). The value is passed on only once it is a
+ * number at or above the minimum, and a field left blank or too small goes
+ * back to the last good value when it loses focus.
+ */
+function NumberField({ value, min, label, onChange }: { value: number; min: number; label: string; onChange: (v: number) => void }) {
+  const [text, setText] = useState(String(value));
+  // Follow the value when it changes from outside (Reset to defaults).
+  useEffect(() => {
+    setText((t) => (Number(t) === value ? t : String(value)));
+  }, [value]);
+  return (
+    <input
+      className="input mono"
+      type="number"
+      inputMode="decimal"
+      min={min}
+      step={0.25}
+      value={text}
+      aria-label={label}
+      onChange={(e) => {
+        setText(e.target.value);
+        const n = Number(e.target.value);
+        if (e.target.value.trim() !== '' && Number.isFinite(n) && n >= min) onChange(n);
+      }}
+      onBlur={() => {
+        const n = Number(text);
+        if (text.trim() === '' || !Number.isFinite(n) || n < min) setText(String(value));
+      }}
+    />
   );
 }
 
