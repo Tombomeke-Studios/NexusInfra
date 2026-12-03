@@ -371,13 +371,46 @@ it". Every item carries the `edition:hosted` label on GitHub.
 - [x] The PostgreSQL schema guards never ran on Windows — the sync script exited 0 without doing anything, and the migration check could not start Prisma (#361) 🐛
 - [x] The port backfill handed a clashing port to the newer server instead of the one holding it — it walked the list newest first; its test only passed when both servers shared a millisecond (#358) 🐛
 
+
+### 📝 Panel feedback round (2026-12-03) — no issues yet
+
+From a walk through the panel. Each item gets its issue when its group is promoted to a branch.
+
+**Nodes & servers — danger zones**
+- [ ] Move a node's Deregister button out of the page header into a danger zone at the end of its Settings tab, laid out like the Teams one (`NodeDetail.tsx`, `Teams.tsx` `danger-zone`) — extract a shared `DangerZone` component
+- [ ] Give a server's deletion the same danger-zone layout at the end of its Settings tab (`ServerDetail.tsx` `onDelete`)
+
+**Recent activity (Overview)**
+- [ ] Word it as events: "is running", "has stopped", "has crashed", "has failed", "is starting" — today it is `${name} is ${status}` everywhere ("X is crashed") 🐛
+- [ ] Make each server in the feed clickable, through to its detail page
+
+**Server settings**
+- [ ] Edit ports row by row in the Network tab (container port → host port, protocol, pool-aware) instead of the JSON textarea in Settings
+- [ ] Edit environment variables as a virtual `.env` file (`KEY=value` lines, comments, bad line pointed at), keeping template-required variables protected
+- [ ] Give a server its own LAN IP — e.g. the in-house `192.168.0.50–59` range instead of the node's `192.168.0.229`. Plan: a Docker **macvlan** network per node, an IP pool in the node's Settings tab (like the port pool), refuse addresses already in use on the LAN (`.50` is Gitea), "automatic (node IP)" stays the default; pick the address in the wizard and the Network tab. Mind that a node cannot reach its own macvlan containers without a shim interface. (Alternative considered: bind published ports to an IP aliased on the node — less code, manual host setup per IP.)
+
+**Accounts (Users page)**
+- [ ] Edit an account (name, email, platform role)
+- [ ] Delete an account — confirm, and say what happens to the servers it owns; the last owner can be neither deleted nor demoted
+- [ ] "Require 2FA" checkbox: the account must set up 2FA (#229) at its next sign-in
+
+**Size presets**
+- [ ] Replace the fixed Small / Medium / Large (`wizard.ts`, browser-only prefs) with presets users create and name themselves, stored server-side; a server references its preset, so editing a preset changes every server using it (the panel says how many); deleting one in use detaches those servers to custom values
+
+**New Deployment wizard — more sources** (an epic: needs an image build step on the node agent)
+- [ ] Upload a `Dockerfile` (with build context) and/or a `compose.yml`
+- [ ] Build from a git link (URL, optional branch and path)
+
+**Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
+- [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
+
 ---
 
-### `feature/LS/wizard-images` — images beyond the catalogue in the New Deployment wizard (PR open)
+## Done
+
+### `feature/LS/wizard-images` — images beyond the catalogue in the New Deployment wizard merged in #500
 - [x] Search Docker Hub when the image picker's catalogue has no match (#498) — `imageSearch.ts`, `GET /images/search` (community images only when asked) + `GET /images/tags`
 - [x] Add an image from another registry in the New Deployment wizard (#499) — public images; registries that need a login come later
-
-## Done
 
 ### `feature/LS/new-wizard` — New Deployment wizard, websites and apps merged in #497
 - [x] Offer websites and popular apps with their current versions (#492) — `catalogue.ts`, `imageVersions.ts` (Docker Hub ∩ endoflife.date), `GET /apps`, create with `appId` + optional database
