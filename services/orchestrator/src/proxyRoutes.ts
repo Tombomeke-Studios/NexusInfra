@@ -187,7 +187,7 @@ export function planCluster(
       }
     }
     let problem: string | null = null;
-    if (!entries.length) problem = 'no node is an entry node yet — make one in its Settings';
+    if (!entries.length) problem = 'no node is an entry node yet — make one on the Proxy tab';
     else if (serving.length < entries.length) problem = serving.length ? `only ${node.name} answers for it: ${blocked}` : blocked;
     reach.set(route.deploymentId, { nodeId: node.id, entryNodeIds: serving, problem });
   }
@@ -329,6 +329,34 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES,
     lanRangesAreDefault: node.proxyLanRanges === null,
     connection: node.connection,
+  });
+
+  // The whole cluster at once, for the panel's Proxy tab: every node's proxy
+  // (its agent asked in parallel, each with its own short timeout) and every
+  // domain with where it answers.
+  router.get('/proxy', requirePlatformAdmin, async (_req: Request, res: Response) => {
+    const nodes = await repo.listNodes();
+    const deployments = await repo.listDeployments();
+    const byDeployment = new Map(deployments.map((d) => [d.id, d]));
+    const nodeName = new Map(nodes.map((n) => [n.id, n.name]));
+    const plan = await sync.plan();
+    const agents = await Promise.all(nodes.map((n) => sync.status(n.id)));
+    const routes = (await repo.listProxyRoutes()).map((r) => {
+      const d = byDeployment.get(r.deploymentId);
+      const reach = plan.reach.get(r.deploymentId);
+      const nodeId = d?.nodeId ?? null;
+      return {
+        ...r,
+        serverName: d?.name ?? null,
+        node: nodeId ? { id: nodeId, name: nodeName.get(nodeId) ?? nodeId } : null,
+        entryNodeIds: reach?.entryNodeIds ?? [],
+        problem: reach?.problem ?? null,
+      };
+    });
+    return res.json({
+      nodes: nodes.map((n, i) => ({ id: n.id, name: n.name, ...nodeView(n), agent: agents[i] })),
+      routes: routes.sort((a, b) => a.domain.localeCompare(b.domain)),
+    });
   });
 
   router.get('/nodes/:id/proxy', requirePlatformAdmin, async (req: Request, res: Response) => {

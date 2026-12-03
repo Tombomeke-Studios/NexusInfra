@@ -115,6 +115,12 @@ export function Layout() {
           <NavLink to="/servers" className="navlink" data-ripple>
             Servers
           </NavLink>
+          {/* The cluster's reverse proxy: administrators, community — as its API. */}
+          {isPlatformAdmin && !isHosted && (
+            <NavLink to="/proxy" className="navlink" data-ripple>
+              Proxy
+            </NavLink>
+          )}
           <NavLink to="/teams" className="navlink" data-ripple>
             Teams
           </NavLink>

@@ -391,6 +391,30 @@ describe('proxy routes', () => {
     });
   });
 
+  describe('the cluster overview', () => {
+    it('lists every node\'s proxy and every domain with where it answers', async () => {
+      await makeEntry();
+      await addRoute();
+      const other = (await request(admin()).post('/deployments').send({ name: 'other', dockerImage: 'nginx' })).body.id;
+      await repo.updateDeploymentStatus(other, { status: 'running', containerId: 'c2', nodeId: 'node-b' });
+      await request(admin()).post(`/deployments/${other}/routes`).send({ domain: 'a.example.com', containerPort: 80 });
+      const res = await request(admin()).get('/proxy');
+      expect(res.status).toBe(200);
+      expect(res.body.nodes).toEqual([
+        expect.objectContaining({ id: 'node-a', role: 'entry', address: '192.168.0.50', agent: expect.objectContaining({ reachable: true }) }),
+        expect.objectContaining({ id: 'node-b', role: 'off', address: null }),
+      ]);
+      expect(res.body.routes).toEqual([
+        expect.objectContaining({ domain: 'a.example.com', serverName: 'other', node: { id: 'node-b', name: 'node-b' }, entryNodeIds: [], problem: 'the reverse proxy is off on node-b' }),
+        expect.objectContaining({ domain: 'shop.example.com', serverName: 'site', node: { id: 'node-a', name: 'node-a' }, entryNodeIds: ['node-a'], problem: null }),
+      ]);
+    });
+
+    it('is administrators only', async () => {
+      expect((await request(appFor(OWNER)).get('/proxy')).status).toBe(403);
+    });
+  });
+
   describe('a server\'s routes', () => {
     beforeEach(async () => {
       await makeEntry();

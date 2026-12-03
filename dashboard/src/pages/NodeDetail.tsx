@@ -10,7 +10,7 @@ import { DangerZone, DangerAction } from '../components/DangerZone';
 import { Loading } from '../components/Loading';
 import { nodeCpuCard, nodeMemoryCard, diskCard, gpuCard, gpuLabel, type StatCard } from '../statsView';
 import { NodeHistoryCard } from '../components/HistoryChart';
-import { NodeProxyCard } from '../components/ProxyCards';
+import { NodeProxyLink } from '../components/ProxyCards';
 
 // Node detail (#125): live CPU/RAM/disk cards, then tabs. Stats holds the stored
 // resource history and disk by server, Servers the servers it hosts, Settings
@@ -122,7 +122,7 @@ export function NodeDetail() {
       {admin && tab === 'settings' && (
         <>
           <PortPool node={node} />
-          <NodeProxyCard nodeId={node.id} />
+          <NodeProxyLink />
           <DangerZone>
             <DangerAction
               title="Deregister this node"

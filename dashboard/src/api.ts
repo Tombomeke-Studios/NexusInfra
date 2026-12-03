@@ -1156,6 +1156,24 @@ export function setNodeProxy(
   return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
+/** One node on the Proxy tab: its settings and what its agent says. */
+export type ProxyOverviewNode = Omit<NodeProxy, 'routes' | 'entryNodes'> & { id: string; name: string };
+
+/** One domain on the Proxy tab, with where it answers. */
+export interface ProxyOverviewRoute extends ProxyRoute {
+  serverName: string | null;
+  node: { id: string; name: string } | null;
+  /** The entry nodes that answer for it. */
+  entryNodeIds: string[];
+  /** Why not every entry node does; null when they all do. */
+  problem: string | null;
+}
+
+/** The whole cluster's reverse proxy at once — every node and every domain (administrators, community). */
+export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[] }> {
+  return request('/proxy');
+}
+
 /** A server's domains, the node it is on, and which entry nodes answer for them. */
 export interface ServerRoutes {
   routes: ProxyRoute[];

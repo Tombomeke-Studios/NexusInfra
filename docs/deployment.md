@@ -99,7 +99,8 @@ alongside FinVault) while agents run anywhere. Practical caveats for a real mult
 
 ### The built-in reverse proxy
 
-Each node can run a Traefik that its agent manages, set in the node's **Settings** tab:
+Each node can run a Traefik that its agent manages, set on the panel's **Proxy** tab (administrators), which
+also lists every domain in the cluster and where it answers:
 
 - **Entry node** — takes the web traffic for every domain in the cluster, on ports 80 and 443. Point
   your domains' DNS (or your router's port forward) here. Usually one node; more than one works, and
@@ -108,7 +109,7 @@ Each node can run a Traefik that its agent manages, set in the node's **Settings
 - **Off** — no proxy. Its servers' domains are kept, but nothing answers for them.
 
 A node with a proxy needs its **LAN address**: the entry nodes send to it there, and an entry node's
-address is the only one the other proxies let in. Give a server a domain in **its** Settings tab; it is
+address is the only one the other proxies let in. Give a server a domain on the Proxy tab or in the server's own Settings tab; it is
 reached wherever the server runs, so a server that moves keeps its domain and DNS. The server's port
 does not have to be published; the proxy on its node reaches it over a network the two share.
 

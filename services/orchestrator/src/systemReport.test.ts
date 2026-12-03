@@ -137,6 +137,6 @@ describe('proxyFeature', () => {
   it('is off, and says where to switch it on, when no node runs one', () => {
     const row = proxyFeature([{ name: 'box', proxyRole: 'off' }]);
     expect(row.state).toBe('off');
-    expect(row.summary).toMatch(/entry node in its Settings/);
+    expect(row.summary).toMatch(/entry node on the Proxy tab/);
   });
 });

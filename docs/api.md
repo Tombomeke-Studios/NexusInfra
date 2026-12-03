@@ -793,6 +793,7 @@ agent starts, and when a routed server starts somewhere.
 
 | Method + path | Purpose |
 |---|---|
+| `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, node: { id, name } \| null, entryNodeIds, problem }] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain |
 | `GET /nodes/:id/proxy` | `{ role, address, lanRanges, lanRangesAreDefault, connection, routes: [{ …route, serverName }], entryNodes: [{ id, name, address }], agent }` — `routes` are those of servers on this node; `agent` is `{ reachable: true, status: { running, role, ports, routes, configuredPorts: { http, https, forward }, problem } }` or `{ reachable: false, error }` |
 | `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` is the node's own LAN IP (not `0.0.0.0`); a role other than `off` needs one (`400`), and two nodes cannot share one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
 | `GET /deployments/:id/routes` | `{ routes, node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |

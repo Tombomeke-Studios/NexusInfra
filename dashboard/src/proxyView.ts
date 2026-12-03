@@ -34,8 +34,8 @@ export function parseRangesText(text: string): string[] {
 
 export const PROXY_ROLE_LABELS: Record<ProxyRole, string> = {
   off: 'Off',
-  entry: 'Entry node — takes the web traffic',
-  internal: 'Internal — serves its own servers to the entry nodes',
+  entry: 'Entry — takes the web traffic',
+  internal: 'Internal — its own servers only',
 };
 
 /** What the node's proxy is doing, in one line. */
