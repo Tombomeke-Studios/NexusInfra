@@ -373,18 +373,18 @@ it". Every item carries the `edition:hosted` label on GitHub.
 
 ---
 
-### `feature/LS/new-wizard` — New Deployment wizard, websites and apps (PR open)
+### `feature/LS/wizard-images` — images beyond the catalogue in the New Deployment wizard (PR open)
+- [x] Search Docker Hub when the image picker's catalogue has no match (#498) — `imageSearch.ts`, `GET /images/search` (community images only when asked) + `GET /images/tags`
+- [x] Add an image from another registry in the New Deployment wizard (#499) — public images; registries that need a login come later
+
+## Done
+
+### `feature/LS/new-wizard` — New Deployment wizard, websites and apps merged in #497
 - [x] Offer websites and popular apps with their current versions (#492) — `catalogue.ts`, `imageVersions.ts` (Docker Hub ∩ endoflife.date), `GET /apps`, create with `appId` + optional database
 - [x] Turn New Deployment into a step-by-step wizard (#493) — fixed-size card, image picker with bundled logos, size presets in Preferences, hardware preview
 - [x] Refuse a host port another container on the node already publishes (#494) 🐛 — agent `GET /ports/in-use`
 - [x] Stop showing catalogue apps as game servers in the server list (#495) 🐛
 - [x] Let a size in Preferences be cleared and retyped (#496) 🐛
-
-### `feature/LS/wizard-images` — images beyond the catalogue in the New Deployment wizard
-- [x] Search Docker Hub when the image picker's catalogue has no match (#498) — `imageSearch.ts`, `GET /images/search` (community images only when asked) + `GET /images/tags`
-- [x] Add an image from another registry in the New Deployment wizard (#499) — public images; registries that need a login come later
-
-## Done
 
 ### `feature/agent-link` — agent links for nodes behind NAT (fleet-support, NexusFleet K11)
 - [x] Agent link: let a node agent connect outbound to the control plane (#416) — `AGENT_LINK_URL`/`AGENT_LINK_TOKEN`, `connection: outbound` nodes, `POST /nodes/:id/link-token`, gateway `/agent-link`, `features: ["agent-link"]`; see [docs/agent-link.md](docs/agent-link.md)
