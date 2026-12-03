@@ -1,4 +1,4 @@
-import type { AppEntry, AppVersion } from './api';
+import type { AppEntry, AppVersion, ImageSource } from './api';
 
 // The New Deployment wizard's rules, pure so they are tested without rendering:
 // the steps, the size presets, the hardware preview's cells and the image
@@ -115,4 +115,67 @@ export function hostPortProblem(value: string): string | null {
   if (v === '' || v === 'auto') return null;
   const n = Number(v);
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? null : 'A port is a number from 1 to 65535, or auto.';
+}
+
+/** Where an image added by hand comes from. `host: null` is a registry you type. */
+export interface Registry {
+  id: string;
+  label: string;
+  host: string | null;
+  example: string;
+}
+export const REGISTRIES: Registry[] = [
+  { id: 'docker-hub', label: 'Docker Hub', host: '', example: 'org/app' },
+  { id: 'ghcr', label: 'GitHub (ghcr.io)', host: 'ghcr.io', example: 'org/app' },
+  { id: 'quay', label: 'Quay (quay.io)', host: 'quay.io', example: 'org/app' },
+  { id: 'gitlab', label: 'GitLab (registry.gitlab.com)', host: 'registry.gitlab.com', example: 'group/project/app' },
+  { id: 'other', label: 'Another registry…', host: null, example: 'team/app' },
+];
+
+const PATH_PART = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/;
+const REGISTRY_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d{1,5})?$/;
+const IMAGE_TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+
+/**
+ * The image reference the "another image" form builds, or what is wrong with
+ * it. A blank tag means `latest`, as Docker reads it.
+ *
+ * A registry address needs a dot, a port or to be `localhost`: Docker reads a
+ * first part without one as a Docker Hub account, so `myregistry/app` would
+ * be pulled from Docker Hub — from whoever owns that name there.
+ */
+export function imageReference(input: { registry: string; host: string; name: string; tag: string }): { ref: string | null; problem: string | null } {
+  const registry = REGISTRIES.find((r) => r.id === input.registry);
+  if (!registry) return { ref: null, problem: 'Choose a registry.' };
+  let host = registry.host ?? input.host.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (registry.host === null) {
+    if (!host) return { ref: null, problem: 'Type the registry address, e.g. registry.example.com or 192.168.1.10:5000.' };
+    if (!REGISTRY_HOST.test(host)) return { ref: null, problem: 'A registry address is a host name with an optional port, e.g. registry.example.com:5000.' };
+    if (!host.includes('.') && !host.includes(':') && host !== 'localhost') {
+      return { ref: null, problem: 'Docker would read that as a Docker Hub account. Add the domain or the port, e.g. registry.lan or registry:5000.' };
+    }
+    if (host === 'docker.io' || host === 'index.docker.io' || host === 'registry-1.docker.io') host = '';
+  }
+  const name = input.name.trim().replace(/^\/+|\/+$/g, '');
+  if (!name) return { ref: null, problem: 'Type the image name.' };
+  const parts = name.split('/');
+  if (!parts.every((p) => PATH_PART.test(p))) {
+    return { ref: null, problem: 'An image name is lower-case letters, digits and . _ - separated by /, without the registry or the tag.' };
+  }
+  const tag = input.tag.trim() || 'latest';
+  if (!IMAGE_TAG.test(tag)) return { ref: null, problem: 'A tag is letters, digits and . _ - (at most 128), not starting with . or -.' };
+  const ref = `${host ? `${host}/` : ''}${name}:${tag}`;
+  return looksLikeImage(ref) ? { ref, problem: null } : { ref: null, problem: 'That is not an image Docker can pull.' };
+}
+
+export const SOURCE_LABELS: Record<ImageSource, string> = {
+  official: 'Official image',
+  verified: 'Verified publisher',
+  'open-source': 'Open source',
+  community: 'Community',
+};
+
+/** `registry.lan:5000/team/app:1.4` → `app`: a short name for a logo's initials. */
+export function shortImageName(ref: string): string {
+  return (ref.split('/').pop() ?? ref).split(/[:@]/)[0];
 }

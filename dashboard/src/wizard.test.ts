@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { AppEntry } from './api';
-import { cpuCells, filterApps, formatMemory, hostPortProblem, looksLikeImage, supportNote } from './wizard';
+import { cpuCells, filterApps, formatMemory, hostPortProblem, imageReference, looksLikeImage, shortImageName, supportNote } from './wizard';
 
 const app = (id: string, category: AppEntry['category'], kind: AppEntry['kind'] = 'app'): AppEntry => ({
   id, name: id[0].toUpperCase() + id.slice(1), kind, category, logo: id, description: `${id} app`, image: id, port: 80, database: null, versions: [], defaultTag: null,
@@ -70,5 +70,41 @@ describe('wording', () => {
     expect(hostPortProblem('auto')).toBeNull();
     expect(hostPortProblem('8080')).toBeNull();
     expect(hostPortProblem('99999')).not.toBeNull();
+  });
+});
+
+describe('imageReference', () => {
+  const ref = (registry: string, name: string, tag = '', host = '') => imageReference({ registry, host, name, tag });
+
+  it('builds the reference Docker pulls', () => {
+    expect(ref('docker-hub', 'linuxserver/jellyfin')).toEqual({ ref: 'linuxserver/jellyfin:latest', problem: null });
+    expect(ref('ghcr', 'home-assistant/home-assistant', 'stable').ref).toBe('ghcr.io/home-assistant/home-assistant:stable');
+    expect(ref('quay', 'keycloak/keycloak', '26.0').ref).toBe('quay.io/keycloak/keycloak:26.0');
+    expect(ref('gitlab', 'group/project/app', ' v1 ').ref).toBe('registry.gitlab.com/group/project/app:v1');
+    expect(ref('other', '/team/app/', '1.4', 'https://Registry.LAN:5000/').ref).toBe('registry.lan:5000/team/app:1.4');
+    expect(ref('other', 'app', '', 'localhost:5000').ref).toBe('localhost:5000/app:latest');
+    expect(ref('other', 'app', '', '192.168.1.10:5000').ref).toBe('192.168.1.10:5000/app:latest');
+  });
+
+  it('refuses a registry address Docker would read as a Docker Hub account', () => {
+    expect(ref('other', 'app', '', 'myregistry').problem).toMatch(/Docker Hub account/);
+    expect(ref('other', 'app', '', '').problem).toMatch(/registry address/);
+    expect(ref('other', 'app', '', 'bad host!').problem).toMatch(/host name/);
+  });
+
+  it('refuses a name with a registry or tag in it, upper case, or a bad tag', () => {
+    expect(ref('ghcr', '').problem).toMatch(/image name/);
+    expect(ref('ghcr', 'Org/App').problem).toMatch(/lower-case/);
+    expect(ref('ghcr', 'org/app:1').problem).toMatch(/lower-case/);
+    expect(ref('ghcr', 'org/app', '-x').problem).toMatch(/tag/);
+    expect(ref('nowhere', 'org/app').problem).toMatch(/registry/);
+  });
+});
+
+describe('shortImageName', () => {
+  it('takes the last part without the tag', () => {
+    expect(shortImageName('registry.lan:5000/team/app:1.4')).toBe('app');
+    expect(shortImageName('grafana/grafana')).toBe('grafana');
+    expect(shortImageName('nginx@sha256:abc')).toBe('nginx');
   });
 });

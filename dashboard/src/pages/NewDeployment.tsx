@@ -6,6 +6,7 @@ import {
   listNodes,
   listEggs,
   getPlacement,
+  imageTags,
   variableApplies,
   type AppEntry,
   type CreateDeploymentInput,
@@ -34,6 +35,8 @@ import {
   formatMemory,
   hostPortProblem,
   isAutoPort,
+  looksLikeImage,
+  shortImageName,
   SIZE_IDS,
   SIZE_LABELS,
   supportNote,
@@ -106,7 +109,16 @@ export function NewDeployment() {
   const [siteId, setSiteId] = useState('php-site');
   const [pickedAppId, setPickedAppId] = useState<string | null>(null);
   const [customImage, setCustomImage] = useState('');
+  // An image found on Docker Hub: its name and, once asked, the tags to offer
+  // (null while asking; empty when Docker Hub did not answer, so it is typed).
+  const [hubImage, setHubImage] = useState<{ name: string; tags: string[] | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // What the picker opens on: the search, or the form for an image from any registry.
+  const [pickerMode, setPickerMode] = useState<'browse' | 'other'>('browse');
+  const openPicker = (mode: 'browse' | 'other') => {
+    setPickerMode(mode);
+    setPickerOpen(true);
+  };
   // The tag chosen per app, so switching back and forth keeps a choice.
   const [tags, setTags] = useState<Record<string, string>>({});
   const [withDatabase, setWithDatabase] = useState(false);
@@ -189,6 +201,7 @@ export function NewDeployment() {
   // An engine the chosen app can use: the one picked if it can, else its first.
   const chosenEngine = entry?.database ? (entry.database.engines.includes(engine) ? engine : entry.database.engines[0]) : engine;
   const customImageChosen = kind === 'app' && !pickedAppId && customImage !== '';
+  const hubTag = hubImage && customImage.startsWith(`${hubImage.name}:`) ? customImage.slice(hubImage.name.length + 1) : '';
 
   const chooseSize = (id: SizeId | 'custom') => {
     setSize(id);
@@ -261,6 +274,7 @@ export function NewDeployment() {
       if (kind === 'game' && !egg) return 'Pick a game first.';
       if (kind === 'website' && !entry) return 'The website kinds have not loaded yet.';
       if (kind === 'app' && !entry && !customImageChosen) return 'Choose an image first.';
+      if (customImageChosen && hubImage && !looksLikeImage(customImage)) return 'Choose a tag for the image.';
     }
     if (s === 2) {
       if (!name.trim()) return 'Give it a name.';
@@ -492,22 +506,55 @@ export function NewDeployment() {
         <span className="wz-sec">Image</span>
         {entry || customImageChosen ? (
           <div className="wz-line">
-            {entry ? <AppLogo logo={entry.logo} name={entry.name} /> : <AppLogo logo="" name="Docker image" />}
+            {entry ? <AppLogo logo={entry.logo} name={entry.name} /> : <AppLogo logo="" name={hubImage ? shortImageName(hubImage.name) : 'Docker image'} />}
             <span style={{ flex: 1, minWidth: 0 }}>
-              <b>{entry ? entry.name : 'Your own image'}</b>
-              <span className="mono">{entry ? `${entry.image}:${tag}` : customImage}</span>
+              <b>{entry ? entry.name : hubImage ? hubImage.name : 'Your own image'}</b>
+              <span className="mono">{entry ? `${entry.image}:${tag}` : hubImage ? 'From Docker Hub' : customImage}</span>
             </span>
-            <button type="button" className="btn btn--secondary btn--sm" onClick={() => setPickerOpen(true)}>
+            <button type="button" className="btn btn--secondary btn--sm" onClick={() => openPicker('browse')}>
               Change
             </button>
           </div>
         ) : (
           <div className="wz-line" style={{ justifyContent: 'space-between' }}>
             <span className="subtle" style={{ fontSize: '.86rem' }}>No image chosen</span>
-            <button type="button" className="btn btn--primary btn--sm" onClick={() => setPickerOpen(true)}>
+            <button type="button" className="btn btn--primary btn--sm" onClick={() => openPicker('browse')}>
               Choose image
             </button>
           </div>
+        )}
+        <p className="wz-other-link">
+          <button type="button" className="link-button" onClick={() => openPicker('other')}>
+            Or add another image
+          </button>{' '}
+          from GitHub, Quay, GitLab or a registry of your own.
+        </p>
+        {customImageChosen && hubImage && (
+          <label className="field" style={{ marginTop: 14 }}>
+            <span className="field__label">Tag</span>
+            {hubImage.tags && hubImage.tags.length ? (
+              <select className="select mono" aria-label="Tag" value={hubTag} onChange={(e) => setCustomImage(`${hubImage.name}:${e.target.value}`)} style={{ maxWidth: 320 }}>
+                {[...new Set([hubTag, ...hubImage.tags])].map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className="input mono"
+                aria-label="Tag"
+                value={hubTag}
+                onChange={(e) => setCustomImage(`${hubImage.name}:${e.target.value.trim()}`)}
+                placeholder="latest"
+                style={{ maxWidth: 320 }}
+                disabled={hubImage.tags === null}
+              />
+            )}
+            <span className="field__hint">
+              {hubImage.tags === null ? 'Asking Docker Hub for its tags…' : hubImage.tags.length ? 'The newest-updated tags on Docker Hub.' : 'Docker Hub did not list its tags; type the one you want.'}
+            </span>
+          </label>
         )}
         {entry ? (
           <span className="field__hint">{entry.description}</span>
@@ -821,19 +868,40 @@ export function NewDeployment() {
           kind === 'app' && (
             <ImagePicker
               open={pickerOpen}
+              mode={pickerMode}
               apps={apps}
               onClose={() => setPickerOpen(false)}
               onPickApp={(a) => {
                 setPickedAppId(a.id);
                 setCustomImage('');
+                setHubImage(null);
                 setStepError(null);
                 setPickerOpen(false);
               }}
               onPickImage={(image) => {
                 setPickedAppId(null);
                 setCustomImage(image);
+                setHubImage(null);
                 setStepError(null);
                 setPickerOpen(false);
+              }}
+              onPickHub={(hubName) => {
+                setPickedAppId(null);
+                setCustomImage(`${hubName}:latest`);
+                setHubImage({ name: hubName, tags: null });
+                setStepError(null);
+                setPickerOpen(false);
+                imageTags(hubName)
+                  .then((answer) => (Array.isArray(answer?.tags) ? answer.tags : []))
+                  .catch(() => [] as string[])
+                  .then((tags) => {
+                    // Only if this is still the image chosen.
+                    setHubImage((cur) => (cur?.name === hubName ? { name: hubName, tags } : cur));
+                    // No `latest` on Docker Hub: the newest-updated tag instead.
+                    if (tags.length && !tags.includes('latest')) {
+                      setCustomImage((cur) => (cur === `${hubName}:latest` ? `${hubName}:${tags[0]}` : cur));
+                    }
+                  });
               }}
             />
           )
