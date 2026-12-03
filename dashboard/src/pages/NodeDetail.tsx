@@ -6,6 +6,7 @@ import { InfoHint } from '../components/InfoHint';
 import { StatusBadge } from '../components/StatusBadge';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
+import { DangerZone, DangerAction } from '../components/DangerZone';
 import { Loading } from '../components/Loading';
 import { nodeCpuCard, nodeMemoryCard, diskCard, gpuCard, gpuLabel, type StatCard } from '../statsView';
 import { NodeHistoryCard } from '../components/HistoryChart';
@@ -90,7 +91,6 @@ export function NodeDetail() {
             {node.id}{node.location ? ` · 📍 ${node.location}` : ''}
           </div>
         </div>
-        <button className="btn btn--danger" data-ripple data-burst="danger" onClick={deregister}>Deregister</button>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12, marginBottom: 24 }}>
@@ -118,7 +118,19 @@ export function NodeDetail() {
           <DiskByServer nodeId={node.id} />
         </>
       )}
-      {admin && tab === 'settings' && <PortPool node={node} />}
+      {admin && tab === 'settings' && (
+        <>
+          <PortPool node={node} />
+          <DangerZone>
+            <DangerAction
+              title="Deregister this node"
+              description="Its record leaves the panel; the machine and its containers are untouched. It comes back if its agent keeps sending heartbeats."
+              label="Deregister"
+              onClick={() => void deregister()}
+            />
+          </DangerZone>
+        </>
+      )}
       {(!admin || tab === 'servers') && <ServerList deps={deps} />}
     </div>
   );

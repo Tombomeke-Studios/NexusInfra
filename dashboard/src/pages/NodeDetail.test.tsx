@@ -273,3 +273,43 @@ describe('NodeDetail resource history', () => {
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/history'))).toBe(false);
   });
 });
+
+describe('NodeDetail deregister', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stub(platformRole: string) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const path = String(url);
+        let body: unknown = [];
+        if (path.endsWith('/nodes')) body = [node];
+        else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
+        else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+        return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+      })
+    );
+    renderAt('node-1');
+  }
+
+  it('keeps Deregister out of the header, in a danger zone on the Settings tab', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const { within } = await import('@testing-library/react');
+    stub('admin');
+    // Not beside the name any more.
+    const settings = await screen.findByRole('button', { name: 'settings' });
+    expect(screen.queryByRole('button', { name: 'Deregister' })).not.toBeInTheDocument();
+
+    await userEvent.click(settings);
+    const zone = await screen.findByRole('region', { name: 'Danger zone' });
+    expect(within(zone).getByRole('button', { name: 'Deregister' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Deregister' })).toHaveLength(1);
+  });
+
+  it('offers it to nobody but an administrator, as the API', async () => {
+    stub('user');
+    await screen.findByText('Home box');
+    expect(screen.queryByRole('button', { name: 'Deregister' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Danger zone' })).not.toBeInTheDocument();
+  });
+});
