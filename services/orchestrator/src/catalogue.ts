@@ -202,6 +202,20 @@ export const APPS: AppEntry[] = [
     },
   },
   {
+    // The static website, with nothing decided for you: bring your own
+    // configuration under /etc/nginx/conf.d as well as the files.
+    id: 'nginx',
+    name: 'nginx',
+    kind: 'app',
+    category: 'web',
+    logo: 'nginx',
+    description: 'The nginx web server and reverse proxy. Your files and your own configuration are both kept.',
+    image: 'nginx',
+    versions: { hubRepo: 'library/nginx', tagPattern: '^(\\d+\\.\\d+)-alpine$', tagTemplate: '{v}-alpine', fallback: ['1.31', '1.30'], max: 2 },
+    port: 80,
+    persistPaths: ['/usr/share/nginx/html', '/etc/nginx/conf.d'],
+  },
+  {
     id: 'caddy',
     name: 'Caddy',
     kind: 'app',
