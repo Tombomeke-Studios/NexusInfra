@@ -401,8 +401,8 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 ### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round; issues to create)
 - [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation 🐛 — `activity.ts`
 - [x] Link each server in the recent activity to its page
-- [ ] Move a node's Deregister out of the header into a danger zone on its Settings tab — shared `DangerZone` component, used by Teams too
-- [ ] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete`
+- [x] Move a node's Deregister out of the header into a danger zone on its Settings tab — shared `DangerZone` component, used by Teams too
+- [x] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete`
 
 ---
 

@@ -504,6 +504,14 @@ describe('ServerDetail destructive actions ask first (#299)', () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => vi.unstubAllGlobals());
 
+  it('keeps Delete server in the danger zone at the end of Settings', async () => {
+    renderDetail('owner');
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
+    const zone = await screen.findByRole('region', { name: 'Danger zone' });
+    expect(within(zone).getByRole('button', { name: 'Delete server' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /delete server/i })).toHaveLength(1);
+  });
+
   it('does not delete until the dialog is confirmed, and names the server in it', async () => {
     renderDetail('owner');
     await userEvent.click(await screen.findByRole('button', { name: 'settings' }));

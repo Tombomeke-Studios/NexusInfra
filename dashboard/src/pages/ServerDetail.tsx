@@ -79,6 +79,7 @@ import { isSuspended, suspensionNote } from '../suspension';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
+import { DangerZone, DangerAction } from '../components/DangerZone';
 import { VersionSelect } from '../components/VersionSelect';
 import { permissionsFor, ROLE_LABELS, type ServerPermission, type ServerRole } from '../permissions';
 import { Terminal } from '../components/Terminal';
@@ -1893,11 +1894,17 @@ function SettingsTab({
         or rebuilding from a template (#231).
       */}
       {allows('server.transfer') && <TransferCard deployment={deployment} onTransferred={onSaved} />}
-      <div className="card" style={{ padding: '20px 22px', borderColor: 'var(--color-danger-soft)' }}>
-        <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 6, color: 'var(--color-danger)' }}>Delete server</strong>
-        <p className="subtle" style={{ margin: '0 0 14px', fontSize: '.84rem' }}>Permanently removes this server and all of its files. This cannot be undone.</p>
-        <button className="btn btn--danger-solid btn--sm" data-ripple data-burst="danger" onClick={onDelete}>Delete server</button>
-      </div>
+      {/* Owner-only, as the API: anyone else's click would only be refused. */}
+      {allows('server.delete') && (
+        <DangerZone>
+          <DangerAction
+            title="Delete this server"
+            description="Removes it with its files, databases and backups. This cannot be undone."
+            label="Delete server"
+            onClick={onDelete}
+          />
+        </DangerZone>
+      )}
     </>
   );
 }
