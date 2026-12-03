@@ -1613,7 +1613,9 @@ a.appbar__brand:focus-visible {
 .wz-other__row { display: flex; gap: 12px; flex-wrap: wrap; }
 .wz-other__row .field { min-width: 140px; }
 .wz-other__error { color: var(--color-danger); }
-.wz-other__actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 18px; }
+.wz-other__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+/* Under the Source step's Choose image. */
+.wz-other-link { font-size: .84rem; color: var(--color-text-subtle); margin: 8px 2px 0; }
 @media (max-width: 600px) { .wz-other__body { padding: 12px 16px 16px; } }
 
 /* The hardware this server would get, beside what others already hold. */

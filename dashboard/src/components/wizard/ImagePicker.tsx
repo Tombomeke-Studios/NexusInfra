@@ -19,7 +19,8 @@ type HubState =
  * "Choose image": a card over the wizard's body with a search bar and filters.
  * Picks a catalogue app; when the catalogue has nothing, an image found on
  * Docker Hub (asked by the orchestrator); or any image — typed as it is, or
- * put together under "Or add another image" from a registry, a name and a tag.
+ * put together from a registry, a name and a tag (`mode="other"`, opened by
+ * "Or add another image" under the Source step's Choose image).
  */
 export function ImagePicker({
   open,
@@ -28,8 +29,11 @@ export function ImagePicker({
   onPickImage,
   onPickHub,
   onClose,
+  mode = 'browse',
 }: {
   open: boolean;
+  /** `browse`: the search. `other`: the form for an image from any registry. */
+  mode?: 'browse' | 'other';
   apps: AppEntry[];
   onPickApp: (app: AppEntry) => void;
   onPickImage: (image: string) => void;
@@ -39,7 +43,6 @@ export function ImagePicker({
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<PickerFilter>('all');
-  const [mode, setMode] = useState<'browse' | 'other'>('browse');
   const [community, setCommunity] = useState(false);
   const [hub, setHub] = useState<HubState>({ status: 'idle' });
   const search = useRef<HTMLInputElement>(null);
@@ -55,7 +58,6 @@ export function ImagePicker({
     // of the tab order and the accessibility tree.
     if (root.current) root.current.inert = !open;
     if (!open) {
-      setMode('browse');
       // Closed some other way (Cancel, a pick): take back the entry it added,
       // or the phone's back button would first "close" a picker already shut.
       if (pushed.current) {
@@ -64,7 +66,7 @@ export function ImagePicker({
       }
       return;
     }
-    search.current?.focus();
+    if (mode === 'browse') search.current?.focus();
     // On a phone, back means "close this", not "leave the page". The entry
     // keeps the router's own state, so the router sees no navigation.
     window.history.pushState({ ...(window.history.state ?? {}), wizardPicker: true }, '');
@@ -123,7 +125,8 @@ export function ImagePicker({
       }}
     >
       {mode === 'other' ? (
-        <OtherImageForm onUse={onPickImage} onBack={() => setMode('browse')} onCancel={onClose} />
+        // Keyed on open, so each time it opens it starts empty.
+        <OtherImageForm key={String(open)} onUse={onPickImage} onCancel={onClose} />
       ) : (
         <>
           <div className="wz-picker__top">
@@ -184,12 +187,6 @@ export function ImagePicker({
             {!list.length && !canUseTyped && !showHub && (
               <div className="wz-picker__own">{typed ? 'No popular app matches, and that is not an image name.' : 'Nothing in this category yet.'}</div>
             )}
-            <div className="wz-picker__own">
-              <button type="button" className="link-button" onClick={() => setMode('other')}>
-                Or add another image
-              </button>{' '}
-              from GitHub, Quay, GitLab or a registry of your own.
-            </div>
           </div>
         </>
       )}
@@ -255,7 +252,7 @@ function HubResults({
   );
 }
 
-function OtherImageForm({ onUse, onBack, onCancel }: { onUse: (image: string) => void; onBack: () => void; onCancel: () => void }) {
+function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; onCancel: () => void }) {
   const [registry, setRegistry] = useState('ghcr');
   const [host, setHost] = useState('');
   const [name, setName] = useState('');
@@ -327,9 +324,6 @@ function OtherImageForm({ onUse, onBack, onCancel }: { onUse: (image: string) =>
           )}
         </p>
         <div className="wz-other__actions">
-          <button type="button" className="btn btn--secondary" onClick={onBack}>
-            Back to search
-          </button>
           <button type="submit" className="btn btn--primary" disabled={tried && !ref}>
             Use this image
           </button>

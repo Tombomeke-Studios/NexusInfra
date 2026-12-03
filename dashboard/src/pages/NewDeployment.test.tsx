@@ -458,7 +458,7 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
   it('adds an image from another registry', async () => {
     renderForm();
     await next();
-    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    // On the step itself, not inside the search.
     await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
     const form = screen.getByRole('form', { name: 'Add another image' });
     await userEvent.selectOptions(within(form).getByLabelText('Registry'), 'other');
@@ -474,12 +474,24 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     expect(document.querySelector('.wz-line .mono')).toHaveTextContent('myregistry.lan:5000/team/app:1.4');
   });
 
-  it('goes back from another registry to the search', async () => {
-    renderForm();
+  it('offers another image beside Choose image, not inside the search', async () => {
+    const { container } = renderForm();
     await next();
     await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+    const picker = screen.getByRole('dialog', { name: 'Choose image' });
+    expect(within(picker).queryByRole('button', { name: 'Or add another image' })).not.toBeInTheDocument();
+    await userEvent.click(within(picker).getByRole('button', { name: 'Cancel' }));
     await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Back to search' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'org/app');
+    await userEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
+    expect(container.querySelector('.wz-picker')).not.toHaveClass('is-open');
+    expect(screen.getByText('No image chosen')).toBeInTheDocument();
+    // Opening it again starts empty, and Choose image still opens the search.
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    expect(within(screen.getByRole('form', { name: 'Add another image' })).getByLabelText('Image')).toHaveValue('');
+    await userEvent.click(within(screen.getByRole('form', { name: 'Add another image' })).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
     expect(screen.getByLabelText('Search apps or type an image')).toBeInTheDocument();
   });
 

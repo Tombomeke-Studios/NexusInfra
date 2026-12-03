@@ -113,6 +113,12 @@ export function NewDeployment() {
   // (null while asking; empty when Docker Hub did not answer, so it is typed).
   const [hubImage, setHubImage] = useState<{ name: string; tags: string[] | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // What the picker opens on: the search, or the form for an image from any registry.
+  const [pickerMode, setPickerMode] = useState<'browse' | 'other'>('browse');
+  const openPicker = (mode: 'browse' | 'other') => {
+    setPickerMode(mode);
+    setPickerOpen(true);
+  };
   // The tag chosen per app, so switching back and forth keeps a choice.
   const [tags, setTags] = useState<Record<string, string>>({});
   const [withDatabase, setWithDatabase] = useState(false);
@@ -505,18 +511,24 @@ export function NewDeployment() {
               <b>{entry ? entry.name : hubImage ? hubImage.name : 'Your own image'}</b>
               <span className="mono">{entry ? `${entry.image}:${tag}` : hubImage ? 'From Docker Hub' : customImage}</span>
             </span>
-            <button type="button" className="btn btn--secondary btn--sm" onClick={() => setPickerOpen(true)}>
+            <button type="button" className="btn btn--secondary btn--sm" onClick={() => openPicker('browse')}>
               Change
             </button>
           </div>
         ) : (
           <div className="wz-line" style={{ justifyContent: 'space-between' }}>
             <span className="subtle" style={{ fontSize: '.86rem' }}>No image chosen</span>
-            <button type="button" className="btn btn--primary btn--sm" onClick={() => setPickerOpen(true)}>
+            <button type="button" className="btn btn--primary btn--sm" onClick={() => openPicker('browse')}>
               Choose image
             </button>
           </div>
         )}
+        <p className="wz-other-link">
+          <button type="button" className="link-button" onClick={() => openPicker('other')}>
+            Or add another image
+          </button>{' '}
+          from GitHub, Quay, GitLab or a registry of your own.
+        </p>
         {customImageChosen && hubImage && (
           <label className="field" style={{ marginTop: 14 }}>
             <span className="field__label">Tag</span>
@@ -856,6 +868,7 @@ export function NewDeployment() {
           kind === 'app' && (
             <ImagePicker
               open={pickerOpen}
+              mode={pickerMode}
               apps={apps}
               onClose={() => setPickerOpen(false)}
               onPickApp={(a) => {
