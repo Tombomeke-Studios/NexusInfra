@@ -35,6 +35,10 @@ const renderIn = (ui: React.ReactElement) =>
     </ToastProvider>
   );
 
+const ENTRY = { id: 'node-1', name: 'box', address: '192.168.0.50', serves: true };
+const routesAnswer = (over: Record<string, unknown> = {}) => ({ routes: [], node: { id: 'node-1', name: 'box', role: 'entry' }, entryNodes: [ENTRY], problem: null, ...over });
+const OK = { ok: true, nodes: [] };
+
 describe('ServerDomains', () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => {
@@ -50,17 +54,25 @@ describe('ServerDomains', () => {
     expect(calls.some((c) => c.path.includes('/routes'))).toBe(false);
   });
 
-  it('lists the server\'s domains, and says when the node\'s proxy is off', async () => {
-    stubFetch('admin', () => ({ routes: [ROUTE], node: { id: 'node-1', name: 'box', proxyEnabled: false } }));
+  it('lists the server\'s domains, who answers for them and where DNS points', async () => {
+    stubFetch('admin', () => routesAnswer({ routes: [ROUTE] }));
     renderIn(<ServerDomains deployment={SERVER} />);
     expect(await screen.findByText('shop.example.com')).toBeInTheDocument();
     expect(within(screen.getByRole('table')).getByText('LAN only')).toBeInTheDocument();
-    expect(screen.getByRole('note')).toHaveTextContent(/reverse proxy is off on box/);
+    expect(screen.getByText(/Answered by box/)).toHaveTextContent('point DNS at 192.168.0.50');
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('says why nothing answers for its domains', async () => {
+    stubFetch('admin', () => routesAnswer({ routes: [ROUTE], node: { id: 'node-2', name: 'gpu', role: 'off' }, entryNodes: [{ ...ENTRY, serves: false }], problem: 'the reverse proxy is off on gpu' }));
+    renderIn(<ServerDomains deployment={SERVER} />);
+    expect(await screen.findByRole('note')).toHaveTextContent(/nothing answers for them yet: the reverse proxy is off on gpu/);
+    expect(screen.queryByText(/Answered by/)).toBeNull();
   });
 
   it('offers the server\'s TCP ports and adds a domain, LAN only by default', async () => {
     const calls = stubFetch('admin', (path, init) =>
-      init?.method === 'POST' ? { route: { ...ROUTE, domain: 'new.example.com' }, sync: { ok: true } } : { routes: [], node: { id: 'node-1', name: 'box', proxyEnabled: true } }
+      init?.method === 'POST' ? { route: { ...ROUTE, domain: 'new.example.com' }, sync: OK } : routesAnswer()
     );
     renderIn(<ServerDomains deployment={SERVER} />);
     expect(await screen.findByText(/No domain goes to this server yet/)).toBeInTheDocument();
@@ -74,14 +86,14 @@ describe('ServerDomains', () => {
   });
 
   it('warns before a domain is opened to everyone', async () => {
-    stubFetch('admin', () => ({ routes: [], node: { id: 'node-1', name: 'box', proxyEnabled: true } }));
+    stubFetch('admin', () => routesAnswer());
     renderIn(<ServerDomains deployment={SERVER} />);
     await userEvent.click(await screen.findByLabelText('LAN only'));
     expect(screen.getByText(/from the internet too/)).toBeInTheDocument();
   });
 
   it('asks before removing a domain', async () => {
-    const calls = stubFetch('admin', (_path, init) => (init?.method === 'DELETE' ? { sync: { ok: true } } : { routes: [ROUTE], node: { id: 'node-1', name: 'box', proxyEnabled: true } }));
+    const calls = stubFetch('admin', (_path, init) => (init?.method === 'DELETE' ? { sync: OK } : routesAnswer({ routes: [ROUTE] })));
     renderIn(<ServerDomains deployment={SERVER} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Remove shop.example.com' }));
     const dialog = await screen.findByRole('dialog');
@@ -97,24 +109,43 @@ describe('NodeProxyCard', () => {
     vi.unstubAllGlobals();
   });
 
+  const STATUS = { running: false, role: 'off', ports: null, routes: null, configuredPorts: { http: 80, https: 443, forward: 8480 }, problem: null };
   const PROXY = {
-    enabled: false,
+    role: 'off',
+    address: null as string | null,
     lanRanges: ['10.0.0.0/8', '192.168.0.0/16'],
     lanRangesAreDefault: true,
+    connection: 'direct',
     routes: [],
-    agent: { reachable: true, status: { running: false, ports: null, routes: null, configuredPorts: { http: 80, https: 443 }, problem: null } },
+    entryNodes: [] as unknown[],
+    agent: { reachable: true, status: STATUS },
   };
+  const patchBody = (calls: ReturnType<typeof stubFetch>) => JSON.parse(String(calls.find((c) => c.init?.method === 'PATCH')!.init!.body));
 
-  it('switches the proxy on', async () => {
-    const calls = stubFetch('owner', (_path, init) => (init?.method === 'PATCH' ? { enabled: true, lanRanges: PROXY.lanRanges, lanRangesAreDefault: true, sync: { ok: true } } : PROXY));
+  it('makes the node an entry node, with the address typed', async () => {
+    const calls = stubFetch('owner', (_path, init) => (init?.method === 'PATCH' ? { ...PROXY, role: 'entry', sync: OK } : PROXY));
     renderIn(<NodeProxyCard nodeId="node-1" />);
-    await userEvent.click(await screen.findByLabelText('Run a reverse proxy on this node'));
+    await userEvent.type(await screen.findByLabelText('LAN address'), '192.168.0.50');
+    await userEvent.selectOptions(screen.getByLabelText('Proxy role'), 'entry');
     await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
-    expect(JSON.parse(String(calls.find((c) => c.init?.method === 'PATCH')!.init!.body))).toEqual({ enabled: true });
+    expect(patchBody(calls)).toEqual({ role: 'entry', address: '192.168.0.50' });
+  });
+
+  it('saves the address on its own', async () => {
+    const calls = stubFetch('admin', (_path, init) => (init?.method === 'PATCH' ? { ...PROXY, sync: OK } : { ...PROXY, address: '192.168.0.5' }));
+    renderIn(<NodeProxyCard nodeId="node-1" />);
+    const field = await screen.findByLabelText('LAN address');
+    expect(field).toHaveValue('192.168.0.5');
+    expect(screen.getByRole('button', { name: 'Save address' })).toBeDisabled();
+    await userEvent.clear(field);
+    await userEvent.type(field, '192.168.0.50');
+    await userEvent.click(screen.getByRole('button', { name: 'Save address' }));
+    await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
+    expect(patchBody(calls)).toEqual({ address: '192.168.0.50' });
   });
 
   it('saves LAN ranges typed one per line', async () => {
-    const calls = stubFetch('admin', (_path, init) => (init?.method === 'PATCH' ? { ...PROXY, sync: { ok: true } } : PROXY));
+    const calls = stubFetch('admin', (_path, init) => (init?.method === 'PATCH' ? { ...PROXY, sync: OK } : PROXY));
     renderIn(<NodeProxyCard nodeId="node-1" />);
     const box = await screen.findByLabelText('LAN ranges, one per line');
     expect(box).toHaveValue('10.0.0.0/8\n192.168.0.0/16');
@@ -122,7 +153,16 @@ describe('NodeProxyCard', () => {
     await userEvent.type(box, '10.1.0.0/16{enter}10.2.0.0/16');
     await userEvent.click(screen.getByRole('button', { name: 'Save ranges' }));
     await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
-    expect(JSON.parse(String(calls.find((c) => c.init?.method === 'PATCH')!.init!.body))).toEqual({ lanRanges: ['10.1.0.0/16', '10.2.0.0/16'] });
+    expect(patchBody(calls)).toEqual({ lanRanges: ['10.1.0.0/16', '10.2.0.0/16'] });
+  });
+
+  it('shows what the node failed to take', async () => {
+    stubFetch('admin', (_path, init) =>
+      init?.method === 'PATCH' ? { ...PROXY, role: 'entry', sync: { ok: false, nodes: [{ id: 'node-1', name: 'box', ok: false, error: 'port 80 is taken' }] } } : { ...PROXY, address: '192.168.0.50' }
+    );
+    renderIn(<NodeProxyCard nodeId="node-1" />);
+    await userEvent.selectOptions(await screen.findByLabelText('Proxy role'), 'entry');
+    expect(await screen.findByText(/box did not take it: port 80 is taken/)).toBeInTheDocument();
   });
 
   it('leaves out an answer that is not the proxy\'s rather than crashing the page', async () => {
@@ -130,12 +170,27 @@ describe('NodeProxyCard', () => {
     renderIn(<NodeProxyCard nodeId="node-1" />);
     await waitFor(() => expect(calls.some((c) => c.path.endsWith('/nodes/node-1/proxy'))).toBe(true));
     expect(screen.getByText('Reverse proxy')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Run a reverse proxy on this node')).toBeNull();
+    expect(screen.queryByLabelText('Proxy role')).toBeNull();
   });
 
-  it('says what the node is doing', async () => {
-    stubFetch('admin', () => ({ ...PROXY, enabled: true, agent: { reachable: true, status: { ...PROXY.agent.status, running: true, ports: { http: 80, https: 443 } } } }));
+  it('says what the node is doing, and its forwarding port', async () => {
+    stubFetch('admin', () => ({
+      ...PROXY,
+      role: 'entry',
+      address: '192.168.0.50',
+      entryNodes: [{ id: 'node-1', name: 'box', address: '192.168.0.50' }],
+      agent: { reachable: true, status: { ...STATUS, running: true, role: 'entry', ports: { http: 80, https: 443, forward: 8480 } } },
+    }));
     renderIn(<NodeProxyCard nodeId="node-1" />);
-    expect(await screen.findByText('Running on ports 80 (HTTP) and 443 (HTTPS)')).toBeInTheDocument();
+    expect(await screen.findByText('Running on ports 80 (HTTP) and 443 (HTTPS) · forwarding on 8480')).toBeInTheDocument();
+    expect(screen.getByText(/Forwarding port:/)).toHaveTextContent('8480');
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('warns that nothing is answered without an entry node, and that a node behind NAT cannot be reached', async () => {
+    stubFetch('admin', () => ({ ...PROXY, role: 'internal', address: '10.0.0.5', connection: 'outbound' }));
+    renderIn(<NodeProxyCard nodeId="node-1" />);
+    const notes = await screen.findAllByRole('note');
+    expect(notes.map((n) => n.textContent).join(' ')).toMatch(/behind NAT.*No node is an entry node yet/);
   });
 });

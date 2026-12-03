@@ -1107,22 +1107,40 @@ export interface ProxyRoute {
   createdAt: string;
 }
 
-/** How handing the node its routes went. `skipped`: no node to tell, or its proxy is off. */
-export type ProxySyncOutcome = { ok: true; skipped?: boolean } | { ok: false; error: string };
+/** How handing the proxies their routes went: every node that was told, and what it said. */
+export interface ProxySyncOutcome {
+  ok: boolean;
+  nodes: Array<{ id: string; name: string } & ({ ok: true } | { ok: false; error: string })>;
+}
+
+export type ProxyRole = 'off' | 'entry' | 'internal';
 
 export interface ProxyAgentStatus {
   running: boolean;
-  ports: { http: number; https: number } | null;
+  role: ProxyRole;
+  /** What it publishes: an internal node only its forwarding port. */
+  ports: { forward: number; http?: number; https?: number } | null;
   routes: number | null;
-  configuredPorts: { http: number; https: number } | null;
+  configuredPorts: { http: number; https: number; forward: number } | null;
   problem: string | null;
 }
 
+export interface ProxyEntryNode {
+  id: string;
+  name: string;
+  address: string | null;
+}
+
 export interface NodeProxy {
-  enabled: boolean;
+  role: ProxyRole;
+  /** The LAN address the other nodes' proxies reach this one on. */
+  address: string | null;
   lanRanges: string[];
   lanRangesAreDefault: boolean;
+  /** `outbound`: behind NAT, so the entry nodes cannot reach its proxy. */
+  connection: 'direct' | 'outbound';
   routes: Array<ProxyRoute & { serverName: string | null }>;
+  entryNodes: ProxyEntryNode[];
   agent: { reachable: true; status: ProxyAgentStatus } | { reachable: false; error: string };
 }
 
@@ -1130,15 +1148,24 @@ export function getNodeProxy(nodeId: string): Promise<NodeProxy> {
   return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`);
 }
 
-/** Switch a node's proxy on or off, and/or set its LAN ranges (null: back to the private ranges). */
+/** Set a node's role in the proxy, its address (null: clear) and/or its LAN ranges (null: back to the private ranges). */
 export function setNodeProxy(
   nodeId: string,
-  patch: { enabled?: boolean; lanRanges?: string[] | null },
-): Promise<Pick<NodeProxy, 'enabled' | 'lanRanges' | 'lanRangesAreDefault'> & { sync: ProxySyncOutcome }> {
+  patch: { role?: ProxyRole; address?: string | null; lanRanges?: string[] | null },
+): Promise<Pick<NodeProxy, 'role' | 'address' | 'lanRanges' | 'lanRangesAreDefault'> & { sync: ProxySyncOutcome }> {
   return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
-export function listServerRoutes(id: string): Promise<{ routes: ProxyRoute[]; node: { id: string; name: string; proxyEnabled: boolean } | null }> {
+/** A server's domains, the node it is on, and which entry nodes answer for them. */
+export interface ServerRoutes {
+  routes: ProxyRoute[];
+  node: { id: string; name: string; role: ProxyRole } | null;
+  entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
+  /** Why some or all entry nodes do not answer for them; null when every one does. */
+  problem: string | null;
+}
+
+export function listServerRoutes(id: string): Promise<ServerRoutes> {
   return request(`/deployments/${id}/routes`);
 }
 

@@ -1,4 +1,4 @@
-import type { NodeProxy, ProxySyncOutcome } from './api';
+import type { NodeProxy, ProxyEntryNode, ProxyRole, ProxySyncOutcome } from './api';
 
 // The reverse proxy's wording, pure (components/ProxyCards.tsx).
 
@@ -32,18 +32,38 @@ export function parseRangesText(text: string): string[] {
     .filter(Boolean);
 }
 
+export const PROXY_ROLE_LABELS: Record<ProxyRole, string> = {
+  off: 'Off',
+  entry: 'Entry node — takes the web traffic',
+  internal: 'Internal — serves its own servers to the entry nodes',
+};
+
 /** What the node's proxy is doing, in one line. */
-export function proxyStatusLine(proxy: Pick<NodeProxy, 'enabled' | 'agent'>): { tone: 'ok' | 'off' | 'warn'; text: string } {
+export function proxyStatusLine(proxy: Pick<NodeProxy, 'role' | 'agent'>): { tone: 'ok' | 'off' | 'warn'; text: string } {
   if (!proxy.agent.reachable) return { tone: 'warn', text: `The node could not be asked: ${proxy.agent.error}` };
   const s = proxy.agent.status;
   if (s.problem) return { tone: 'warn', text: `This node's proxy settings are wrong: ${s.problem}` };
-  if (!proxy.enabled) return { tone: 'off', text: s.running ? 'Switched off — stopping on the next sync' : 'Off' };
-  if (!s.running) return { tone: 'warn', text: 'Switched on, but not running on the node yet' };
-  const ports = s.ports ? ` on ports ${s.ports.http} (HTTP) and ${s.ports.https} (HTTPS)` : '';
-  return { tone: 'ok', text: `Running${ports}` };
+  if (proxy.role === 'off') return { tone: 'off', text: s.running ? 'Switched off — stopping on the next sync' : 'Off' };
+  if (!s.running) return { tone: 'warn', text: 'Set, but not running on the node yet' };
+  if (s.role !== proxy.role) return { tone: 'warn', text: `Still running as ${s.role === 'entry' ? 'an entry node' : 'an internal node'} — changing on the next sync` };
+  const forward = s.ports ? ` · forwarding on ${s.ports.forward}` : '';
+  if (proxy.role === 'entry') {
+    const web = s.ports?.http && s.ports.https ? ` on ports ${s.ports.http} (HTTP) and ${s.ports.https} (HTTPS)` : '';
+    return { tone: 'ok', text: `Running${web}${forward}` };
+  }
+  return { tone: 'ok', text: `Running${forward}` };
 }
 
-/** A save that worked here but not on the node: what to tell the administrator, or null when there is nothing to add. */
-export function syncProblem(outcome: ProxySyncOutcome): string | null {
-  return outcome.ok ? null : `Saved, but the node did not take it: ${outcome.error}. It is tried again within five minutes.`;
+/** Where a domain's DNS should point: the entry nodes' addresses. Null while there is none to point at. */
+export function dnsTargets(entryNodes: Array<Pick<ProxyEntryNode, 'address'> & { serves?: boolean }>): string | null {
+  const addresses = entryNodes.filter((n) => n.serves !== false && n.address).map((n) => n.address as string);
+  return addresses.length ? addresses.join(' or ') : null;
+}
+
+/** A save that worked here but not on every node: what to tell the administrator, or null when there is nothing to add. */
+export function syncProblem(outcome: ProxySyncOutcome | null | undefined): string | null {
+  const failed = (outcome?.nodes ?? []).filter((n): n is typeof n & { ok: false; error: string } => !n.ok);
+  if (!failed.length) return null;
+  const said = failed.map((n) => `${n.name} did not take it: ${n.error}`).join('; ');
+  return `Saved, but ${said}. It is tried again within five minutes.`;
 }
