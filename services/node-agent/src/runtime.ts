@@ -16,6 +16,22 @@ import { digestOf, type ImageFacts } from './images.js';
 import { hostPortsInUse, type HostPortUse } from './hostPorts.js';
 import { DEPLOYMENT_LABEL, pathsToPersist, volumeMounts, volumeNameFor, type VolumeMount } from './volumes.js';
 import { DATABASE_LABEL, serverNetworkFor, type DatabaseSpec } from './databases.js';
+import {
+  PROXY_CONFIG_DIR,
+  PROXY_CONFIG_FILE,
+  PROXY_CONFIG_VOLUME,
+  PROXY_CONTAINER,
+  PROXY_LABEL,
+  PROXY_SETTLE_MS,
+  TRAEFIK_IMAGE,
+  proxyAliasFor,
+  proxyNetworkFor,
+  routedDeployments,
+  traefikContainerSpec,
+  traefikDynamicConfig,
+  type ProxyPorts,
+  type ProxyState,
+} from './proxy.js';
 import type { TerminalSession } from './terminal.js';
 import type { ContainerEvent } from './agent.js';
 import { createCpuSampler } from './cpuLoad.js';
@@ -148,12 +164,37 @@ export interface ContainerRuntime {
   sendInput(containerId: string, line: string): Promise<'sent' | 'no-stdin'>;
 }
 
+/** What the node's reverse proxy is doing (proxy.ts). */
+export interface ProxyStatus {
+  /** Traefik's container is running. */
+  running: boolean;
+  /** The host ports it is published on, when it exists. */
+  ports: ProxyPorts | null;
+  /** Routes in the config this agent last wrote; null before its first since it started. */
+  routes: number | null;
+}
+
+/**
+ * The built-in reverse proxy (proxy.ts). Apart from ContainerRuntime so the
+ * runtime's many test fakes need not grow it.
+ */
+export interface ProxyRuntime {
+  /** Make the node's Traefik, its networks and its routes match `state`. Idempotent. */
+  applyProxy(state: ProxyState, ports: ProxyPorts): Promise<ProxyStatus>;
+  proxyStatus(): Promise<ProxyStatus>;
+}
+
+/** Traefik could not take its host ports — something else on the machine holds one. */
+export class ProxyPortTakenError extends Error {}
+
 /**
  * Real Docker runtime via dockerode. On Windows this talks to Docker Desktop's
  * named pipe; on Linux/macOS the default unix socket — dockerode auto-detects.
  */
-export class DockerodeRuntime implements ContainerRuntime {
+export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
   private docker: Docker;
+  /** The routes file this process last wrote, so an unchanged sync writes nothing. */
+  private proxyConfigWritten: { content: string; routes: number } | null = null;
   /** Probed once on first start and reused; the kernel does not change under us. */
   private cgroupSupport?: CgroupSupport;
 
@@ -253,6 +294,9 @@ export class DockerodeRuntime implements ContainerRuntime {
     // A server with databases shares a private network with them (#490). Joined
     // before it starts, so the first thing it does can already reach them.
     if (spec.deploymentId) await this.joinServerNetwork(container.id, spec.deploymentId);
+    // A routed server is reached by the node's proxy over a network of its own;
+    // a new container joins it the same way.
+    if (spec.deploymentId) await this.joinNetworkIfPresent(container.id, proxyNetworkFor(spec.deploymentId), [proxyAliasFor(spec.deploymentId)], 'proxy');
 
     await container.start();
     return container.id;
@@ -260,20 +304,126 @@ export class DockerodeRuntime implements ContainerRuntime {
 
   /** Connect a server's container to its database network, when it has one. */
   private async joinServerNetwork(containerId: string, deploymentId: string): Promise<void> {
-    const network = this.docker.getNetwork(serverNetworkFor(deploymentId));
+    await this.joinNetworkIfPresent(containerId, serverNetworkFor(deploymentId), [], 'database');
+  }
+
+  /** Connect a container to a network that exists, under these aliases; a missing network is not an error. */
+  private async joinNetworkIfPresent(containerId: string, name: string, aliases: string[], purpose: string): Promise<void> {
+    const network = this.docker.getNetwork(name);
     // Asked first, not inferred from connect's 404: Docker accepts a connect to a
     // missing network for a container that is created but not started, and the
     // start then fails — every server without a database would not start.
     if (!(await network.inspect().catch(() => null))) return;
     try {
-      await network.connect({ Container: containerId });
+      await network.connect({ Container: containerId, ...(aliases.length ? { EndpointConfig: { Aliases: aliases } } : {}) });
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode;
       // 404: the network went in the meantime. 403/409: already connected.
       if (status === 404 || status === 403 || status === 409) return;
-      // Said, not thrown: the server itself is fine, only its databases are out of reach.
-      console.warn(`[node-agent] could not connect ${containerId.slice(0, 12)} to its database network: ${(err as Error).message}`);
+      // Said, not thrown: the server itself is fine, only what is on that network is out of reach.
+      console.warn(`[node-agent] could not connect ${containerId.slice(0, 12)} to its ${purpose} network: ${(err as Error).message}`);
     }
+  }
+
+  // ── The built-in reverse proxy (proxy.ts) ──────────────────────────────────
+
+  async applyProxy(state: ProxyState, ports: ProxyPorts): Promise<ProxyStatus> {
+    const networks = await this.docker.listNetworks({ filters: { label: [`${PROXY_LABEL}=network`] } });
+    if (!state.enabled) {
+      await this.removeByName(PROXY_CONTAINER);
+      for (const n of networks) await this.removeNetworkWithMembers(n.Name);
+      this.proxyConfigWritten = null;
+      return { running: false, ports: null, routes: null };
+    }
+
+    await this.ensureImage(TRAEFIK_IMAGE);
+    await this.docker.createVolume({ Name: PROXY_CONFIG_VOLUME, Labels: { [PROXY_LABEL]: 'config' } });
+    const traefik = await this.ensureTraefik(ports);
+
+    // Each routed server's own network, holding Traefik and that server only.
+    const wanted = routedDeployments(state.routes);
+    const have = new Set(networks.map((n) => n.Name));
+    for (const deploymentId of wanted) {
+      const name = proxyNetworkFor(deploymentId);
+      if (!have.has(name)) {
+        await this.docker.createNetwork({ Name: name, Driver: 'bridge', Labels: { [PROXY_LABEL]: 'network', 'nexusinfra.proxy.deployment': deploymentId } });
+      }
+      await this.joinNetworkIfPresent(traefik, name, [], 'proxy');
+      // Running ones only: stop removes a server's container, and the next one joins in start().
+      const servers = await this.docker.listContainers({ filters: { status: ['running'], label: [`${DEPLOYMENT_LABEL}=${deploymentId}`, MANAGED_LABEL] } });
+      for (const s of servers) {
+        if (!s.NetworkSettings?.Networks?.[name]) await this.joinNetworkIfPresent(s.Id, name, [proxyAliasFor(deploymentId)], 'proxy');
+      }
+    }
+
+    // The routes, once their networks exist. Traefik notices the file change itself.
+    const content = traefikDynamicConfig(state);
+    if (this.proxyConfigWritten?.content !== content) {
+      await this.docker.getContainer(traefik).putArchive(buildTarball(PROXY_CONFIG_FILE, content), { path: PROXY_CONFIG_DIR });
+      this.proxyConfigWritten = { content, routes: state.routes.length };
+    }
+
+    // Networks of servers that no longer have a route — once Traefik has read
+    // the new file, or a request still routed there would hang.
+    const stale = networks.filter((n) => !wanted.includes(n.Labels?.['nexusinfra.proxy.deployment'] ?? ''));
+    if (stale.length) {
+      await new Promise((resolve) => setTimeout(resolve, PROXY_SETTLE_MS));
+      for (const n of stale) await this.removeNetworkWithMembers(n.Name);
+    }
+    return { running: true, ports, routes: state.routes.length };
+  }
+
+  async proxyStatus(): Promise<ProxyStatus> {
+    const info = await this.docker.getContainer(PROXY_CONTAINER).inspect().catch(() => null);
+    if (!info) return { running: false, ports: null, routes: null };
+    const [http, https] = (info.Config?.Labels?.['nexusinfra.proxy.ports'] ?? '').split(',').map(Number);
+    return {
+      running: Boolean(info.State?.Running),
+      ports: http && https ? { http, https } : null,
+      routes: this.proxyConfigWritten?.routes ?? null,
+    };
+  }
+
+  /** Traefik's container as `ports` and the pinned image say it should be, running. Its id. */
+  private async ensureTraefik(ports: ProxyPorts): Promise<string> {
+    const spec = traefikContainerSpec(ports);
+    const info = await this.docker.getContainer(PROXY_CONTAINER).inspect().catch(() => null);
+    const current = info && info.Config?.Image === spec.Image && info.Config?.Labels?.['nexusinfra.proxy.ports'] === spec.Labels['nexusinfra.proxy.ports'];
+    if (info && current) {
+      if (!info.State?.Running) await this.startTraefik(this.docker.getContainer(info.Id));
+      return info.Id;
+    }
+    // Another version or other ports: made again. Its routes are on the volume,
+    // and its networks are joined again by the caller.
+    if (info) await this.docker.getContainer(info.Id).remove({ force: true });
+    this.proxyConfigWritten = null;
+    const logConfig = await this.gameLogConfig();
+    const container = await this.docker.createContainer({ ...spec, HostConfig: { ...spec.HostConfig, ...(logConfig ? { LogConfig: logConfig } : {}) } });
+    await this.startTraefik(container);
+    return container.id;
+  }
+
+  private async startTraefik(container: Docker.Container): Promise<void> {
+    try {
+      await container.start();
+    } catch (err) {
+      const message = (err as Error).message;
+      if (/port is already allocated|address already in use/i.test(message)) {
+        // Removed, so the next try (other ports, or the port freed) starts clean.
+        await container.remove({ force: true }).catch(() => undefined);
+        throw new ProxyPortTakenError(`another program on this machine holds one of the proxy's ports: ${message}`);
+      }
+      throw err;
+    }
+  }
+
+  /** Disconnect everything from a network, then remove it. */
+  private async removeNetworkWithMembers(name: string): Promise<void> {
+    const network = this.docker.getNetwork(name);
+    const info = await network.inspect().catch(() => null);
+    if (!info) return;
+    for (const id of Object.keys(info.Containers ?? {})) await network.disconnect({ Container: id, Force: true }).catch(() => undefined);
+    await network.remove().catch(() => undefined);
   }
 
   async startDatabase(spec: DatabaseSpec): Promise<string> {

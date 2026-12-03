@@ -250,6 +250,7 @@ is the migrations directory.
 | `src/fileRoutes.ts` | `createFileRouter` — internal container-file CRUD HTTP (list/read/write/mkdir/rename/delete) over the runtime, plus a raw-bytes read (`GET /files/:id/binary`, capped by `MAX_DOWNLOAD_BYTES`) for SFTP (#235) |
 | `src/databases.ts` | Managed databases, pure (#109, #490): `buildDatabaseSpec` (image, env, data directory, the server's network `serverNetworkFor`, alias, optional exposure), `databaseContainerName` (carries the server id), `parseExposeAddress` (`DATABASE_EXPOSE_ADDRESS`; refuses `0.0.0.0`/`::`), `DATABASE_LABEL`. `DockerodeRuntime.startDatabase`/`removeDatabase` run it: a named volume, `unless-stopped`, a random root password, no host port unless exposed |
 | `src/hostPorts.ts` | Host ports **other** containers on the machine publish (the panel's own servers excepted), pure `hostPortsInUse` + internal `GET /ports/in-use`. The orchestrator counts them as taken at create, edit and start (`ExternalPorts` in `portAllocation.ts`, fail-open) — the panel only knew its own allocations, so a port another stack held (Earshot on 8000) was a create that crashed at start |
+| `src/proxy.ts` · `src/proxyRoutes.ts` | The node's reverse proxy, agent side: pure `parseProxyState` (checked again here — a domain goes into a Traefik rule), `traefikDynamicConfig` (routers on `web`/`websecure`, `lan-only` = `ipAllowList` by source address), `traefikContainerSpec` (pinned `traefik:v3.8.0`, `nobody`, no capabilities, read-only, **no socket, no API**, `PROXY_LABEL` and never `MANAGED_LABEL`), `proxyNetworkFor`/`proxyAliasFor`, `proxyPortsFromEnv` (`PROXY_HTTP_PORT`/`PROXY_HTTPS_PORT`). `DockerodeRuntime.applyProxy` (the `ProxyRuntime` interface, apart from `ContainerRuntime` so its fakes need not grow it) makes Traefik, the networks and the routes file match; internal `GET`/`PUT /proxy`, one change at a time |
 | `src/dbRoutes.ts` | `createDatabaseRouter` — internal DB provision/deprovision HTTP. Exposing needs the node's `exposeAddress` (409 without; a taken port is retried); delete removes **database containers only** (404 for anything else) |
 | `src/backups.ts` | Pure backup helpers: `backupRef`, `isSafeRef`, `backupFilePath` (traversal-safe tar paths) |
 | `src/bkRoutes.ts` | `createBackupRouter` — internal backup HTTP: tar snapshot/restore/delete/**download** of a container path (stored on the node, and off-site when configured — restore/download fall back to it, #232) |
@@ -581,6 +582,13 @@ is the migrations directory.
   database that stopped would read as the server crashing. Each such network takes a subnet from
   Docker's default pools (about 30 on a stock daemon). A server created with a database (`appId` +
   `database`) is started only once that database exists — `runBeforeStart` in `api.ts`.
+- **A routed server is reached by the node's proxy over a network of its own** (`nexusinfra-proxy-<id>`,
+  alias `nexusinfra-route-<id>`), joined by `runtime.start` like the database network — so, again, a new
+  way to create a server's container must go through `start`. Traefik is never `MANAGED_LABEL`: it is
+  not a server, and its ports count as taken by "another program" in `hostPortsInUse`. The agent keeps
+  nothing; the orchestrator sends the whole state every time (`PUT /proxy`), so a missed sync heals on the
+  next. A stale network is removed only `PROXY_SETTLE_MS` after the new routes file is written — removed
+  sooner, a request still routed there hung.
 - **A server's data lives in named volumes, not in its container (#324).** The agent removes a container
   on every stop and kill, so a new feature that recreates one (image update, migration) is safe only
   because of `volumes.ts`. Moving a server to another node means moving its volumes.

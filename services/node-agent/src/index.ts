@@ -10,6 +10,8 @@ import { createAgent } from './agent.js';
 import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
 import { createHostPortsRouter } from './hostPorts.js';
+import { createProxyRouter } from './proxyRoutes.js';
+import { proxyPortsFromEnv } from './proxy.js';
 import { parseExposeAddress } from './databases.js';
 import { createBackupRouter } from './bkRoutes.js';
 import { createExecRouter } from './execRoutes.js';
@@ -182,6 +184,13 @@ if (process.env.DATABASE_EXPOSE_ADDRESS?.trim() && !databaseExposeAddress) {
   console.warn('[node-agent] DATABASE_EXPOSE_ADDRESS is not a single IP address (0.0.0.0 and :: are refused) — databases will not be exposed');
 }
 app.use(createDatabaseRouter(runtime, { exposeAddress: databaseExposeAddress }));
+
+// ── HTTP: the built-in reverse proxy — this node's Traefik and its routes ─────
+// Ports from PROXY_HTTP_PORT / PROXY_HTTPS_PORT (80/443). Wrong ones are said
+// here and refused when the proxy is switched on; the agent itself keeps running.
+const proxyPorts = proxyPortsFromEnv(process.env);
+if ('problem' in proxyPorts) console.warn(`[Node Agent ${NODE_ID}] ${proxyPorts.problem} — the reverse proxy cannot be switched on`);
+app.use(createProxyRouter(runtime, { ports: proxyPorts }));
 
 // ── HTTP: host ports other containers on this machine already publish ─────────
 app.use(createHostPortsRouter(() => runtime.hostPortsInUse()));
