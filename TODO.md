@@ -376,13 +376,7 @@ it". Every item carries the `edition:hosted` label on GitHub.
 
 From a walk through the panel. Each item gets its issue when its group is promoted to a branch.
 
-**Nodes & servers — danger zones**
-- [ ] Move a node's Deregister button out of the page header into a danger zone at the end of its Settings tab, laid out like the Teams one (`NodeDetail.tsx`, `Teams.tsx` `danger-zone`) — extract a shared `DangerZone` component
-- [ ] Give a server's deletion the same danger-zone layout at the end of its Settings tab (`ServerDetail.tsx` `onDelete`)
-
-**Recent activity (Overview)**
-- [ ] Word it as events: "is running", "has stopped", "has crashed", "has failed", "is starting" — today it is `${name} is ${status}` everywhere ("X is crashed") 🐛
-- [ ] Make each server in the feed clickable, through to its detail page
+_Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 
 **Server settings**
 - [ ] Edit ports row by row in the Network tab (container port → host port, protocol, pool-aware) instead of the JSON textarea in Settings
@@ -403,6 +397,12 @@ From a walk through the panel. Each item gets its issue when its group is promot
 
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
+
+### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round; issues to create)
+- [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation 🐛 — `activity.ts`
+- [x] Link each server in the recent activity to its page
+- [ ] Move a node's Deregister out of the header into a danger zone on its Settings tab — shared `DangerZone` component, used by Teams too
+- [ ] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete`
 
 ---
 

@@ -421,6 +421,7 @@ is the migrations directory.
 | `src/components/PlanChooser.tsx` | The plans on the customer's Billing page (#369). A plan the account does not fit shows *why* and no button; a switch is confirmed first, since it changes the rate from that moment |
 | `src/pages/Billing.tsx` | Billing page (hosted only): credit balance, top-up via FinVault, cycle usage/cost, payment history — route + nav link gated on `useEdition().isHosted`. A waiting top-up names its address and shows its EPC QR (#435, #436; `src/topUpQr.ts` is the pure payload — **its layout is FinVault's `parseEpcQr`**, keep them in step) |
 | `src/health.ts` | Status → colour helpers shared across pages |
+| `src/activity.ts` | The Overview's *Recent activity*, pure: `activityVerb` ("has crashed", never "is crashed"), `lastChangeAt` (latest of created/started/stopped — a crash sets the stop time) and `recentActivity`, newest change first. Each name links to its server |
 | `src/test/setup.ts` · `vitest.config.ts` | jsdom + Testing Library setup; in-memory localStorage |
 | `Dockerfile` · `nginx.conf` | Static build served by nginx, which proxies `/api` to the orchestrator |
 

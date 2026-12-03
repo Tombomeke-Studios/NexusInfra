@@ -236,4 +236,48 @@ describe('Overview', () => {
     // A healthy queue does not need a line of its own.
     expect(screen.queryByText(/dead-letter queue/)).not.toBeInTheDocument();
   });
+
+  describe('recent activity', () => {
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+
+    function withServers(items: Record<string, unknown>[]) {
+      fetchMock.mockImplementation((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => (String(url).includes('/nodes') ? jsonFor(url) : { items, total: items.length, limit: 200, offset: 0 }),
+        } as Response)
+      );
+    }
+
+    it('words what happened, at the time it happened, newest first', async () => {
+      withServers([
+        { id: 'd1', name: 'web', dockerImage: 'nginx', nodeId: 'node-local', containerId: 'c', status: 'running', createdAt: at(60 * 24 * 7), startedAt: at(30), stoppedAt: null },
+        { id: 'd2', name: 'mc', dockerImage: 'mc', nodeId: 'node-local', containerId: null, status: 'crashed', createdAt: at(60 * 24 * 7), startedAt: at(60), stoppedAt: at(2) },
+      ]);
+      render(<Overview />, { wrapper: MemoryRouter });
+
+      const mc = await screen.findByRole('link', { name: 'mc' });
+      // Not "mc is crashed", and not the week-old creation time.
+      expect(mc.parentElement).toHaveTextContent('mc has crashed');
+      expect(mc.parentElement?.nextElementSibling).toHaveTextContent('2m ago');
+      const web = screen.getByRole('link', { name: 'web' });
+      expect(web.parentElement).toHaveTextContent('web is running');
+      expect(mc.compareDocumentPosition(web) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('opens the server from its name', async () => {
+      withServers([{ id: 'd9', name: 'web', dockerImage: 'nginx', nodeId: 'node-local', containerId: null, status: 'stopped', createdAt: at(5), startedAt: null, stoppedAt: at(1) }]);
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route path="/" element={<Overview />} />
+            <Route path="/servers/:id" element={<p>server detail page</p>} />
+          </Routes>
+        </MemoryRouter>
+      );
+      await userEvent.click(await screen.findByRole('link', { name: 'web' }));
+      expect(await screen.findByText('server detail page')).toBeInTheDocument();
+    });
+  });
 });

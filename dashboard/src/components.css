@@ -1372,6 +1372,17 @@ a.appbar__brand:focus-visible {
   color: var(--color-primary);
   text-decoration: underline;
 }
+/* A server's name in the Overview's recent activity, through to its page. */
+.activity__link {
+  color: var(--color-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.activity__link:hover,
+.activity__link:focus-visible {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
 /* Destructive actions, set apart from the everyday controls. */
 .danger-zone {
   /* 0 → 1 as the pointer nears the button; set by usePointerProximity. */

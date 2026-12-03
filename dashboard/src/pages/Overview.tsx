@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { listNodes, listAllDeployments, registerNode, deregisterNode, setNodeMaintenance, getMonitoring, type NodeView, type DeploymentView, type MonitoringSnapshot, type DeadLetterSnapshot } from '../api';
 import { CountUp } from '../components/CountUp';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { formatBytes, formatRelative } from '../format';
+import { recentActivity, type ActivityTone } from '../activity';
 import { nodeCpuCard, nodeMemoryCard, committedCpu, committedRam, fleetUsage, gpuLabel, gpuMeterText, gpuSummaryLabel } from '../statsView';
 
 // Overview — ported from the redesign: stat cards, a fleet-utilization card, a
@@ -21,6 +22,12 @@ const healthStyle = (h: NodeView['health']) =>
     : h === 'degraded'
       ? { color: 'var(--color-warning)', soft: 'var(--color-warning-soft)' }
       : { color: 'var(--color-danger)', soft: 'var(--color-danger-soft)' };
+
+const TONE_COLOR: Record<ActivityTone, string> = {
+  success: 'var(--color-success)',
+  danger: 'var(--color-danger)',
+  neutral: 'var(--color-neutral)',
+};
 
 export function Overview() {
   const [nodes, setNodes] = useState<NodeView[] | null>(null);
@@ -125,17 +132,7 @@ export function Overview() {
   const ramOf = (n: NodeView) => (n.ramUsedMb != null && n.ramTotalMb ? Math.round((n.ramUsedMb / n.ramTotalMb) * 100) : 0);
   const fleet = fleetUsage(ns);
 
-  const activity = ds
-    .slice(0, 5)
-    .map((d) => {
-      const color =
-        d.status === 'running'
-          ? 'var(--color-success)'
-          : d.status === 'crashed' || d.status === 'failed'
-            ? 'var(--color-danger)'
-            : 'var(--color-neutral)';
-      return { id: d.id, color, text: `${d.name} is ${d.status}`, rel: formatRelative(d.createdAt) };
-    });
+  const activity = recentActivity(ds);
 
   return (
     <div className="page">
@@ -342,9 +339,11 @@ export function Overview() {
         ) : (
           activity.map((a) => (
             <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 18px', borderBottom: '1px solid var(--color-border)' }}>
-              <span style={{ flex: 'none', width: 8, height: 8, borderRadius: '50%', background: a.color, boxShadow: `0 0 0 4px color-mix(in srgb, ${a.color} 18%, transparent)` }} />
-              <span style={{ flex: 1, minWidth: 0, fontSize: '.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.text}</span>
-              <span className="tnum" style={{ flex: 'none', fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>{a.rel}</span>
+              <span style={{ flex: 'none', width: 8, height: 8, borderRadius: '50%', background: TONE_COLOR[a.tone], boxShadow: `0 0 0 4px color-mix(in srgb, ${TONE_COLOR[a.tone]} 18%, transparent)` }} />
+              <span style={{ flex: 1, minWidth: 0, fontSize: '.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <Link to={`/servers/${a.id}`} className="activity__link">{a.name}</Link> {a.verb}
+              </span>
+              <span className="tnum" style={{ flex: 'none', fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>{formatRelative(a.at)}</span>
             </div>
           ))
         )}
