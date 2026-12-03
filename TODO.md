@@ -398,11 +398,11 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
 
-### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round; issues to create)
-- [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation 🐛 — `activity.ts`
-- [x] Link each server in the recent activity to its page
-- [x] Move a node's Deregister out of the header into a danger zone on its Settings tab — shared `DangerZone` component, used by Teams too
-- [x] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete`
+### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round)
+- [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation (#501) 🐛 — `activity.ts`
+- [x] Link each server in the recent activity to its page (#502)
+- [x] Move a node's Deregister out of the header into a danger zone on its Settings tab (#503) — shared `DangerZone` component, used by Teams too
+- [x] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete` (#504)
 
 ---
 
