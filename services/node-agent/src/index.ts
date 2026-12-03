@@ -9,6 +9,7 @@ import { DockerodeRuntime } from './runtime.js';
 import { createAgent } from './agent.js';
 import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
+import { createHostPortsRouter } from './hostPorts.js';
 import { parseExposeAddress } from './databases.js';
 import { createBackupRouter } from './bkRoutes.js';
 import { createExecRouter } from './execRoutes.js';
@@ -181,6 +182,9 @@ if (process.env.DATABASE_EXPOSE_ADDRESS?.trim() && !databaseExposeAddress) {
   console.warn('[node-agent] DATABASE_EXPOSE_ADDRESS is not a single IP address (0.0.0.0 and :: are refused) — databases will not be exposed');
 }
 app.use(createDatabaseRouter(runtime, { exposeAddress: databaseExposeAddress }));
+
+// ── HTTP: host ports other containers on this machine already publish ─────────
+app.use(createHostPortsRouter(() => runtime.hostPortsInUse()));
 
 // ── HTTP: backups (#110) — tar snapshot/restore of a container path ───────────
 app.use(createBackupRouter(runtime));
