@@ -117,8 +117,16 @@ several networks whose default route is not the LAN. Give a server a domain on t
 reached wherever the server runs, so a server that moves keeps its domain and DNS. The server's port
 does not have to be published; the proxy on its node reaches it over a network the two share. The New
 Deployment wizard therefore asks for a domain instead of a port once a proxy runs, and a server's Domains
-card offers to close a port that still goes around the proxy. Games are the exception: the proxy carries
-web traffic only, so players connect to a game's published port directly, whatever name they type.
+card offers to close a port that still goes around the proxy.
+
+**Minecraft Java by domain.** A Minecraft client says which name it was told to connect to, so servers with
+a domain share one port (`PROXY_GAME_PORT`, default 25565, on every node that has one) and publish none of
+their own. Connecting by bare address is refused. The port is taken only while a domain needs it, and not
+while any server on that node publishes it: close it on that server's Domains card, then stop and start the
+server. Forward the port on your router for players outside the LAN. Two things to know: the server sees the
+proxy's address for every player, so **do not use IP bans** there; and an update that changes the game router
+itself disconnects players once. No other game says which name was typed: those keep a published port, and a
+domain is only a nicer way to write the address (`name:port`).
 
 Ports on the agent: `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` (default 80/443, an entry node only — set
 others while an existing proxy still holds them) and `PROXY_FORWARD_PORT` (default 8480, every node with

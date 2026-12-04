@@ -221,7 +221,7 @@ export function proxyFeature(nodes: Pick<NodeRecord, 'name' | 'proxyRole'>[]): F
       : internal.length
         ? `Not reachable yet: ${internal.join(', ')} run one, but no node is an entry node.`
         : 'Off: no node runs one. Make a node an entry node on the Proxy tab to give servers domains.',
-    variables: ['PROXY_HTTP_PORT', 'PROXY_HTTPS_PORT', 'PROXY_FORWARD_PORT'],
+    variables: ['PROXY_HTTP_PORT', 'PROXY_HTTPS_PORT', 'PROXY_FORWARD_PORT', 'PROXY_GAME_PORT'],
   };
 }
 

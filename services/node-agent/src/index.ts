@@ -227,7 +227,7 @@ app.use(createMigrationRouter(runtime));
 // The host is worked out once: see resolveQueryHost for why it is not loopback.
 const queryHost = resolveQueryHost();
 void queryHost.then((host) => console.log(`[Node Agent ${NODE_ID}] Game status queries go to ${host}`));
-app.use(createQueryRouter({ host: () => queryHost }));
+app.use(createQueryRouter({ host: () => queryHost, throughProxy: (id, port) => runtime.queryThroughProxy(id, port) }));
 
 // ── WebSocket: interactive terminal (#71) ─────────────────────────────────────
 // Internal WS endpoint (reached only via the Orchestrator's WS proxy) that opens

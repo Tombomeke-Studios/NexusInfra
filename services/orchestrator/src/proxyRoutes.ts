@@ -25,17 +25,23 @@ import { principalOf, requirePlatformAdmin } from './auth.js';
 import { getEgg } from './eggs.js';
 import { ProxyDomainTakenError, type DeploymentDetail, type NodeRecord, type ProxyRole, type ProxyRouteRecord, type Repository } from './types.js';
 
+/** Whether this is a Minecraft Java server's own port: the one kind of game that says which name it was told to connect to. */
+export function isMinecraftPort(serverType: string | undefined, containerPort: number): boolean {
+  const query = serverType ? getEgg(serverType)?.query : undefined;
+  return query?.protocol === 'minecraft' && Number(query.port) === containerPort;
+}
+
 /**
- * Why a domain cannot reach this port: it is the game's own, and the proxy
- * carries web traffic only. Players connect to the published port directly,
- * whatever name they type. A game's other ports (a web map, web RCON) are fine.
+ * Why a domain cannot reach this port: it is the game's own, and that game does
+ * not say which name a player typed, so servers behind one port cannot be told
+ * apart. A game's other ports (a web map, web RCON) are fine.
  */
 export function gamePortProblem(serverType: string | undefined, containerPort: number): string | null {
   const egg = serverType ? getEgg(serverType) : null;
-  if (!egg) return null;
+  if (!egg || isMinecraftPort(serverType, containerPort)) return null;
   const game = [Object.values(egg.ports)[0], egg.query?.port].map((p) => Number(String(p ?? '').split('/')[0]));
   if (!game.includes(containerPort)) return null;
-  return `port ${containerPort} is ${egg.name}'s game port, and the proxy carries web traffic only — players connect to the published port directly`;
+  return `port ${containerPort} is ${egg.name}'s game port, and that game does not tell the proxy which name a player typed — keep the port published, point the name's DNS at the node, and players connect to name:port`;
 }
 
 /** What "on the LAN" means unless an administrator says otherwise. The agent's proxy.ts holds the same list. */
@@ -118,6 +124,10 @@ export function parseProxyAddress(raw: unknown): { address: string | null } | { 
 export interface AgentFacts {
   forward: number | null;
   hostAddress: string | null;
+  /** The port its Minecraft router takes; null from an agent without one. */
+  game?: number | null;
+  /** Why that router is not running although it should be. */
+  gameProblem?: string | null;
 }
 
 export type AddressSource = 'set' | 'agent-link' | 'machine';
@@ -161,6 +171,9 @@ export interface ProxyState {
   routes: Route[];
   /** On an entry node: domains of servers on other nodes, and where their node's proxy is. */
   remoteRoutes: { domain: string; address: string; port: number; lanOnly: boolean }[];
+  /** The same two for Minecraft servers, which a router of their own carries. */
+  gameRoutes: Route[];
+  remoteGameRoutes: { domain: string; address: string; port: number; lanOnly: boolean }[];
 }
 
 /** Where a server's domains can be reached from, or why not everywhere. */
@@ -176,8 +189,12 @@ export interface RouteReach {
 export interface ClusterPlan {
   /** What each node with a proxy is handed. */
   states: Map<string, ProxyState>;
-  /** Per server with a route. */
+  /** Per server with a web route. */
   reach: Map<string, RouteReach>;
+  /** Per server with a Minecraft route. */
+  gameReach: Map<string, RouteReach>;
+  /** Per node, why no Minecraft domain can work there. */
+  gameBlocked: Map<string, string>;
 }
 
 /**
@@ -189,11 +206,14 @@ export interface ClusterPlan {
 export function planCluster(
   nodes: NodeRecord[],
   routes: ProxyRouteRecord[],
-  deployments: Pick<DeploymentDetail, 'id' | 'nodeId'>[],
-  facts: ReadonlyMap<string, AgentFacts>
+  deployments: (Pick<DeploymentDetail, 'id' | 'nodeId'> & { type?: string })[],
+  facts: ReadonlyMap<string, AgentFacts>,
+  /** Per node, the server that publishes the Minecraft router's port there. */
+  gamePortHeldBy: ReadonlyMap<string, string> = new Map()
 ): ClusterPlan {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const nodeOf = new Map(deployments.map((d) => [d.id, d.nodeId]));
+  const typeOf = new Map(deployments.map((d) => [d.id, d.type]));
   const entries = nodes.filter((n) => n.proxyRole === 'entry');
   const addressOf = (n: NodeRecord) => nodeAddress(n, facts.get(n.id))?.address ?? null;
   const entryAddresses = [...new Set(entries.map(addressOf).filter((a): a is string => Boolean(a)))].sort();
@@ -209,8 +229,21 @@ export function planCluster(
   const states = new Map<string, ProxyState>();
   for (const node of nodes) {
     if (node.proxyRole === 'off') continue;
-    states.set(node.id, { role: node.proxyRole, lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES, entryAddresses, routes: [], remoteRoutes: [] });
+    states.set(node.id, { role: node.proxyRole, lanRanges: node.proxyLanRanges ?? DEFAULT_LAN_RANGES, entryAddresses, routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [] });
   }
+
+  // While a server publishes the router's port, the node gets no Minecraft
+  // routes at all: a router that took the port while that server was stopped
+  // would keep it from starting again.
+  const gameBlocked = new Map<string, string>();
+  for (const node of nodes) {
+    if (node.proxyRole === 'off') continue;
+    const port = facts.get(node.id)?.game;
+    const holder = gamePortHeldBy.get(node.id);
+    if (!port) gameBlocked.set(node.id, `${node.name}’s agent does not offer Minecraft domains yet — update it`);
+    else if (holder) gameBlocked.set(node.id, `port ${port} on ${node.name} is published by ${holder} — close it there, then stop and start that server`);
+  }
+  const gameReach = new Map<string, RouteReach>();
 
   const reach = new Map<string, RouteReach>();
   for (const route of routes) {
@@ -225,8 +258,27 @@ export function planCluster(
       reach.set(route.deploymentId, { nodeId: node.id, entryNodeIds: [], problem: `the reverse proxy is off on ${node.name}` });
       continue;
     }
-    states.get(node.id)!.routes.push(r);
     const blocked = unreachable(node);
+    if (isMinecraftPort(typeOf.get(route.deploymentId), route.containerPort)) {
+      const own = gameBlocked.get(node.id);
+      if (!own) states.get(node.id)!.gameRoutes.push(r);
+      const serving: string[] = [];
+      let why: string | null = entries.length ? null : 'no node is an entry node yet — make one on the Proxy tab';
+      for (const entry of entries) {
+        const problem =
+          own ?? gameBlocked.get(entry.id) ?? (entry.id === node.id ? null : blocked);
+        if (!problem && entry.id !== node.id) {
+          states.get(entry.id)!.remoteGameRoutes.push({ domain: r.domain, address: addressOf(node)!, port: facts.get(node.id)!.game!, lanOnly: r.lanOnly });
+        }
+        // Told, but its router could not start: it is tried again on the next sync.
+        const failing = problem ?? facts.get(node.id)?.gameProblem ?? facts.get(entry.id)?.gameProblem ?? null;
+        if (failing) why ??= failing;
+        else serving.push(entry.id);
+      }
+      gameReach.set(route.deploymentId, { nodeId: node.id, entryNodeIds: serving, problem: why });
+      continue;
+    }
+    states.get(node.id)!.routes.push(r);
     const serving: string[] = [];
     for (const entry of entries) {
       if (entry.id === node.id) {
@@ -241,7 +293,7 @@ export function planCluster(
     else if (serving.length < entries.length) problem = serving.length ? `only ${node.name} answers for it: ${blocked}` : blocked;
     reach.set(route.deploymentId, { nodeId: node.id, entryNodeIds: serving, problem });
   }
-  return { states, reach };
+  return { states, reach, gameReach, gameBlocked };
 }
 
 /** How handing one node its picture went. */
@@ -285,12 +337,14 @@ const TOO_OLD = 'this node’s agent is too old for the reverse proxy — update
 
 /** The forwarding port in an agent's GET /proxy answer, when it has a usable one. */
 function factsOf(status: unknown): AgentFacts {
-  const s = (status ?? {}) as { configuredPorts?: { forward?: unknown }; hostAddress?: unknown };
-  const port = s.configuredPorts?.forward;
+  const s = (status ?? {}) as { configuredPorts?: { forward?: unknown; game?: unknown }; hostAddress?: unknown; gameProblem?: unknown };
+  const asPort = (v: unknown) => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 65535 ? (v as number) : null);
   // Checked like a typed address: it is sent to the other proxies and put on their allowlists.
   const host = typeof s.hostAddress === 'string' ? parseProxyAddress(s.hostAddress) : null;
   return {
-    forward: Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65535 ? (port as number) : null,
+    forward: asPort(s.configuredPorts?.forward),
+    game: asPort(s.configuredPorts?.game),
+    gameProblem: typeof s.gameProblem === 'string' ? s.gameProblem : null,
     hostAddress: host && 'address' in host ? host.address : null,
   };
 }
@@ -324,13 +378,24 @@ export function createProxySync(deps: ProxySyncDeps): ProxySync {
       });
       if (r.status === 404) return { ok: false, error: TOO_OLD };
       if (!r.ok) return { ok: false, error: await errorOf(r) };
-      return { ok: true, status: await r.json().catch(() => null) };
+      const status = (await r.json().catch(() => null)) as { gameProblem?: unknown } | null;
+      const known = facts.get(nodeId);
+      if (known) facts.set(nodeId, { ...known, gameProblem: typeof status?.gameProblem === 'string' ? status.gameProblem : null });
+      return { ok: true, status };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'the node could not be reached' };
     }
   };
 
-  const plan = async () => planCluster(await repo.listNodes(), await repo.listProxyRoutes(), await repo.listDeployments(), facts);
+  const plan = async () => {
+    const deployments = await repo.listDeployments();
+    const names = new Map(deployments.map((d) => [d.id, d.name]));
+    const held = new Map<string, string>();
+    for (const a of await repo.listPortAllocations({})) {
+      if (a.port === facts.get(a.nodeId)?.game) held.set(a.nodeId, names.get(a.deploymentId) ?? 'another server');
+    }
+    return planCluster(await repo.listNodes(), await repo.listProxyRoutes(), deployments, facts, held);
+  };
 
   const run = async (switchedOff: string[], refresh: boolean): Promise<SyncOutcome> => {
     const nodes = await repo.listNodes();
@@ -342,7 +407,7 @@ export function createProxySync(deps: ProxySyncDeps): ProxySync {
     const outcomes: SyncOutcome['nodes'] = [];
     const tell = async (node: NodeRecord, state: ProxyState) => outcomes.push({ id: node.id, name: node.name, ...(await put(node.id, state)) });
 
-    const off: ProxyState = { role: 'off', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: [], routes: [], remoteRoutes: [] };
+    const off: ProxyState = { role: 'off', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: [], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [] };
     await Promise.all(nodes.filter((n) => n.proxyRole === 'off' && switchedOff.includes(n.id)).map((n) => tell(n, off)));
     // The nodes requests are forwarded to first, so their forwarding routers
     // exist by the time an entry node starts sending there.
@@ -406,19 +471,21 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     const plan = await sync.plan();
     const routes = (await repo.listProxyRoutes()).map((r) => {
       const d = byDeployment.get(r.deploymentId);
-      const reach = plan.reach.get(r.deploymentId);
+      const game = isMinecraftPort(d?.type, r.containerPort);
+      const reach = (game ? plan.gameReach : plan.reach).get(r.deploymentId) ?? plan.reach.get(r.deploymentId);
       const nodeId = d?.nodeId ?? null;
       const gamePort = gamePortProblem(d?.type, r.containerPort);
       return {
         ...r,
         serverName: d?.name ?? null,
+        game,
         node: nodeId ? { id: nodeId, name: nodeName.get(nodeId) ?? nodeId } : null,
         entryNodeIds: gamePort ? [] : reach?.entryNodeIds ?? [],
         problem: gamePort ?? reach?.problem ?? null,
       };
     });
     return res.json({
-      nodes: nodes.map((n, i) => ({ id: n.id, name: n.name, ...nodeView(n), agent: agents[i] })),
+      nodes: nodes.map((n, i) => ({ id: n.id, name: n.name, ...nodeView(n), gameBlocked: plan.gameBlocked.get(n.id) ?? null, agent: agents[i] })),
       routes: routes.sort((a, b) => a.domain.localeCompare(b.domain)),
     });
   });
@@ -466,18 +533,20 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     const nodes = await repo.listNodes();
     const node = nodeId ? nodes.find((n) => n.id === nodeId) : undefined;
     const entries = nodes.filter((n) => n.proxyRole === 'entry');
-    const r = (await sync.plan()).reach.get(deploymentId);
+    const plan = await sync.plan();
+    const found = [plan.reach.get(deploymentId), plan.gameReach.get(deploymentId)].filter((x): x is RouteReach => Boolean(x));
+    const serves = new Set(found.flatMap((x) => x.entryNodeIds));
     return {
       node: node ? { id: node.id, name: node.name, role: node.proxyRole } : null,
-      entryNodes: entries.map((n) => ({ id: n.id, name: n.name, address: sync.addressOf(n)?.address ?? null, serves: r ? r.entryNodeIds.includes(n.id) : false })),
-      problem: r ? r.problem : null,
+      entryNodes: entries.map((n) => ({ id: n.id, name: n.name, address: sync.addressOf(n)?.address ?? null, serves: serves.has(n.id) })),
+      problem: found.find((x) => x.problem)?.problem ?? null,
     };
   };
 
   router.get('/deployments/:id/routes', requirePlatformAdmin, async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
-    const routes = (await repo.listProxyRoutes(detail.id)).map((r) => ({ ...r, gamePortProblem: gamePortProblem(detail.type, r.containerPort) }));
+    const routes = (await repo.listProxyRoutes(detail.id)).map((r) => ({ ...r, game: isMinecraftPort(detail.type, r.containerPort), gamePortProblem: gamePortProblem(detail.type, r.containerPort) }));
     return res.json({ routes, ...(await reachOf(detail.id, detail.nodeId)) });
   });
 

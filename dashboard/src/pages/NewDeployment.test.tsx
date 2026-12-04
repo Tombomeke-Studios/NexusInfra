@@ -365,6 +365,26 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       expect(JSON.parse(route[1].body)).toEqual({ domain: 'docs.example.com', containerPort: 80, lanOnly: true });
     });
 
+    it('lets a Minecraft server be joined by name, without a port', async () => {
+      proxyServe();
+      const rest = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+        String(url).includes('/eggs') ? Promise.resolve({ ok: true, status: 200, json: async () => [{ ...MINECRAFT_EGG, query: { protocol: 'minecraft', port: '25565' } }] } as Response) : rest(url, init)
+      );
+      renderForm();
+      await toGame();
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'mc');
+      await userEvent.type(screen.getByLabelText('Domain'), 'mc.example.com');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Servers page');
+      expect(sent(fetchMock)).toMatchObject({ eggId: 'minecraft-java', hostPort: 'none' });
+      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
+      expect(JSON.parse(route[1].body)).toMatchObject({ domain: 'mc.example.com', containerPort: 25565 });
+    });
+
     it('still publishes a port when that is chosen, and adds no domain', async () => {
       proxyServe();
       await toSettings();

@@ -296,9 +296,13 @@ function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]
               {routes.map((r) => (
                 <tr key={r.id}>
                   <td className="mono" style={{ overflowWrap: 'anywhere', minWidth: 160 }}>
-                    <a href={`http://${r.domain}/`} target="_blank" rel="noreferrer noopener">
-                      {r.domain}
-                    </a>
+                    {r.game ? (
+                      r.domain
+                    ) : (
+                      <a href={`http://${r.domain}/`} target="_blank" rel="noreferrer noopener">
+                        {r.domain}
+                      </a>
+                    )}
                   </td>
                   <td>
                     <Link to={`/servers/${r.deploymentId}`}>{r.serverName ?? r.deploymentId}</Link>

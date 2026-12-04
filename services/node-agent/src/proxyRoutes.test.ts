@@ -18,10 +18,13 @@ class FakeProxy implements ProxyRuntime {
     if (this.failWith) throw this.failWith;
     this.applied.push(state);
     const on = state.role !== 'off';
-    return { running: on, role: state.role, ports: on ? ports : null, routes: state.routes.length };
+    return { running: on, role: state.role, ports: on ? { http: ports.http, https: ports.https, forward: ports.forward } : null, routes: state.routes.length };
   }
   async proxyStatus(): Promise<ProxyStatus> {
     return { running: true, role: 'entry', ports: { http: 80, https: 443, forward: 8480 }, routes: 1 };
+  }
+  async queryThroughProxy() {
+    return null;
   }
 }
 
@@ -29,7 +32,7 @@ const route = { domain: 'shop.example.com', deploymentId: 'dep-1', containerPort
 
 describe('proxy router', () => {
   let runtime: FakeProxy;
-  const appWith = (ports: ProxyPorts | { problem: string } = { http: 80, https: 443, forward: 8480 }) => {
+  const appWith = (ports: ProxyPorts | { problem: string } = { http: 80, https: 443, forward: 8480, game: 25565 }) => {
     const app = express();
     app.use(express.json());
     app.use(createProxyRouter(runtime, { ports }));
@@ -81,14 +84,14 @@ describe('proxy router', () => {
   it('reports the machine\'s own address when it has a way to find it', async () => {
     const app = express();
     app.use(express.json());
-    app.use(createProxyRouter(runtime, { ports: { http: 80, https: 443, forward: 8480 }, hostAddress: { current: async () => '192.168.0.229' } }));
+    app.use(createProxyRouter(runtime, { ports: { http: 80, https: 443, forward: 8480, game: 25565 }, hostAddress: { current: async () => '192.168.0.229' } }));
     expect((await request(app).get('/proxy')).body.hostAddress).toBe('192.168.0.229');
     expect((await request(appWith()).get('/proxy')).body.hostAddress).toBeNull();
   });
 
   it('reports its status and the ports it is configured with', async () => {
-    const res = await request(appWith({ http: 8081, https: 8443, forward: 9480 })).get('/proxy');
+    const res = await request(appWith({ http: 8081, https: 8443, forward: 9480, game: 25565 })).get('/proxy');
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ running: true, configuredPorts: { http: 8081, https: 8443, forward: 9480 }, problem: null });
+    expect(res.body).toMatchObject({ running: true, configuredPorts: { http: 8081, https: 8443, forward: 9480, game: 25565 }, problem: null });
   });
 });

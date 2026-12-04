@@ -43,7 +43,7 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
   const suggested = tcpContainerPorts(deployment.ports);
   const [data, setData] = useState<ServerRoutes | null>(null);
   const [domain, setDomain] = useState('');
-  const [port, setPort] = useState(suggested[0] ? String(suggested[0]) : '');
+  const [port, setPort] = useState(suggested[0] ? String(suggested[0]) : deployment.type === 'minecraft-java' ? '25565' : '');
   const [lanOnly, setLanOnly] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -139,10 +139,10 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
       )}
       {gamePort && (
         <p role="note" className="alert alert--warning" style={{ margin: '0 0 12px', fontSize: '.84rem' }}>
-          {gamePort.domain} does not go through the proxy: {gamePort.gamePortProblem}. Keep that port published.
+          {gamePort.domain} does not go through the proxy: {gamePort.gamePortProblem}.
         </p>
       )}
-      {around.length > 0 && serving.length > 0 && (
+      {around.length > 0 && (serving.length > 0 || routes.some((r) => r.game)) && (
         <p role="note" className="alert alert--warning" style={{ margin: '0 0 12px', fontSize: '.84rem' }}>
           Port <span className="mono">{around.join(', ')}</span> on the node also reaches this server directly, around the proxy.{' '}
           <button type="button" className="link-button" onClick={() => void closePorts()}>
@@ -178,7 +178,7 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
             {routes.map((r) => (
               <tr key={r.id}>
                 <td className="mono" style={{ wordBreak: 'break-all' }}>
-                  <a href={`http://${r.domain}/`} target="_blank" rel="noreferrer noopener">{r.domain}</a>
+                  {r.game ? r.domain : <a href={`http://${r.domain}/`} target="_blank" rel="noreferrer noopener">{r.domain}</a>}
                 </td>
                 <td className="mono">{r.containerPort}</td>
                 <td>{r.lanOnly ? <span className="badge badge--info">LAN only</span> : <span className="badge badge--warning">Everyone</span>}</td>

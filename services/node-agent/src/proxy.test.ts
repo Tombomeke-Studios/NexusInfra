@@ -66,11 +66,18 @@ const base = { role: 'entry', lanRanges: ['10.0.0.0/8'], entryAddresses: ['192.1
 describe('parseProxyState', () => {
   it('takes a well-formed request', () => {
     const parsed = parseProxyState({ ...base, routes: [route], remoteRoutes: [remote] });
-    expect(parsed).toEqual({ state: { ...base, routes: [route], remoteRoutes: [remote] } });
+    expect(parsed).toEqual({ state: { ...base, routes: [route], remoteRoutes: [remote], gameRoutes: [], remoteGameRoutes: [] } });
   });
 
   it('uses the default LAN ranges, and no entry nodes or routes, when none are given', () => {
-    expect(parseProxyState({ role: 'off' })).toEqual({ state: { role: 'off', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: [], routes: [], remoteRoutes: [] } });
+    expect(parseProxyState({ role: 'off' })).toEqual({ state: { role: 'off', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: [], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [] } });
+  });
+
+  it('checks game routes as it does the others', () => {
+    expect(parseProxyState({ ...base, gameRoutes: [route], remoteGameRoutes: [remote] })).toMatchObject({ state: { gameRoutes: [route], remoteGameRoutes: [remote] } });
+    expect(parseProxyState({ ...base, routes: [route], gameRoutes: [route] })).toHaveProperty('error');
+    expect(parseProxyState({ ...base, gameRoutes: [{ ...route, domain: 'a`b' }] })).toHaveProperty('error');
+    expect(parseProxyState({ ...base, role: 'internal', remoteGameRoutes: [remote] })).toHaveProperty('error');
   });
 
   it('drops fields it does not know', () => {
@@ -187,10 +194,10 @@ describe('traefikDynamicConfig', () => {
 
 describe('proxyPortsFromEnv', () => {
   it('defaults to 80, 443 and 8480', () => {
-    expect(proxyPortsFromEnv({})).toEqual({ http: 80, https: 443, forward: 8480 });
+    expect(proxyPortsFromEnv({})).toEqual({ http: 80, https: 443, forward: 8480, game: 25565 });
   });
   it('takes other ports, so it can run beside another proxy', () => {
-    expect(proxyPortsFromEnv({ PROXY_HTTP_PORT: '8081', PROXY_HTTPS_PORT: '8443', PROXY_FORWARD_PORT: '9480' })).toEqual({ http: 8081, https: 8443, forward: 9480 });
+    expect(proxyPortsFromEnv({ PROXY_HTTP_PORT: '8081', PROXY_HTTPS_PORT: '8443', PROXY_FORWARD_PORT: '9480', PROXY_GAME_PORT: '25566' })).toEqual({ http: 8081, https: 8443, forward: 9480, game: 25566 });
   });
   it.each([
     [{ PROXY_HTTP_PORT: 'eighty' }],
@@ -205,7 +212,7 @@ describe('proxyPortsFromEnv', () => {
 });
 
 describe('traefikContainerSpec', () => {
-  const ports = { http: 80, https: 443, forward: 8480 };
+  const ports = { http: 80, https: 443, forward: 8480, game: 25565 };
   const make = (over: Partial<Parameters<typeof traefikContainerSpec>[0]> = {}) =>
     traefikContainerSpec({ name: 'nexusinfra-proxy', volume: 'nexusinfra-proxy-config', role: 'entry', ports, entryAddresses: [], ...over });
   const spec = make();
@@ -242,7 +249,7 @@ describe('traefikContainerSpec', () => {
   });
 
   it('publishes an entry node\'s ports onto its unprivileged ones', () => {
-    expect(make({ ports: { http: 8081, https: 8443, forward: 9480 } }).HostConfig.PortBindings).toEqual({
+    expect(make({ ports: { http: 8081, https: 8443, forward: 9480, game: 25565 } }).HostConfig.PortBindings).toEqual({
       '8080/tcp': [{ HostPort: '8081' }],
       '8443/tcp': [{ HostPort: '8443' }],
       '8480/tcp': [{ HostPort: '9480' }],

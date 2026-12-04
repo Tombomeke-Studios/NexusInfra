@@ -426,7 +426,7 @@ honoured, as the host-side override. `400` for an unknown egg or an invalid answ
 naming the field as the person saw it ("Player slots must be a whole number").
 
 **From the app catalogue:** send `appId`, and optionally `appVersion` (any image tag; default the
-catalogue's newest baked version), `hostPort` (a number, `none` to publish nothing — for a server reached by a domain — or `auto` from the node's port range — the
+catalogue's newest baked version), `hostPort` (a number, `none` to publish nothing — for a server reached by a domain, also accepted with `eggId` for Minecraft Java — or `auto` from the node's port range — the
 default) and `database: { engine }`. As with an egg, the entry decides the image, the container port,
 the data directories and the variables, and `dockerImage`/`env` are ignored. `400` for an unknown app,
 a version that is not an image tag, an engine the app cannot use, or a `database` without an `appId`.
@@ -796,8 +796,8 @@ agent starts, and when a routed server starts somewhere.
 | `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, node: { id, name } \| null, entryNodeIds, problem }] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain |
 | `GET /nodes/:id/proxy` | `{ role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, routes: [{ …route, serverName }], entryNodes: [{ id, name, address }], agent }` — `routes` are those of servers on this node; `agent` is `{ reachable: true, status: { running, role, ports, routes, configuredPorts: { http, https, forward }, hostAddress, problem } }` or `{ reachable: false, error }`. `address` is the typed override (or `null`); `effectiveAddress` is `{ address, source: 'set' \| 'agent-link' \| 'machine' }` or `null` — the typed one, else the IP in the agent URL, else the one the agent found on the machine (its `GET /proxy` reports `hostAddress`), worked out again on every call |
 | `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` overrides the detected address with the node's own LAN IP (not `0.0.0.0`); `null` goes back to detecting it. No address is needed to set a role; two nodes cannot share a typed one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
-| `GET /deployments/:id/routes` | `{ routes: [{ …route, gamePortProblem }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
-| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already; `400` for a game's own port, which is not web traffic (a game's other ports are fine). A route is kept whether or not anything can answer for it yet |
+| `GET /deployments/:id/routes` | `{ routes: [{ …route, game, gamePortProblem }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
+| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already; `400` for a game's own port, except Minecraft Java's, which players then join by that name (a game's other ports are fine). A route is kept whether or not anything can answer for it yet |
 | `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
 
 A LAN-only route answers only connections **from** an address in the entry node's LAN ranges (the
@@ -852,6 +852,8 @@ the whole machine; an unknown disk is `null`. The GPU figures cover all of the n
 average utilisation and the memory added up — and are `null` where the node reported no GPU.
 
 ### `GET /deployments/:id/query` — players and server status (#382)
+
+A Minecraft server that publishes no port but has a domain is asked over the proxy's network.
 
 What the game itself says, asked by the node it runs on (`server.view`). Always `200`:
 

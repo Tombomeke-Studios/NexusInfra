@@ -521,6 +521,11 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   `nexusinfra.probe`, removed after. It only opens a UDP socket towards a documentation address
   (`192.0.2.1`), which sends nothing, and prints the source address the route picks. Only on demand —
   a node without a proxy never starts one — and kept for 4 minutes.
+- **Minecraft by domain** runs in a container of its own (`nexusinfra-games`) from the agent's image, with
+  none of its environment, no Docker socket, user `nobody`, no capabilities and a read-only root. It reads the
+  first packet only (2 KiB and 5 s at most) and passes bytes along after that. LAN only is checked on the
+  connection's own address. Between nodes a PROXY line says the entry node checked it; that line is believed
+  from the entry nodes' addresses only, and such a connection is never forwarded again.
 - **A routed server shares a network with Traefik and nothing else** (`nexusinfra-proxy-<id>`): not
   the server's database network, where Traefik would reach the database, and not one network for every
   routed server, where they would reach each other (checked against real Docker).

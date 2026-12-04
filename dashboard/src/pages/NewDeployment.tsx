@@ -132,7 +132,7 @@ export function NewDeployment() {
   // no port, unless a port is asked for.
   const proxyAdmin = useProxyAdmin();
   const [proxy, setProxy] = useState<Awaited<ReturnType<typeof getProxyOverview>> | null>(null);
-  const [reach, setReach] = useState<'domain' | 'port'>('domain');
+  const [reach, setReach] = useState<'domain' | 'port' | null>(null);
   const [domain, setDomain] = useState('');
   const [lanOnly, setLanOnly] = useState(true);
   useEffect(() => {
@@ -243,7 +243,7 @@ export function NewDeployment() {
           // Sending no heap is what asks the API to derive one from the limit
           // (#308); sending one is how an override survives.
           eggValues: heapVariable && !ownHeap ? withoutKey(eggValues, heapVariable) : eggValues,
-          ports: rowsToRecord(ports),
+          ...(byDomain ? { hostPort: 'none' as const } : { ports: rowsToRecord(ports) }),
           ...(dataPath.trim() ? { dataPath: dataPath.trim() } : {}),
         };
       } else if (entry) {
@@ -276,15 +276,15 @@ export function NewDeployment() {
           oomKill: oom,
         },
       } as CreateDeploymentInput);
-      if (byDomain && entry) {
+      if (byDomain) {
         // The server exists by now, so a domain that fails is said and finished
         // on its own page; creating again would make a second server.
         try {
-          const r = await addServerRoute(created.id, { domain, containerPort: entry.port, lanOnly });
+          const r = await addServerRoute(created.id, { domain, containerPort: domainPort, lanOnly });
           const problem = syncProblem(r.sync);
           if (problem) toast(problem, 'error', 'Domains');
         } catch (err) {
-          toast(`${name} was made, but not its domain: ${err instanceof Error ? err.message : 'unknown error'}. Add one on its Settings tab, to port ${entry.port}.`, 'error', 'Domains');
+          toast(`${name} was made, but not its domain: ${err instanceof Error ? err.message : 'unknown error'}. Add one on its Settings tab, to port ${domainPort}.`, 'error', 'Domains');
           navigate(`/servers/${created.id}`);
           return;
         }
@@ -346,8 +346,12 @@ export function NewDeployment() {
   // A domain is offered where one would answer: an entry node exists, and the
   // node this lands on has a proxy. A database does not speak HTTP.
   const proxyReady = Boolean(proxy?.nodes.some((n) => n.role === 'entry')) && proxy?.nodes.find((n) => n.id === target?.id)?.role !== 'off';
-  const domainOffered = proxyReady && entry != null && entry.category !== 'database';
-  const byDomain = domainOffered && reach === 'domain';
+  // Of the games only Minecraft Java says which name was typed.
+  const minecraft = kind === 'game' && egg?.query?.protocol === 'minecraft';
+  const domainPort = minecraft ? Number(egg!.query!.port) : (entry?.port ?? 0);
+  const domainOffered = proxyReady && (minecraft || (entry != null && entry.category !== 'database'));
+  const gameBlocked = minecraft ? (proxy?.nodes.map((n) => (n.id === target?.id || n.role === 'entry' ? n.gameBlocked : null)).find(Boolean) ?? null) : null;
+  const byDomain = domainOffered && (reach ?? (gameBlocked ? 'port' : 'domain')) === 'domain';
 
   // The container's memory cap in MB on the node this will land on (#271).
   const capMb = ramUnit === 'mb' ? ramMb : target?.ramTotalMb ? Math.round((ram / 100) * target.ramTotalMb) : null;
@@ -627,7 +631,8 @@ export function NewDeployment() {
           <label className="field">
             <span className="field__label">Domain <span className="field__req">*</span></span>
             <input className="input mono" aria-label="Domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="shop.example.com" autoComplete="off" spellCheck={false} />
-            <span className="field__hint">The proxy sends it to {entry!.name}. No port is opened on the node.</span>
+            <span className="field__hint">{minecraft ? 'Players join by this name, with no port to type.' : `The proxy sends it to ${entry!.name}.`} No port of its own is opened on the node.</span>
+            {gameBlocked && <span className="field__hint" style={{ color: 'var(--color-warning)' }}>It will not work yet: {gameBlocked}.</span>}
           </label>
           <label className="field" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, fontSize: '.84rem' }}>
             <input type="checkbox" checked={lanOnly} onChange={(e) => setLanOnly(e.target.checked)} />
@@ -656,7 +661,7 @@ export function NewDeployment() {
       )}
       {kind === 'game' && egg && (
         <>
-          <span className="field__hint" style={{ marginTop: -6, marginBottom: 12 }}>Publishes port {Object.keys(egg.ports)[0]} when no port is given.</span>
+          {!byDomain && <span className="field__hint" style={{ marginTop: -6, marginBottom: 12 }}>Publishes port {Object.keys(egg.ports)[0]} when no port is given.</span>}
           <details className="wz-more">
             <summary>Import an existing directory</summary>
             <div className="field">

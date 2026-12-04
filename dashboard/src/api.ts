@@ -176,6 +176,8 @@ export interface Egg {
   variables: EggVariable[];
   /** Which variable is the JVM heap, when this server has one (#271). */
   memoryVariable?: string;
+  /** How its status is asked. `minecraft` is also the one kind of game a domain can reach without a port. */
+  query?: { protocol: 'minecraft' | 'bedrock' | 'a2s'; port: string };
 }
 
 /**
@@ -1159,11 +1161,13 @@ export function setNodeProxy(
 }
 
 /** One node on the Proxy tab: its settings and what its agent says. */
-export type ProxyOverviewNode = Omit<NodeProxy, 'routes' | 'entryNodes'> & { id: string; name: string };
+export type ProxyOverviewNode = Omit<NodeProxy, 'routes' | 'entryNodes'> & { id: string; name: string; /** Why no Minecraft domain can work on this node. */ gameBlocked?: string | null };
 
 /** One domain on the Proxy tab, with where it answers. */
 export interface ProxyOverviewRoute extends ProxyRoute {
   serverName: string | null;
+  /** A Minecraft server players join by this name, not a website. */
+  game?: boolean;
   node: { id: string; name: string } | null;
   /** The entry nodes that answer for it. */
   entryNodeIds: string[];
@@ -1178,8 +1182,8 @@ export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes
 
 /** A server's domains, the node it is on, and which entry nodes answer for them. */
 export interface ServerRoutes {
-  /** `gamePortProblem`: why this domain cannot work — it names the game's own port, which is not web traffic. */
-  routes: Array<ProxyRoute & { gamePortProblem?: string | null }>;
+  /** `game`: a Minecraft server's own port, so players join by it. `gamePortProblem`: why this domain cannot work. */
+  routes: Array<ProxyRoute & { game?: boolean; gamePortProblem?: string | null }>;
   node: { id: string; name: string; role: ProxyRole } | null;
   entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
   /** Why some or all entry nodes do not answer for them; null when every one does. */

@@ -89,6 +89,9 @@ export interface ProxyState {
   entryAddresses: string[];
   routes: ProxyRoute[];
   remoteRoutes: RemoteRoute[];
+  /** The same two for Minecraft servers, which the game router carries (gameRouter.ts). */
+  gameRoutes: ProxyRoute[];
+  remoteGameRoutes: RemoteRoute[];
 }
 
 /**
@@ -157,9 +160,8 @@ export function parseProxyState(body: unknown): { state: ProxyState } | { error:
     return { error: `entryAddresses must be at most ${MAX_ENTRY_ADDRESSES} node addresses` };
   }
 
-  const routesIn = b.routes ?? [];
-  const remoteIn = b.remoteRoutes ?? [];
-  if (!Array.isArray(routesIn) || !Array.isArray(remoteIn) || routesIn.length + remoteIn.length > MAX_ROUTES) {
+  const lists = [b.routes ?? [], b.remoteRoutes ?? [], b.gameRoutes ?? [], b.remoteGameRoutes ?? []];
+  if (!lists.every(Array.isArray) || lists.reduce((n: number, l) => n + (l as unknown[]).length, 0) > MAX_ROUTES) {
     return { error: `routes must be lists of at most ${MAX_ROUTES} in all` };
   }
   const domains = new Set<string>();
@@ -169,33 +171,43 @@ export function parseProxyState(body: unknown): { state: ProxyState } | { error:
     return true;
   };
 
+  const readLocal = (list: unknown[], into: ProxyRoute[]): string | null => {
+    for (const raw of list) {
+      const r = (raw ?? {}) as Record<string, unknown>;
+      if (!isRouteDomain(r.domain)) return 'a route has an invalid domain';
+      if (typeof r.deploymentId !== 'string' || !isDeploymentId(r.deploymentId)) return `route ${r.domain} has an invalid server id`;
+      if (!isPort(r.containerPort)) return `route ${r.domain} has an invalid port`;
+      if (typeof r.lanOnly !== 'boolean') return `route ${r.domain} must say whether it is LAN only`;
+      if (!claim(r.domain)) return `${r.domain} is routed twice`;
+      into.push({ domain: r.domain, deploymentId: r.deploymentId, containerPort: r.containerPort, lanOnly: r.lanOnly });
+    }
+    return null;
+  };
+  const readRemote = (list: unknown[], into: RemoteRoute[]): string | null => {
+    for (const raw of list) {
+      const r = (raw ?? {}) as Record<string, unknown>;
+      if (!isRouteDomain(r.domain)) return 'a remote route has an invalid domain';
+      if (!isNodeAddress(r.address)) return `remote route ${r.domain} has an invalid node address`;
+      if (!isPort(r.port)) return `remote route ${r.domain} has an invalid port`;
+      if (typeof r.lanOnly !== 'boolean') return `remote route ${r.domain} must say whether it is LAN only`;
+      if (!claim(r.domain)) return `${r.domain} is routed twice`;
+      into.push({ domain: r.domain, address: r.address, port: r.port, lanOnly: r.lanOnly });
+    }
+    return null;
+  };
   const routes: ProxyRoute[] = [];
-  for (const raw of routesIn as unknown[]) {
-    const r = (raw ?? {}) as Record<string, unknown>;
-    if (!isRouteDomain(r.domain)) return { error: 'a route has an invalid domain' };
-    if (typeof r.deploymentId !== 'string' || !isDeploymentId(r.deploymentId)) return { error: `route ${r.domain} has an invalid server id` };
-    if (!isPort(r.containerPort)) return { error: `route ${r.domain} has an invalid port` };
-    if (typeof r.lanOnly !== 'boolean') return { error: `route ${r.domain} must say whether it is LAN only` };
-    if (!claim(r.domain)) return { error: `${r.domain} is routed twice` };
-    routes.push({ domain: r.domain, deploymentId: r.deploymentId, containerPort: r.containerPort, lanOnly: r.lanOnly });
-  }
-
   const remoteRoutes: RemoteRoute[] = [];
-  for (const raw of remoteIn as unknown[]) {
-    const r = (raw ?? {}) as Record<string, unknown>;
-    if (!isRouteDomain(r.domain)) return { error: 'a remote route has an invalid domain' };
-    if (!isNodeAddress(r.address)) return { error: `remote route ${r.domain} has an invalid node address` };
-    if (!isPort(r.port)) return { error: `remote route ${r.domain} has an invalid port` };
-    if (typeof r.lanOnly !== 'boolean') return { error: `remote route ${r.domain} must say whether it is LAN only` };
-    if (!claim(r.domain)) return { error: `${r.domain} is routed twice` };
-    remoteRoutes.push({ domain: r.domain, address: r.address, port: r.port, lanOnly: r.lanOnly });
-  }
+  const gameRoutes: ProxyRoute[] = [];
+  const remoteGameRoutes: RemoteRoute[] = [];
+  const [localIn, remoteIn, gamesIn, remoteGamesIn] = lists as unknown[][];
+  const bad = readLocal(localIn, routes) ?? readRemote(remoteIn, remoteRoutes) ?? readLocal(gamesIn, gameRoutes) ?? readRemote(remoteGamesIn, remoteGameRoutes);
+  if (bad) return { error: bad };
   // Only an entry node sends anything onwards; anything else would be a node
   // relaying requests it was never meant to see.
-  if (role !== 'entry' && remoteRoutes.length) return { error: 'only an entry node has routes to other nodes' };
-  if (role === 'off' && routes.length) return { error: 'a node without a proxy has no routes' };
+  if (role !== 'entry' && remoteRoutes.length + remoteGameRoutes.length) return { error: 'only an entry node has routes to other nodes' };
+  if (role === 'off' && routes.length + gameRoutes.length) return { error: 'a node without a proxy has no routes' };
 
-  return { state: { role, lanRanges: [...lanRanges] as string[], entryAddresses: [...entryAddresses] as string[], routes, remoteRoutes } };
+  return { state: { role, lanRanges: [...lanRanges] as string[], entryAddresses: [...entryAddresses] as string[], routes, remoteRoutes, gameRoutes, remoteGameRoutes } };
 }
 
 /** Every server that has a route here, once each. */
@@ -263,11 +275,13 @@ export function traefikDynamicConfig(state: ProxyState): string {
   return `${JSON.stringify(Object.keys(http).length ? { http } : {}, null, 2)}\n`;
 }
 
-/** Ports the node publishes Traefik on, from `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` / `PROXY_FORWARD_PORT`. */
+/** Ports the node publishes its proxy on, from `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` / `PROXY_FORWARD_PORT` / `PROXY_GAME_PORT`. */
 export interface ProxyPorts {
   http: number;
   https: number;
   forward: number;
+  /** Minecraft by domain (gameRouter.ts), opened only while a domain needs it. */
+  game: number;
 }
 
 export function proxyPortsFromEnv(env: Record<string, string | undefined>): ProxyPorts | { problem: string } {
@@ -282,8 +296,10 @@ export function proxyPortsFromEnv(env: Record<string, string | undefined>): Prox
   if (http === null) return { problem: 'PROXY_HTTP_PORT must be a port number' };
   if (https === null) return { problem: 'PROXY_HTTPS_PORT must be a port number' };
   if (forward === null) return { problem: 'PROXY_FORWARD_PORT must be a port number' };
-  if (new Set([http, https, forward]).size !== 3) return { problem: 'PROXY_HTTP_PORT, PROXY_HTTPS_PORT and PROXY_FORWARD_PORT must all differ' };
-  return { http, https, forward };
+  const game = read('PROXY_GAME_PORT', 25565);
+  if (game === null) return { problem: 'PROXY_GAME_PORT must be a port number' };
+  if (new Set([http, https, forward, game]).size !== 4) return { problem: 'PROXY_HTTP_PORT, PROXY_HTTPS_PORT, PROXY_FORWARD_PORT and PROXY_GAME_PORT must all differ' };
+  return { http, https, forward, game };
 }
 
 /**

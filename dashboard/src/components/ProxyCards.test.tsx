@@ -79,7 +79,7 @@ describe('ServerDomains', () => {
   it('never offers to close a game\'s own port, and says its domain is not proxied', async () => {
     stubFetch('admin', () => routesAnswer({ routes: [{ ...ROUTE, gamePortProblem: 'port 80 is the game port' }] }));
     renderIn(<ServerDomains deployment={SERVER} />);
-    expect(await screen.findByText(/does not go through the proxy/)).toHaveTextContent('Keep that port published');
+    expect(await screen.findByText(/does not go through the proxy/)).toHaveTextContent('port 80 is the game port');
     expect(screen.queryByRole('button', { name: 'Close it' })).toBeNull();
   });
 

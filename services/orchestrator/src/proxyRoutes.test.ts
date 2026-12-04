@@ -164,6 +164,8 @@ describe('planCluster', () => {
       entryAddresses: ['192.168.0.50'],
       routes: [{ domain: 'a.example.com', deploymentId: 'dep-1', containerPort: 80, lanOnly: true }],
       remoteRoutes: [{ domain: 'b.example.com', address: '192.168.0.229', port: 9480, lanOnly: false }],
+      gameRoutes: [],
+      remoteGameRoutes: [],
     });
   });
 
@@ -241,6 +243,41 @@ describe('planCluster', () => {
     const after = planCluster(nodes, routes, deployments, detected('192.168.0.230', '192.168.0.51'));
     expect(after.states.get('node-a')!.remoteRoutes[0].address).toBe('192.168.0.51');
     expect(after.states.get('node-b')!.entryAddresses).toEqual(['192.168.0.230']);
+  });
+
+  describe('Minecraft servers', () => {
+    const mc = [routeRecord({ domain: 'mc.example.com', deploymentId: 'dep-2', containerPort: 25565 }), routeRecord({ id: 'r2', domain: 'map.example.com', deploymentId: 'dep-2', containerPort: 8123 })];
+    const placed = [{ id: 'dep-2', nodeId: 'node-b', type: 'minecraft-java' }];
+    const facts = (over: Record<string, unknown> = {}) =>
+      new Map([
+        ['node-a', { forward: 8480, hostAddress: null, game: 25565, ...over }],
+        ['node-b', { forward: 9480, hostAddress: null, game: 25566 }],
+      ]);
+
+    it('go to the router for games, and the same server\'s web map to the web proxy', () => {
+      const { states, gameReach } = planCluster([entry, inner], mc, placed, facts());
+      expect(states.get('node-b')).toMatchObject({ gameRoutes: [{ domain: 'mc.example.com', containerPort: 25565 }], routes: [{ domain: 'map.example.com' }] });
+      expect(states.get('node-a')).toMatchObject({ remoteGameRoutes: [{ domain: 'mc.example.com', address: '192.168.0.229', port: 25566 }], remoteRoutes: [{ domain: 'map.example.com', port: 9480 }] });
+      expect(gameReach.get('dep-2')).toEqual({ nodeId: 'node-b', entryNodeIds: ['node-a'], problem: null });
+    });
+
+    it('leave the router\'s port alone while a server publishes it, and say whose it is', () => {
+      const onEntry = [{ ...placed[0], nodeId: 'node-a' }];
+      const { states, gameReach, reach } = planCluster([entry], mc, onEntry, facts(), new Map([['node-a', 'Survival']]));
+      expect(states.get('node-a')!.gameRoutes).toEqual([]);
+      expect(gameReach.get('dep-2')).toMatchObject({ entryNodeIds: [], problem: expect.stringMatching(/port 25565 on node-a is published by Survival/) });
+      expect(reach.get('dep-2')).toMatchObject({ entryNodeIds: ['node-a'], problem: null });
+    });
+
+    it('keep being tried when the router could not start, and say why', () => {
+      const { states, gameReach } = planCluster([entry, inner], mc, placed, facts({ gameProblem: 'port 25565 is still in use' }));
+      expect(states.get('node-a')!.remoteGameRoutes).toHaveLength(1);
+      expect(gameReach.get('dep-2')).toMatchObject({ entryNodeIds: [], problem: 'port 25565 is still in use' });
+    });
+
+    it('wait for an agent that has the router', () => {
+      expect(planCluster([entry, inner], mc, placed, facts({ game: null })).gameReach.get('dep-2')!.problem).toMatch(/update it/);
+    });
   });
 
   it('hands nothing to a node without a proxy', () => {
@@ -348,7 +385,7 @@ describe('proxy routes', () => {
         {
           url: 'http://agent-node-a:9100/proxy',
           method: 'PUT',
-          body: { role: 'entry', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: ['192.168.0.50'], routes: [], remoteRoutes: [] },
+          body: { role: 'entry', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: ['192.168.0.50'], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [] },
         },
       ]);
     });
@@ -479,22 +516,24 @@ describe('proxy routes', () => {
       expect(events.some((e) => e.message.includes('shop.example.com'))).toBe(true);
     });
 
-    it('refuses a domain for a game\'s own port, which is not web traffic, but not for its other ports', async () => {
-      const game = (await request(admin()).post('/deployments').send({ name: 'mc', eggId: 'minecraft-java' })).body.id;
-      const add = (containerPort: number) => request(admin()).post(`/deployments/${game}/routes`).send({ domain: `p${containerPort}.example.com`, containerPort });
-      const refused = await add(25565);
+    it('takes a domain for a Minecraft server, and refuses one for a game that does not say which name was typed', async () => {
+      const make = async (eggId: string, body = {}) => (await request(admin()).post('/deployments').send({ name: eggId, eggId, ...body })).body.id;
+      const add = (id: string, containerPort: number) => request(admin()).post(`/deployments/${id}/routes`).send({ domain: `p${containerPort}.example.com`, containerPort });
+      expect((await add(await make('minecraft-java', { hostPort: 'none' }), 25565)).status).toBe(201);
+      const valheim = await make('valheim');
+      const refused = await add(valheim, 2456);
       expect(refused.status).toBe(400);
-      expect(refused.body.error).toMatch(/game port.*web traffic only/);
-      expect((await add(8123)).status).toBe(201);
+      expect(refused.body.error).toMatch(/game port.*players connect to name:port/);
+      expect((await add(valheim, 8080)).status).toBe(201);
     });
 
     it('says so for a game-port domain made before that was refused', async () => {
-      const game = (await request(admin()).post('/deployments').send({ name: 'mc', eggId: 'minecraft-java' })).body.id;
-      await repo.createProxyRoute({ deploymentId: game, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, createdBy: 'u' });
+      const game = (await request(admin()).post('/deployments').send({ name: 'v', eggId: 'valheim' })).body.id;
+      await repo.createProxyRoute({ deploymentId: game, domain: 'v.example.com', containerPort: 2456, lanOnly: true, createdBy: 'u' });
       const own = await request(admin()).get(`/deployments/${game}/routes`);
       expect(own.body.routes[0].gamePortProblem).toMatch(/game port/);
       const all = await request(admin()).get('/proxy');
-      expect(all.body.routes.find((r: { domain: string }) => r.domain === 'mc.example.com')).toMatchObject({ entryNodeIds: [], problem: expect.stringMatching(/game port/) });
+      expect(all.body.routes.find((r: { domain: string }) => r.domain === 'v.example.com')).toMatchObject({ entryNodeIds: [], problem: expect.stringMatching(/game port/) });
     });
 
     it('lists a server\'s routes with its node and the entry nodes that answer for them', async () => {

@@ -1085,7 +1085,7 @@ function NetworkTab({
       {allocs.length === 0 ? (
         <div className="card" style={{ padding: '20px 22px' }}>
           <p className="subtle" style={{ margin: 0, fontSize: '.86rem' }}>
-            This server has no published ports — nothing on the node's network reaches it.
+            This server has no published ports. Only its domains reach it, if it has any.
           </p>
         </div>
       ) : (
@@ -1584,7 +1584,8 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
   // the JSON blob.
   const [firstPort, ...restPorts] = Object.entries(deployment.ports ?? {});
   const [hostPort, setHostPort] = useState(firstPort?.[0] ?? '');
-  const containerPort = firstPort?.[1] ?? '';
+  // With no port published (a server reached by a domain), typing one publishes the game's own.
+  const containerPort = firstPort?.[1] ?? Object.values(egg?.ports ?? {})[0] ?? '';
   const otherPorts = Object.fromEntries(restPorts);
 
   const parseMap = (text: string, label: string): Record<string, string> => {
