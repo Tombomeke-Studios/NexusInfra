@@ -258,6 +258,16 @@ describe('NewDeployment — the wizard', () => {
     expect(screen.getByText('Step 5 of 5 · Review')).toBeInTheDocument();
   });
 
+  it('does not promise a game port its node does not allow', async () => {
+    serve(fetchMock, { placement: 'n1', nodes: [{ id: 'n1', name: 'box', portRangeStart: 8000, portRangeEnd: 8050 }] });
+    renderForm();
+    await toGame();
+    await gameToResources();
+    await next();
+    expect(screen.queryByText('25565 (default)')).not.toBeInTheDocument();
+    expect(screen.getByText('auto')).toBeInTheDocument();
+  });
+
   it('no longer offers controls that go nowhere', async () => {
     renderForm();
     // Both were written to state and read by nothing (#255, #256).
@@ -322,6 +332,97 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     const body = sent(fetchMock);
     expect(body).toMatchObject({ appId: 'static-site', appVersion: '1.31-alpine', hostPort: 8081 });
     expect(body.database).toBeUndefined();
+  });
+
+  describe('with the reverse proxy running', () => {
+    const proxyServe = (routes: Json = [], addRoute: () => Json = () => ({ route: {}, sync: { ok: true, nodes: [] } }), role = 'entry') => {
+      serve(fetchMock, { placement: 'n1', nodes: [{ id: 'n1', name: 'box', portRangeStart: null, portRangeEnd: null }] });
+      const rest = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const path = String(url);
+        const json = (body: Json, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body } as Response);
+        if (path.endsWith('/me')) return json({ id: 'u', email: 'a@b.c', platformRole: 'owner' });
+        if (path.endsWith('/proxy')) return json({ nodes: [{ id: 'n1', name: 'box', role }, { id: 'n2', name: 'web', role: 'entry' }], routes });
+        if (path.endsWith('/routes')) {
+          const answer = addRoute() as { error?: string };
+          return json(answer, answer.error ? 400 : 201);
+        }
+        return rest(url, init);
+      });
+    };
+    const toSettings = async () => {
+      renderForm();
+      await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+      await next();
+      await userEvent.click(await screen.findByRole('button', { name: /Static website/ }));
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'docs');
+    };
+
+    it('reaches a website by a domain and publishes no port', async () => {
+      proxyServe();
+      await toSettings();
+      expect(screen.queryByLabelText('Host port')).not.toBeInTheDocument();
+      await next();
+      expect(screen.getByText('Give it a domain, or choose a port instead.')).toBeInTheDocument();
+      await userEvent.type(screen.getByLabelText('Domain'), 'docs.example.com');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Servers page');
+      expect(sent(fetchMock)).toMatchObject({ appId: 'static-site', hostPort: 'none' });
+      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
+      expect(JSON.parse(route[1].body)).toEqual({ domain: 'docs.example.com', containerPort: 80, lanOnly: true });
+    });
+
+    it('lets a Minecraft server be joined by name, without a port', async () => {
+      proxyServe();
+      const rest = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+        String(url).includes('/eggs') ? Promise.resolve({ ok: true, status: 200, json: async () => [{ ...MINECRAFT_EGG, query: { protocol: 'minecraft', port: '25565' } }] } as Response) : rest(url, init)
+      );
+      renderForm();
+      await toGame();
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'mc');
+      await userEvent.type(screen.getByLabelText('Domain'), 'mc.example.com');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Servers page');
+      expect(sent(fetchMock)).toMatchObject({ eggId: 'minecraft-java', hostPort: 'none' });
+      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
+      expect(JSON.parse(route[1].body)).toMatchObject({ domain: 'mc.example.com', containerPort: 25565 });
+    });
+
+    it('still publishes a port when that is chosen, and adds no domain', async () => {
+      proxyServe();
+      await toSettings();
+      await userEvent.click(screen.getByRole('button', { name: 'A port on the node' }));
+      await userEvent.clear(screen.getByLabelText('Host port'));
+      await userEvent.type(screen.getByLabelText('Host port'), '8081');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Servers page');
+      expect(sent(fetchMock)).toMatchObject({ hostPort: 8081 });
+      expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/routes'))).toBe(false);
+    });
+
+    it('refuses a domain another server has', async () => {
+      proxyServe([{ domain: 'docs.example.com', serverName: 'old docs' }]);
+      await toSettings();
+      await userEvent.type(screen.getByLabelText('Domain'), 'Docs.example.com');
+      await next();
+      expect(screen.getByText('docs.example.com already goes to old docs.')).toBeInTheDocument();
+    });
+
+    it('offers no domain for a node whose proxy is off', async () => {
+      proxyServe([], undefined, 'off');
+      await toSettings();
+      expect(screen.getByLabelText('Host port')).toBeInTheDocument();
+      expect(screen.queryByLabelText('Domain')).not.toBeInTheDocument();
+    });
   });
 
   it('refuses a port that is not one', async () => {

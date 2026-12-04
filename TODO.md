@@ -408,6 +408,24 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [x] Move a node's Deregister out of the header into a danger zone on its Settings tab (#503) — shared `DangerZone` component, used by Teams too
 - [x] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete` (#504)
 
+### `feature/LS/reverse-proxy` — built-in reverse proxy, part A (routes; certificates are part B)
+- [x] Run a Traefik per node from the agent, by role (entry / internal / off); no Docker socket, no API, unprivileged, read-only; routes in a watched file on a volume (#508) — `node-agent/src/proxy.ts`, `proxyRoutes.ts`, `DockerodeRuntime.applyProxy`
+- [x] Cluster-wide: entry nodes answer for every domain and forward to the server's node over its forwarding port (`PROXY_FORWARD_PORT`, entry nodes' addresses only), so a server that moves keeps its domain and DNS (#509)
+- [x] Give each routed server a network it shares with the proxy only, joined on every start (#508)
+- [x] Store routes (domain → server + container port, LAN only by default) and node proxy settings; hand every proxy its whole picture on change, agent start, routed server start and every 5 minutes (#508) — `orchestrator/src/proxyRoutes.ts`, migration `20261203120000_add_reverse_proxy`
+- [x] LAN-only routes by source address at the entry node, with per-node LAN ranges (private ranges by default) (#508)
+- [x] Proxy tab for the whole cluster and a Domains card on a server's Settings tab (admins, community) (#510) — `dashboard/src/pages/Proxy.tsx`, `components/ProxyCards.tsx`
+- [x] Find a node's proxy address itself (#509) — `node-agent/src/hostAddress.ts`
+- [x] Minecraft Java servers by domain, all on one port (#511) — `node-agent/src/gameRouter.ts`
+- [x] New websites, apps and Minecraft servers can be reached by a domain only, with no published port (#512)
+- [x] Publish the proxy on IPv4 only, so LAN only cannot be passed over IPv6 (#513)
+- [x] Reverse proxy row on the System page (#510)
+- [x] Give a game a free port when its standard one is outside the node's port range (#514) — `orchestrator/src/portAllocation.ts`
+- [ ] Next: failover — a shared LAN address between entry nodes (keepalived), moved when an entry node's Traefik stops answering (#516)
+- [ ] Part B: certificates — Let's Encrypt over HTTP-01 and Cloudflare DNS-01, an encrypted store for the Cloudflare token, HTTP → HTTPS redirect (#517)
+- [ ] Later: external routes to any URL (admins), path-based routes, domains for non-admins (custom roles, delegated zones) (#518)
+- [ ] Polish: proxy networks take a subnet each from Docker's default pools (~30 with the database networks) — consider small explicit subnets (#519)
+
 ---
 
 ## Done

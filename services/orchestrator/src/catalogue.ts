@@ -343,7 +343,7 @@ export function databaseEnvFor(db: AppDatabase, creds: AppDatabaseCredentials): 
 
 export interface AppDeployment {
   dockerImage: string;
-  /** Container port → `auto` unless the caller chose the host port. */
+  /** Host port (`auto` unless the caller chose one) → container port; empty when nothing is published. */
   ports: Record<string, string>;
   env: Record<string, string>;
   persistPaths: string[];
@@ -366,10 +366,11 @@ export function buildAppDeployment(
   const tag = input.tag === undefined || input.tag === '' ? app.versions.tagTemplate.replace('{v}', app.versions.fallback[0]) : input.tag;
   if (typeof tag !== 'string' || !IMAGE_TAG.test(tag)) throw new AppValidationError('the version must be an image tag, like 8.6-alpine');
 
-  let host = 'auto';
-  if (input.hostPort !== undefined && input.hostPort !== null && input.hostPort !== '' && input.hostPort !== 'auto') {
+  // `none` publishes nothing: the server is reached by a domain, through the proxy.
+  let host: string | null = input.hostPort === 'none' ? null : 'auto';
+  if (host !== null && input.hostPort !== undefined && input.hostPort !== null && input.hostPort !== '' && input.hostPort !== 'auto') {
     const n = Number(input.hostPort);
-    if (!Number.isInteger(n) || n < 1 || n > 65535) throw new AppValidationError('the port must be a number from 1 to 65535, or auto');
+    if (!Number.isInteger(n) || n < 1 || n > 65535) throw new AppValidationError('the port must be a number from 1 to 65535, auto, or none');
     host = String(n);
   }
 
@@ -385,7 +386,7 @@ export function buildAppDeployment(
 
   return {
     dockerImage: `${app.image}:${tag}`,
-    ports: { [host]: String(app.port) },
+    ports: host === null ? {} : { [host]: String(app.port) },
     env,
     persistPaths: [...app.persistPaths],
     type: `app:${app.id}`,

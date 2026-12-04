@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { PortConflictError } from './portPool.js';
+import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerBackupInput,
   CreateServerConfigInput,
@@ -58,6 +59,7 @@ export class InMemoryRepository implements Repository {
   private deployments = new Map<string, DeploymentRecord>();
   private events: DeploymentEventRecord[] = [];
   private databases = new Map<string, ServerDatabaseRecord>();
+  private proxyRoutes = new Map<string, ProxyRouteRecord>();
   private backups = new Map<string, ServerBackupRecord>();
   private schedules = new Map<string, ServerScheduleRecord>();
   private subusers = new Map<string, ServerSubuserRecord>();
@@ -185,6 +187,9 @@ export class InMemoryRepository implements Repository {
       portRangeStart: existing?.portRangeStart ?? null,
       portRangeEnd: existing?.portRangeEnd ?? null,
       connection: input.connection ?? existing?.connection ?? 'direct',
+      proxyRole: existing?.proxyRole ?? 'off',
+      proxyAddress: existing?.proxyAddress ?? null,
+      proxyLanRanges: existing?.proxyLanRanges ?? null,
     };
     this.nodes.set(node.id, node);
     return node;
@@ -353,6 +358,9 @@ export class InMemoryRepository implements Repository {
           agentUrl: input.agentUrl !== undefined ? input.agentUrl : existing.agentUrl,
           maintenance: input.maintenance !== undefined ? input.maintenance : existing.maintenance,
           connection: input.connection ?? existing.connection,
+          proxyRole: input.proxyRole ?? existing.proxyRole,
+          proxyAddress: input.proxyAddress !== undefined ? input.proxyAddress : existing.proxyAddress,
+          proxyLanRanges: input.proxyLanRanges !== undefined ? input.proxyLanRanges : existing.proxyLanRanges,
           ...(input.portRange !== undefined
             ? { portRangeStart: input.portRange?.start ?? null, portRangeEnd: input.portRange?.end ?? null }
             : {}),
@@ -375,6 +383,9 @@ export class InMemoryRepository implements Repository {
           portRangeStart: input.portRange?.start ?? null,
           portRangeEnd: input.portRange?.end ?? null,
           connection: input.connection ?? 'direct',
+          proxyRole: input.proxyRole ?? 'off',
+          proxyAddress: input.proxyAddress ?? null,
+          proxyLanRanges: input.proxyLanRanges ?? null,
         };
     this.nodes.set(node.id, node);
     return node;
@@ -550,6 +561,7 @@ export class InMemoryRepository implements Repository {
     for (const [key, s] of this.schedules) if (s.deploymentId === id) this.schedules.delete(key);
     for (const [key, su] of this.subusers) if (su.deploymentId === id) this.subusers.delete(key);
     for (const [key, a] of this.portAllocations) if (a.deploymentId === id) this.portAllocations.delete(key);
+    for (const [key, r] of this.proxyRoutes) if (r.deploymentId === id) this.proxyRoutes.delete(key);
     this.deployments.delete(id);
     this.configs.delete(deployment.serverConfigId);
   }
@@ -635,6 +647,25 @@ export class InMemoryRepository implements Repository {
 
   async deleteDatabase(id: string): Promise<void> {
     this.databases.delete(id);
+  }
+
+  async createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord> {
+    // The unique index's job in the real database.
+    if ([...this.proxyRoutes.values()].some((r) => r.domain === input.domain)) throw new ProxyDomainTakenError(input.domain);
+    const route: ProxyRouteRecord = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
+    this.proxyRoutes.set(route.id, route);
+    return { ...route };
+  }
+
+  async listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]> {
+    return [...this.proxyRoutes.values()]
+      .filter((r) => deploymentId === undefined || r.deploymentId === deploymentId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map((r) => ({ ...r }));
+  }
+
+  async deleteProxyRoute(id: string): Promise<void> {
+    this.proxyRoutes.delete(id);
   }
 
   async createNotificationChannel(input: Omit<NotificationChannelRecord, 'id' | 'lastDeliveryAt' | 'lastError' | 'createdAt'>): Promise<NotificationChannelRecord> {

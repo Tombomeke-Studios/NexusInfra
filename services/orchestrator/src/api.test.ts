@@ -1326,7 +1326,7 @@ describe('resource history', () => {
 });
 
 describe('game status queries (#382)', () => {
-  type Asked = Array<{ agentUrl: string; protocol: string; hostPort: number }>;
+  type Asked = Array<{ agentUrl: string; protocol: string; hostPort: number; throughProxy?: string }>;
 
   function queryApp(repo: InMemoryRepository, opts: { principal?: typeof OWNER; asked?: Asked; answer?: () => Promise<unknown> } = {}) {
     const asked = opts.asked ?? [];
@@ -1340,8 +1340,8 @@ describe('game status queries (#382)', () => {
         checkQuota: allowQuota,
         getEntitlements: noPlan,
         getStanding: noStanding,
-        gameQuery: async (agentUrl, protocol, hostPort) => {
-          asked.push({ agentUrl, protocol, hostPort });
+        gameQuery: async (agentUrl, protocol, hostPort, throughProxy) => {
+          asked.push({ agentUrl, protocol, hostPort, ...(throughProxy ? { throughProxy } : {}) });
           return opts.answer ? opts.answer() : { status: 'online', protocol, players: { online: 3, max: 10 }, version: '0.219', name: 'Viking box', motd: null, map: null, latencyMs: 7 };
         },
       })
@@ -1365,6 +1365,16 @@ describe('game status queries (#382)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'online', protocol: 'a2s', players: { online: 3, max: 10 }, name: 'Viking box', latencyMs: 7 });
     expect(asked).toEqual([{ agentUrl: expect.any(String), protocol: 'a2s', hostPort: 24570 }]);
+  });
+
+  it('asks a Minecraft server that publishes no port over the proxy\'s network, once it has a domain', async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo, { name: 'mc', eggId: 'minecraft-java', hostPort: 'none' });
+    const asked: Asked = [];
+    expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('unsupported');
+    await repo.createProxyRoute({ deploymentId: id, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, createdBy: 'u' });
+    expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('online');
+    expect(asked).toEqual([{ agentUrl: expect.any(String), protocol: 'minecraft', hostPort: 25565, throughProxy: id }]);
   });
 
   it('asks the game at most once per interval, however often the panel polls', async () => {
@@ -2923,6 +2933,19 @@ describe('host ports per node (#233)', () => {
     expect(res.body.error).toMatch(/outside this node's port range/);
   });
 
+  it('gives a game free ports from the pool when its standard ones are not allowed or taken, and keeps them together', async () => {
+    const egg = (name: string, eggId: string, ports?: Record<string, string>) => request(app).post('/deployments').send({ name, eggId, ...(ports ? { ports } : {}) });
+    expect((await egg('free', 'minecraft-java').expect(201)).body.ports).toEqual({ '25565': '25565' });
+    await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8004 } }).expect(200);
+    expect((await egg('mc', 'minecraft-java').expect(201)).body.ports).toEqual({ '8000': '25565' });
+    expect((await egg('vikings', 'valheim').expect(201)).body.ports).toEqual({ '8001': '2456/udp', '8002': '2457/udp' });
+    // A port somebody typed is still held to the range.
+    await egg('typed', 'minecraft-java', { '25570': '25565' }).expect(400);
+    await egg('a', 'minecraft-java').expect(201);
+    await egg('b', 'minecraft-java').expect(201);
+    expect((await egg('full', 'minecraft-java').expect(409)).body.error).toMatch(/no free port left/);
+  });
+
   it('checks an edit against the other servers, and moves the claim with it', async () => {
     const first = await create('first', { '8080': '80' });
     const second = await create('second', { '9090': '80' });
@@ -3032,6 +3055,19 @@ describe('the app catalogue (New Deployment wizard)', () => {
     const config = await repo.getDeploymentConfig(res.body.id);
     expect(config).toMatchObject({ dockerImage: 'webdevops/php-nginx:8.5-alpine', ports: { '8080': '80' }, type: 'app:php-site', persistPaths: ['/app'] });
     expect(published).toEqual(['infra.deployment.created', 'infra.server.start']);
+  });
+
+  it('publishes no port for a Minecraft server reached by a domain, and refuses that for other games', async () => {
+    const mc = await request(appsApp()).post('/deployments').send({ name: 'mc', eggId: 'minecraft-java', hostPort: 'none' });
+    expect(mc.status).toBe(201);
+    expect(mc.body.ports).toEqual({});
+    expect((await request(appsApp()).post('/deployments').send({ name: 'v', eggId: 'valheim', hostPort: 'none' })).status).toBe(400);
+  });
+
+  it('publishes no port when asked for none, for a server reached by a domain', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'php-site', hostPort: 'none' });
+    expect(res.status).toBe(201);
+    expect(res.body.ports).toEqual({});
   });
 
   it('makes the database first, then starts the server with its variables', async () => {

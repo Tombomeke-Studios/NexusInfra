@@ -176,6 +176,8 @@ export interface Egg {
   variables: EggVariable[];
   /** Which variable is the JVM heap, when this server has one (#271). */
   memoryVariable?: string;
+  /** How its status is asked. `minecraft` is also the one kind of game a domain can reach without a port. */
+  query?: { protocol: 'minecraft' | 'bedrock' | 'a2s'; port: string };
 }
 
 /**
@@ -260,8 +262,8 @@ export type CreateDeploymentInput = CreateDeploymentBase &
     appId: string;
     /** Any image tag; the offered versions are suggestions. */
     appVersion?: string;
-    /** A host port, or `auto` from the node's range. */
-    hostPort?: number | 'auto';
+    /** A host port, `auto` from the node's range, or `none` for a server reached by a domain only. */
+    hostPort?: number | 'auto' | 'none';
     /** A database made before the first start; the app's variables name it. */
     database?: { engine: DatabaseEngine };
     eggId?: never;
@@ -1093,6 +1095,111 @@ export function listNodePorts(nodeId: string): Promise<NodePortAllocation[]> {
 /** Set a node's host-port pool, or remove it with null (#233). */
 export function setNodePortRange(nodeId: string, range: { start: number; end: number } | null): Promise<NodeView & { outsideRange: number }> {
   return request(`/nodes/${nodeId}/ports`, { method: 'PATCH', body: JSON.stringify({ range }) });
+}
+
+// ── The built-in reverse proxy (orchestrator proxyRoutes.ts) — administrators, community edition ──
+
+export interface ProxyRoute {
+  id: string;
+  deploymentId: string;
+  domain: string;
+  containerPort: number;
+  lanOnly: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** How handing the proxies their routes went: every node that was told, and what it said. */
+export interface ProxySyncOutcome {
+  ok: boolean;
+  nodes: Array<{ id: string; name: string } & ({ ok: true } | { ok: false; error: string })>;
+}
+
+export type ProxyRole = 'off' | 'entry' | 'internal';
+
+export interface ProxyAgentStatus {
+  running: boolean;
+  role: ProxyRole;
+  /** What it publishes: an internal node only its forwarding port. */
+  ports: { forward: number; http?: number; https?: number } | null;
+  routes: number | null;
+  configuredPorts: { http: number; https: number; forward: number } | null;
+  problem: string | null;
+}
+
+export interface ProxyEntryNode {
+  id: string;
+  name: string;
+  address: string | null;
+}
+
+export interface NodeProxy {
+  role: ProxyRole;
+  /** The address an administrator typed, which wins; null to use the detected one. */
+  address: string | null;
+  /** The address in use and where it came from: typed, the agent link, or the machine itself. Null when none was found. */
+  effectiveAddress: { address: string; source: 'set' | 'agent-link' | 'machine' } | null;
+  lanRanges: string[];
+  lanRangesAreDefault: boolean;
+  /** `outbound`: behind NAT, so the entry nodes cannot reach its proxy. */
+  connection: 'direct' | 'outbound';
+  routes: Array<ProxyRoute & { serverName: string | null }>;
+  entryNodes: ProxyEntryNode[];
+  agent: { reachable: true; status: ProxyAgentStatus } | { reachable: false; error: string };
+}
+
+export function getNodeProxy(nodeId: string): Promise<NodeProxy> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`);
+}
+
+/** Set a node's role in the proxy, its address (null: clear) and/or its LAN ranges (null: back to the private ranges). */
+export function setNodeProxy(
+  nodeId: string,
+  patch: { role?: ProxyRole; address?: string | null; lanRanges?: string[] | null },
+): Promise<Pick<NodeProxy, 'role' | 'address' | 'lanRanges' | 'lanRangesAreDefault'> & { sync: ProxySyncOutcome }> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** One node on the Proxy tab: its settings and what its agent says. */
+export type ProxyOverviewNode = Omit<NodeProxy, 'routes' | 'entryNodes'> & { id: string; name: string; /** Why no Minecraft domain can work on this node. */ gameBlocked?: string | null };
+
+/** One domain on the Proxy tab, with where it answers. */
+export interface ProxyOverviewRoute extends ProxyRoute {
+  serverName: string | null;
+  /** A Minecraft server players join by this name, not a website. */
+  game?: boolean;
+  node: { id: string; name: string } | null;
+  /** The entry nodes that answer for it. */
+  entryNodeIds: string[];
+  /** Why not every entry node does; null when they all do. */
+  problem: string | null;
+}
+
+/** The whole cluster's reverse proxy at once — every node and every domain (administrators, community). */
+export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[] }> {
+  return request('/proxy');
+}
+
+/** A server's domains, the node it is on, and which entry nodes answer for them. */
+export interface ServerRoutes {
+  /** `game`: a Minecraft server's own port, so players join by it. `gamePortProblem`: why this domain cannot work. */
+  routes: Array<ProxyRoute & { game?: boolean; gamePortProblem?: string | null }>;
+  node: { id: string; name: string; role: ProxyRole } | null;
+  entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
+  /** Why some or all entry nodes do not answer for them; null when every one does. */
+  problem: string | null;
+}
+
+export function listServerRoutes(id: string): Promise<ServerRoutes> {
+  return request(`/deployments/${id}/routes`);
+}
+
+export function addServerRoute(id: string, route: { domain: string; containerPort: number; lanOnly: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
+}
+
+export function removeServerRoute(id: string, routeId: string): Promise<{ sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'DELETE' });
 }
 
 /** Permanently delete a deployment (stops it first if running). */

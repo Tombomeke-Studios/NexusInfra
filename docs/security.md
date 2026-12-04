@@ -496,6 +496,58 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   database. It should be encrypted at rest (the `FINVAULT_MESSAGE_KEY` primitives already exist) or
   vaulted before production — tracked with the auth/secrets hardening (#21).
 
+## The built-in reverse proxy
+
+- **One Traefik per node, run by the agent, with as little as Traefik can have.** No Docker socket,
+  no API or dashboard, no Docker provider; it runs as `nobody` with every capability dropped,
+  `no-new-privileges` and a read-only filesystem, on unprivileged ports inside the container. The
+  agent writes its routes into a file on a named volume — the only way to change what it does. It
+  never talks to the orchestrator, so no node holds a credential for the control plane. (A hand-built
+  Traefik with `api.insecure` and the socket mounted is an open dashboard on the LAN and root on the host.)
+- **Cluster-wide, with the entry nodes as the only way in.** An entry node sends a domain whose server
+  runs elsewhere to that node's proxy, on its forwarding port, over the LAN, in plain HTTP. That port
+  answers **only the entry nodes' addresses** (an `ipAllowList` on the connection's source address), and
+  only for the domains of servers on its own node — so it is no way around an entry node's LAN-only
+  check, which happens there. `X-Forwarded-For` is trusted on the forwarding port from the entry nodes
+  only, so a server sees its visitor's address and nobody else can set it. The traffic between nodes is
+  not encrypted: the same as the agents' own traffic, a LAN you control is assumed. A node's address is
+  never taken from a heartbeat: it is an administrator's override, else the IP in the agent URL the
+  administrator gave, else what the node's agent reports over the authenticated internal API (checked
+  as a plain address; loopback and link-local refused). Two nodes cannot share a typed address. A
+  detected address is never stored — it is asked again on every sync, so a stale one cannot linger.
+- **Finding the machine's address:** the agent in a container on a bridge network sees only its
+  container's address, so it starts a helper from **its own image** (nothing pulled) on the host's
+  network: user `nobody`, no capabilities, `no-new-privileges`, read-only, no mounts, 64 MiB, labelled
+  `nexusinfra.probe`, removed after. It only opens a UDP socket towards a documentation address
+  (`192.0.2.1`), which sends nothing, and prints the source address the route picks. Only on demand —
+  a node without a proxy never starts one — and kept for 4 minutes.
+- **Minecraft by domain** runs in a container of its own (`nexusinfra-games`) from the agent's image, with
+  none of its environment, no Docker socket, user `nobody`, no capabilities and a read-only root. It reads the
+  first packet only (2 KiB and 5 s at most) and passes bytes along after that. LAN only is checked on the
+  connection's own address. Between nodes a PROXY line says the entry node checked it; that line is believed
+  from the entry nodes' addresses only, and such a connection is never forwarded again.
+- **A routed server shares a network with Traefik and nothing else** (`nexusinfra-proxy-<id>`): not
+  the server's database network, where Traefik would reach the database, and not one network for every
+  routed server, where they would reach each other (checked against real Docker).
+- **Who may add a domain:** platform administrators only, for now — a domain is a name on the
+  internet, and delegating zones belongs to custom roles later. A domain is unique on the platform.
+  It is checked strictly (lower-case ASCII labels, no wildcard, no address) by the orchestrator and
+  again by the agent, because it is written into a Traefik rule between backticks: a looser check
+  is a way to write a rule of one's own. A lookalike Unicode name has to be entered as `xn--`.
+- **LAN only is by the connection's source address at the entry node**, never `X-Forwarded-For`. It relies on Docker
+  keeping the client's address on a published port, which it does with its default iptables NAT.
+  With `userland-proxy` forced or rootless Docker every client arrives as the Docker gateway — an
+  address inside the private ranges — and LAN only would let everyone through. IPv6 visitors always arrive
+  that way, so the proxy's ports are published on IPv4 only. New routes are LAN only
+  unless an administrator unticks it.
+- **Headers that alias Traefik's** (`X_Forwarded_For` for `X-Forwarded-For`) are dropped
+  (`aliasHeadersStrategy=delete`): PHP, nginx and CGI read them as the real one, so a client could
+  spoof what Traefik sets.
+- Traefik waits 10 s to reach a server and 600 s for its headers; by default it waited forever, and a
+  request to a server whose network had just gone never ended.
+- **Known gap:** HTTPS answers with Traefik's self-signed certificate. Certificates (Let's Encrypt over
+  HTTP and over Cloudflare DNS) are the next step.
+
 ## Backups (#110)
 
 - A backup is a tar the agent writes under an **opaque, filesystem-safe ref** (validated so a crafted

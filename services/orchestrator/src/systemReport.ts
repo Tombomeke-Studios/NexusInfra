@@ -204,6 +204,27 @@ export async function probeHealth(
   }
 }
 
+/**
+ * The built-in reverse proxy's row. A per-node setting, not an environment
+ * variable, so it is worked out from the nodes; community only, as the proxy.
+ * Its variables are the node agent's.
+ */
+export function proxyFeature(nodes: Pick<NodeRecord, 'name' | 'proxyRole'>[]): FeatureReport {
+  const entry = nodes.filter((n) => n.proxyRole === 'entry').map((n) => n.name);
+  const internal = nodes.filter((n) => n.proxyRole === 'internal').map((n) => n.name);
+  return {
+    id: 'reverse-proxy',
+    label: 'Reverse proxy',
+    state: entry.length ? 'on' : 'off',
+    summary: entry.length
+      ? `Domains come in through ${entry.join(', ')}${internal.length ? `, and reach servers on ${internal.join(', ')} too` : ''}. HTTPS uses a self-signed certificate.`
+      : internal.length
+        ? `Not reachable yet: ${internal.join(', ')} run one, but no node is an entry node.`
+        : 'Off: no node runs one. Make a node an entry node on the Proxy tab to give servers domains.',
+    variables: ['PROXY_HTTP_PORT', 'PROXY_HTTPS_PORT', 'PROXY_FORWARD_PORT', 'PROXY_GAME_PORT'],
+  };
+}
+
 export interface SystemDeps {
   self: BuildInfo;
   env: Env;
@@ -224,13 +245,16 @@ export async function systemReport(deps: SystemDeps) {
     probeHealth({ service: 'control-room', label: 'Control Room' }, (signal) => plainFetch(`${deps.controlRoomUrl}/health`, { signal })),
   ];
   if (deps.hosted) probes.push(probeHealth({ service: 'billing-bridge', label: 'Billing Bridge' }, (signal) => deps.bridgeFetch('/health', { signal })));
-  for (const node of await deps.listNodes()) {
+  const nodes = await deps.listNodes();
+  for (const node of nodes) {
     probes.push(
       probeHealth({ service: 'node-agent', nodeId: node.id, label: `Node agent · ${node.name}` }, async (signal) => deps.agentFetch(`${await deps.agentUrlFor(node.id)}/health`, { signal })),
     );
   }
   const components = await Promise.all(probes);
-  return { components, versionProblem: versionProblem(components), features: featureChecklist(deps.env, deps.hosted) };
+  const features = featureChecklist(deps.env, deps.hosted);
+  if (!deps.hosted) features.push(proxyFeature(nodes));
+  return { components, versionProblem: versionProblem(components), features };
 }
 
 export function createSystemRouter(deps: SystemDeps): Router {

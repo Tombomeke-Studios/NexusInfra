@@ -95,7 +95,50 @@ alongside FinVault) while agents run anywhere. Practical caveats for a real mult
 - **Networking & security:** the broker must be reachable from each node, over authenticated, ideally
   TLS-secured AMQP — do **not** expose `guest/guest` beyond localhost. This is Phase 5 hardening.
 - **Published ports are per-node:** a container's published port lives on *that node's* host, so you
-  reach a deployed server at that node's IP:port. A unifying reverse proxy / gateway is a later phase.
+  reach a deployed server at that node's IP:port — or by a domain, through the entry nodes' reverse proxy.
+
+### The built-in reverse proxy
+
+Each node can run a Traefik that its agent manages, set on the panel's **Proxy** tab (administrators), which
+also lists every domain in the cluster and where it answers:
+
+- **Entry node** — takes the web traffic for every domain in the cluster, on ports 80 and 443. Point
+  your domains' DNS (or your router's port forward) here. Usually one node; more than one works, and
+  each answers for every domain.
+- **Internal** — serves only its own servers, to the entry nodes, on its forwarding port (8480).
+- **Off** — no proxy. Its servers' domains are kept, but nothing answers for them.
+
+A node with a proxy is reached at its **LAN address**: the entry nodes send to it there, and an entry
+node's address is the only one the other proxies let in. The panel finds it itself, every few minutes,
+so a machine whose address changes is followed: the address in the node's agent link when that is an
+IP, otherwise the address the machine itself uses on its network (the agent asks a short-lived helper
+container on the host's network). Type one on the Proxy tab only to override that — for a machine with
+several networks whose default route is not the LAN. Give a server a domain on the Proxy tab or in the server's own Settings tab; it is
+reached wherever the server runs, so a server that moves keeps its domain and DNS. The server's port
+does not have to be published; the proxy on its node reaches it over a network the two share. The New
+Deployment wizard therefore asks for a domain instead of a port once a proxy runs, and a server's Domains
+card offers to close a port that still goes around the proxy.
+
+**Minecraft Java by domain.** A Minecraft client says which name it was told to connect to, so servers with
+a domain share one port (`PROXY_GAME_PORT`, default 25565, on every node that has one) and publish none of
+their own. Connecting by bare address is refused. The port is taken only while a domain needs it, and not
+while any server on that node publishes it: close it on that server's Domains card, then stop and start the
+server. Forward the port on your router for players outside the LAN. Two things to know: the server sees the
+proxy's address for every player, so **do not use IP bans** there; and an update that changes the game router
+itself disconnects players once. No other game says which name was typed: those keep a published port, and a
+domain is only a nicer way to write the address (`name:port`).
+
+Ports on the agent: `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` (default 80/443, an entry node only — set
+others while an existing proxy still holds them) and `PROXY_FORWARD_PORT` (default 8480, every node with
+a proxy). The nodes must reach one another's forwarding port over the LAN; a node behind NAT (its agent
+dials in) cannot be reached by the entry nodes, so only it can answer for its own servers, and only as an
+entry node. Routes are LAN only unless unticked; what counts as the LAN is a setting of each entry node
+(the private ranges by default). The proxy answers on IPv4 only, so give its domains an A record and no AAAA. HTTPS uses Traefik's self-signed certificate for now. Community edition
+only, and administrators only. What it does and does not trust: [security.md](security.md).
+
+The agent pulls `traefik:v3.8.0` the first time; a node without access to Docker Hub needs that image
+loaded by hand. Each routed server uses one more Docker network on its node, and so one more subnet from
+the daemon's default pools (about 30 on a stock daemon, shared with the database networks).
 - Multi-node placement is tracked as roadmap item #21.
 
 ## Putting it behind TLS (#245)

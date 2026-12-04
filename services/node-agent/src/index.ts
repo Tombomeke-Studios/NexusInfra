@@ -10,6 +10,10 @@ import { createAgent } from './agent.js';
 import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
 import { createHostPortsRouter } from './hostPorts.js';
+import { createProxyRouter } from './proxyRoutes.js';
+import { createHostAddressWatcher } from './hostAddress.js';
+import Docker from 'dockerode';
+import { proxyPortsFromEnv } from './proxy.js';
 import { parseExposeAddress } from './databases.js';
 import { createBackupRouter } from './bkRoutes.js';
 import { createExecRouter } from './execRoutes.js';
@@ -183,6 +187,14 @@ if (process.env.DATABASE_EXPOSE_ADDRESS?.trim() && !databaseExposeAddress) {
 }
 app.use(createDatabaseRouter(runtime, { exposeAddress: databaseExposeAddress }));
 
+// ── HTTP: the built-in reverse proxy — this node's Traefik and its routes ─────
+// Ports from PROXY_HTTP_PORT / PROXY_HTTPS_PORT (80/443). Wrong ones are said
+// here and refused when the proxy is switched on; the agent itself keeps running.
+const proxyPorts = proxyPortsFromEnv(process.env);
+if ('problem' in proxyPorts) console.warn(`[Node Agent ${NODE_ID}] ${proxyPorts.problem} — the reverse proxy cannot be switched on`);
+// The machine's own address, worked out when asked (hostAddress.ts): the entry nodes send to it.
+app.use(createProxyRouter(runtime, { ports: proxyPorts, hostAddress: createHostAddressWatcher(new Docker()) }));
+
 // ── HTTP: host ports other containers on this machine already publish ─────────
 app.use(createHostPortsRouter(() => runtime.hostPortsInUse()));
 
@@ -215,7 +227,7 @@ app.use(createMigrationRouter(runtime));
 // The host is worked out once: see resolveQueryHost for why it is not loopback.
 const queryHost = resolveQueryHost();
 void queryHost.then((host) => console.log(`[Node Agent ${NODE_ID}] Game status queries go to ${host}`));
-app.use(createQueryRouter({ host: () => queryHost }));
+app.use(createQueryRouter({ host: () => queryHost, throughProxy: (id, port) => runtime.queryThroughProxy(id, port) }));
 
 // ── WebSocket: interactive terminal (#71) ─────────────────────────────────────
 // Internal WS endpoint (reached only via the Orchestrator's WS proxy) that opens

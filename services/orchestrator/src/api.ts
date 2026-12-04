@@ -21,7 +21,7 @@ import { requestImageUpdate } from './imageUpdate.js';
 import { BackupPathMissingError, enforceRetention, takeBackup, type Snapshot } from './backups.js';
 import { parseRetention } from './retention.js';
 import { isMigrating, planMigration, type MigrationTransport } from './migrate.js';
-import { allocatePorts, checkPorts, externalClash, type ExternalPorts } from './portAllocation.js';
+import { allocatePorts, checkPorts, externalClash, gamePorts, type ExternalPorts } from './portAllocation.js';
 import { parsePortRange } from './portPool.js';
 import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
@@ -33,7 +33,7 @@ import { fetchEntitlements, ramChangeProblem, ramProblem, usageFor, type Entitle
 import { creditProblem, fetchStanding, type Standing } from './credit.js';
 import { bridgeFetch } from './bridge.js';
 import { committedRamMb } from './capacity.js';
-import { createQueryCache, emptyQuery, fromAgentAnswer, queryTargetFor, type QueryProtocol } from './playerQuery.js';
+import { createQueryCache, emptyQuery, fromAgentAnswer, queryTargetFor, type QueryProtocol, type QueryTarget } from './playerQuery.js';
 import type { DatabaseEngine, DeploymentDetail, NodeRecord, Repository, ServerConfigRecord, UpdateServerConfigInput } from './types.js';
 import type { ResourceLimits } from 'shared';
 
@@ -195,10 +195,10 @@ const defaultDiskUsage: DiskUsageFn = async (agentUrl, deploymentId) => {
  * the agent's answer as sent — `fromAgentAnswer` decides what it means — and
  * rejects only when the node itself could not be asked.
  */
-export type GameQueryFn = (agentUrl: string, protocol: QueryProtocol, hostPort: number) => Promise<unknown>;
+export type GameQueryFn = (agentUrl: string, protocol: QueryProtocol, hostPort: number, throughProxy?: string) => Promise<unknown>;
 
-const defaultGameQuery: GameQueryFn = async (agentUrl, protocol, hostPort) => {
-  const query = new URLSearchParams({ protocol, port: String(hostPort) });
+const defaultGameQuery: GameQueryFn = async (agentUrl, protocol, hostPort, throughProxy) => {
+  const query = new URLSearchParams({ protocol, port: String(hostPort), ...(throughProxy ? { deployment: throughProxy } : {}) });
   // The agent gives the game a couple of seconds; this only bounds a node that hangs.
   const r = await agentFetch(`${agentUrl}/query?${query}`, { signal: AbortSignal.timeout(8_000) });
   const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -244,6 +244,8 @@ export interface ApiDeps {
   /** Host ports other containers publish on a node (its agent's `/ports/in-use`). */
   hostPortsInUse?: (agentUrl: string) => Promise<ExternalPorts>;
   checkQuota?: CheckQuotaFn;
+  /** Told after a server is deleted, with the node it was on — the reverse proxies drop its routes (proxyRoutes.ts). */
+  onServerDeleted?: (nodeId: string | null) => void;
   /** The owner's plan entitlements (#297); null where none apply (community, or the bridge is down). */
   getEntitlements?: (userId: string) => Promise<Entitlements | null>;
   /** The owner's credit standing (#365); null where none applies (community, or the bridge is down). */
@@ -541,7 +543,10 @@ export function createApiRouter(deps: ApiDeps): Router {
       if (!egg) return res.status(400).json({ error: `unknown egg ${eggId}` });
       try {
         const built = buildEggDeployment(egg, (eggValues ?? {}) as Record<string, string>, ports as Record<string, string> | undefined);
-        spec = { dockerImage: built.dockerImage, ports: built.ports, env: built.env, type: egg.id, dataPath: built.dataPath };
+        // Reached by a domain, so nothing is published. Only Minecraft can be: no
+        // other game says which name a player typed.
+        if (hostPort === 'none' && egg.query?.protocol !== 'minecraft') return res.status(400).json({ error: `${egg.name} needs a port: it cannot be reached by a domain alone` });
+        spec = { dockerImage: built.dockerImage, ports: hostPort === 'none' ? {} : built.ports, env: built.env, type: egg.id, dataPath: built.dataPath };
       } catch (err) {
         // The egg names the field as the person saw it, so pass the message through.
         if (err instanceof EggValidationError) return res.status(400).json({ error: err.message });
@@ -666,6 +671,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     // another server here already holds refused by name, instead of a start
     // that fails on the bind.
     const external = await externalPortsOn(node.id);
+    const portsNamed = Object.keys((ports as Record<string, string> | undefined) ?? {}).length > 0;
+    if (egg && !portsNamed && hostPort !== 'none') spec.ports = await gamePorts(repo, node, spec.ports, external);
     const portPlan = await checkPorts(repo, node, spec.ports, undefined, external);
     if (!portPlan.ok) return res.status(portPlan.status).json({ error: portPlan.error });
     spec.ports = portPlan.ports;
@@ -1130,14 +1137,19 @@ export function createApiRouter(deps: ApiDeps): Router {
   // server may see this: it is what the game tells any client that asks.
   router.get('/deployments/:id/query', requirePermission('server.view'), async (req: Request, res: Response) => {
     const { deployment } = accessOf(req);
-    const target = queryTargetFor(getEgg(deployment.type)?.query, deployment.ports);
+    const query = getEgg(deployment.type)?.query;
+    let target: QueryTarget | null = queryTargetFor(query, deployment.ports);
+    // No published port, but a domain: the node asks over the proxy's network.
+    if (!target && query?.protocol === 'minecraft' && (await repo.listProxyRoutes(deployment.id)).some((r) => r.containerPort === Number(query.port))) {
+      target = { protocol: 'minecraft', hostPort: Number(query.port), throughProxy: deployment.id };
+    }
     if (!target) return res.json(emptyQuery('unsupported'));
     if (!isRunning(deployment)) return res.json(emptyQuery('stopped', { protocol: target.protocol }));
 
-    const key = `${deployment.id}:${deployment.nodeId}:${target.protocol}:${target.hostPort}`;
+    const key = `${deployment.id}:${deployment.nodeId}:${target.protocol}:${target.hostPort}${target.throughProxy ? ':proxy' : ''}`;
     const answer = await gameQueryCache(key, async () => {
       try {
-        return fromAgentAnswer(target.protocol, await gameQuery(await agentUrlFor(deployment.nodeId), target.protocol, target.hostPort));
+        return fromAgentAnswer(target.protocol, await gameQuery(await agentUrlFor(deployment.nodeId), target.protocol, target.hostPort, target.throughProxy));
       } catch (err) {
         return emptyQuery('unknown', { protocol: target.protocol, error: err instanceof Error ? err.message : 'node agent unreachable' });
       }
@@ -1240,6 +1252,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       }
     }
     await repo.deleteDeployment(detail.id);
+    deps.onServerDeleted?.(detail.nodeId);
     return res.status(204).end();
   });
 

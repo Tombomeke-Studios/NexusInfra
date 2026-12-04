@@ -346,7 +346,7 @@ where a newline is a way to add lines of your own. The rules apply to what was t
 still means the default, which is how an optional password (default `""`) stays optional.
 
 An egg may carry `query: { protocol, port }` (#382) — how to ask a running server of that kind for its
-players and version, on which **container** port. See `GET /deployments/:id/query`.
+players and version, on which **container** port. See `GET /deployments/:id/query`. Without `ports`, a game gets its standard ports, or free ones from the node's range when those are not allowed or taken.
 
 ### `GET /apps`
 
@@ -426,7 +426,7 @@ honoured, as the host-side override. `400` for an unknown egg or an invalid answ
 naming the field as the person saw it ("Player slots must be a whole number").
 
 **From the app catalogue:** send `appId`, and optionally `appVersion` (any image tag; default the
-catalogue's newest baked version), `hostPort` (a number, or `auto` from the node's port range — the
+catalogue's newest baked version), `hostPort` (a number, `none` to publish nothing — for a server reached by a domain, also accepted with `eggId` for Minecraft Java — or `auto` from the node's port range — the
 default) and `database: { engine }`. As with an egg, the entry decides the image, the container port,
 the data directories and the variables, and `dockerImage`/`env` are ignored. `400` for an unknown app,
 a version that is not an image tag, an engine the app cannot use, or a `database` without an `appId`.
@@ -775,6 +775,36 @@ administrator, `502` if provisioning on the agent fails (including a node withou
 | `POST /deployments/:id/databases` | Provision one — body `{ engine: 'mysql'\|'mariadb'\|'postgres', expose?: true }` → `201` with `{ name, username, password, host, port, lanHost, lanPort, … }` |
 | `DELETE /deployments/:id/databases/:dbId` | Stop + remove the database container and drop the record → `204` |
 
+### Reverse proxy  *(platform administrators · community edition)*
+
+The proxy is cluster-wide. Each node has a **role**: `off`, `entry` (its Traefik takes the web traffic
+for every domain in the cluster on ports 80/443) or `internal` (its Traefik only serves its own servers
+to the entry nodes, on its forwarding port). A **route** sends a domain to one of a server's container
+ports: an entry node reaches a server on its own node over a network only the proxy and that server
+share — the port need not be published — and a server on another node through that node's proxy, at
+the node's **address**, on its forwarding port, with the domain kept. Point the domain's DNS at an entry
+node; it does not change when the server moves. HTTPS answers with Traefik's own self-signed
+certificate until certificates exist. Every route below is administrators only (`403` otherwise; `404`
+as usual for someone without access to the server). The hosted edition does not have these routes.
+
+Every change is handed to every node with a proxy at once, and the answer carries how that went:
+`sync: { ok, nodes: [{ id, name, ok, error? }] }` — one entry per node told (none when no node has a
+proxy). A node that failed keeps the saved setting and is told again within five minutes, when its
+agent starts, and when a routed server starts somewhere.
+
+| Method + path | Purpose |
+|---|---|
+| `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, node: { id, name } \| null, entryNodeIds, problem }] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain |
+| `GET /nodes/:id/proxy` | `{ role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, routes: [{ …route, serverName }], entryNodes: [{ id, name, address }], agent }` — `routes` are those of servers on this node; `agent` is `{ reachable: true, status: { running, role, ports, routes, configuredPorts: { http, https, forward }, hostAddress, problem } }` or `{ reachable: false, error }`. `address` is the typed override (or `null`); `effectiveAddress` is `{ address, source: 'set' \| 'agent-link' \| 'machine' }` or `null` — the typed one, else the IP in the agent URL, else the one the agent found on the machine (its `GET /proxy` reports `hostAddress`), worked out again on every call |
+| `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` overrides the detected address with the node's own LAN IP (not `0.0.0.0`); `null` goes back to detecting it. No address is needed to set a role; two nodes cannot share a typed one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
+| `GET /deployments/:id/routes` | `{ routes: [{ …route, game, gamePortProblem }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
+| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already; `400` for a game's own port, except Minecraft Java's, which players then join by that name (a game's other ports are fine). A route is kept whether or not anything can answer for it yet |
+| `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
+
+A LAN-only route answers only connections **from** an address in the entry node's LAN ranges (the
+address the connection comes from, never a forwarded header); anything else gets `403`. A node's
+forwarding port answers only the entry nodes' addresses. A domain with no route gets `404` from the proxy.
+
 ### Backups  *(running deployment)*
 
 A backup is a tar snapshot of the server's data directory, stored on the owning node and restorable
@@ -823,6 +853,8 @@ the whole machine; an unknown disk is `null`. The GPU figures cover all of the n
 average utilisation and the memory added up — and are `null` where the node reported no GPU.
 
 ### `GET /deployments/:id/query` — players and server status (#382)
+
+A Minecraft server that publishes no port but has a domain is asked over the proxy's network.
 
 What the game itself says, asked by the node it runs on (`server.view`). Always `200`:
 

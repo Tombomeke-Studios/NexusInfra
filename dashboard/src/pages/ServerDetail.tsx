@@ -85,6 +85,7 @@ import { permissionsFor, ROLE_LABELS, type ServerPermission, type ServerRole } f
 import { Terminal } from '../components/Terminal';
 import { SftpDetails } from '../components/SftpDetails';
 import { ResourcesEditor } from '../components/ResourcesEditor';
+import { ServerDomains } from '../components/ProxyCards';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
 import { Loading } from '../components/Loading';
 import { ServerHistoryCard } from '../components/HistoryChart';
@@ -1084,7 +1085,7 @@ function NetworkTab({
       {allocs.length === 0 ? (
         <div className="card" style={{ padding: '20px 22px' }}>
           <p className="subtle" style={{ margin: 0, fontSize: '.86rem' }}>
-            This server has no published ports — nothing on the node's network reaches it.
+            This server has no published ports. Only its domains reach it, if it has any.
           </p>
         </div>
       ) : (
@@ -1583,7 +1584,8 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
   // the JSON blob.
   const [firstPort, ...restPorts] = Object.entries(deployment.ports ?? {});
   const [hostPort, setHostPort] = useState(firstPort?.[0] ?? '');
-  const containerPort = firstPort?.[1] ?? '';
+  // With no port published (a server reached by a domain), typing one publishes the game's own.
+  const containerPort = firstPort?.[1] ?? Object.values(egg?.ports ?? {})[0] ?? '';
   const otherPorts = Object.fromEntries(restPorts);
 
   const parseMap = (text: string, label: string): Record<string, string> => {
@@ -1867,9 +1869,11 @@ function SettingsTab({
 
   return (
     <>
-      {allows('server.edit') && <ConfigEditor deployment={deployment} onSaved={onSaved} />}
+      {/* Keyed on the ports: the Domains card can close one, and a form still holding it would open it again. */}
+      {allows('server.edit') && <ConfigEditor key={JSON.stringify(deployment.ports ?? {})} deployment={deployment} onSaved={onSaved} />}
       {allows('server.edit') && <ResourcesEditor deployment={deployment} onSaved={onSaved} />}
       <MigrateCard deployment={deployment} onMoved={onSaved} />
+      <ServerDomains deployment={deployment} onSaved={onSaved} />
       <div className="card" style={{ padding: '20px 22px', marginBottom: 18 }}>
         <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 6 }}>
           Share with a team

@@ -24,6 +24,7 @@ import { createEmailVerification, topUpProblem } from './emailVerification.js';
 import { createAccountRouter, createAuthRouter, createRequireAuth, createUserAdminRouter, requireTokenScope, requireTotpEnrolment } from './auth.js';
 import { createUserService, isTotpRequired } from './users.js';
 import { createTeamRouter } from './teams.js';
+import { createProxyRouter, createProxySync, logSyncProblems, PROXY_SYNC_EVERY_MS } from './proxyRoutes.js';
 import { createNodeRegistry } from './nodeRegistry.js';
 import { createHistoryRecorder } from './historyRecorder.js';
 import { LiveNodes, withLiveNodes } from './liveNodes.js';
@@ -119,6 +120,17 @@ const history = createHistoryRecorder(repo);
 setInterval(() => void history.flushNodes().catch((err) => console.error('[Orchestrator] Writing node history failed:', err)), 60_000).unref();
 setInterval(() => void history.sweep().catch(() => undefined), 60 * 60 * 1000).unref();
 const reconcile = createReconcileHandler({ repo, publish: countedPublish });
+// The built-in reverse proxy (proxyRoutes.ts), community only for now: every
+// node's proxy is handed the cluster's routes on a change, when an agent
+// starts, when a routed server starts somewhere, and every few minutes, so a
+// missed sync heals itself.
+const proxySync = createProxySync({ repo, agentUrlFor, agentFetch });
+const proxyOn = !isHosted();
+const syncProxy = () => {
+  if (proxyOn) void proxySync.syncCluster().then(logSyncProblems);
+};
+// Every few minutes the agents are asked again too, so a machine whose address changed is followed.
+if (proxyOn) setInterval(() => void proxySync.syncCluster({ refresh: true }).then(logSyncProblems), PROXY_SYNC_EVERY_MS).unref();
 // Notifications (#236): channels per account, durable deliveries, retried until
 // they land. Email is on when SMTP_URL is set.
 const transports = defaultTransports(process.env.SMTP_URL, process.env.SMTP_FROM || 'NexusInfra <nexusinfra@localhost>');
@@ -252,7 +264,9 @@ app.use(catchAsync(emailVerification.accountRouter()));
 app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
-app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish })));
+app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
+// After the deployment router: its access guard answers for /deployments/:id first.
+if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync })));
 // Authenticated billing proxy → Billing Bridge (hosted edition; injects the JWT user id).
 app.use(
   catchAsync(
@@ -478,6 +492,12 @@ async function start() {
           await history.recordServerStats(envelope);
         } else if (envelope.event.type === 'node.inventory') {
           await reconcile(envelope);
+          // An agent that just started knows no routes, and may have other ports; hand it them.
+          if (proxyOn) {
+            const { nodeId } = readPayload(envelope.event) as { nodeId?: unknown };
+            if (typeof nodeId === 'string') proxySync.forget(nodeId);
+            syncProxy();
+          }
         } else if (envelope.event.type === 'billing.server.suspend') {
           await suspend(readPayload(envelope.event) as unknown as SuspendPayload);
         } else if (envelope.event.type === 'billing.credit.low') {
@@ -488,6 +508,12 @@ async function start() {
         } else {
           reports.inc({ type: envelope.event.type });
           await lifecycle.handleReport(envelope);
+          // A routed server that started somewhere new (moved, or placed late):
+          // its node serves it now, and the entry nodes send there.
+          if (proxyOn && envelope.event.type === 'server.started') {
+            const { deploymentId } = readPayload(envelope.event) as { deploymentId?: unknown };
+            if (typeof deploymentId === 'string' && (await repo.listProxyRoutes(deploymentId)).length) syncProxy();
+          }
         }
       }
     );
