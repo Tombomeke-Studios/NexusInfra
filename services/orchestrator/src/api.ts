@@ -21,7 +21,7 @@ import { requestImageUpdate } from './imageUpdate.js';
 import { BackupPathMissingError, enforceRetention, takeBackup, type Snapshot } from './backups.js';
 import { parseRetention } from './retention.js';
 import { isMigrating, planMigration, type MigrationTransport } from './migrate.js';
-import { allocatePorts, checkPorts, externalClash, type ExternalPorts } from './portAllocation.js';
+import { allocatePorts, checkPorts, externalClash, gamePorts, type ExternalPorts } from './portAllocation.js';
 import { parsePortRange } from './portPool.js';
 import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
@@ -671,6 +671,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     // another server here already holds refused by name, instead of a start
     // that fails on the bind.
     const external = await externalPortsOn(node.id);
+    const portsNamed = Object.keys((ports as Record<string, string> | undefined) ?? {}).length > 0;
+    if (egg && !portsNamed && hostPort !== 'none') spec.ports = await gamePorts(repo, node, spec.ports, external);
     const portPlan = await checkPorts(repo, node, spec.ports, undefined, external);
     if (!portPlan.ok) return res.status(portPlan.status).json({ error: portPlan.error });
     spec.ports = portPlan.ports;

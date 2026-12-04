@@ -346,7 +346,7 @@ where a newline is a way to add lines of your own. The rules apply to what was t
 still means the default, which is how an optional password (default `""`) stays optional.
 
 An egg may carry `query: { protocol, port }` (#382) — how to ask a running server of that kind for its
-players and version, on which **container** port. See `GET /deployments/:id/query`.
+players and version, on which **container** port. See `GET /deployments/:id/query`. Without `ports`, a game gets its standard ports, or free ones from the node's range when those are not allowed or taken.
 
 ### `GET /apps`
 

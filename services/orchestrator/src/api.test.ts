@@ -2933,6 +2933,19 @@ describe('host ports per node (#233)', () => {
     expect(res.body.error).toMatch(/outside this node's port range/);
   });
 
+  it('gives a game free ports from the pool when its standard ones are not allowed or taken, and keeps them together', async () => {
+    const egg = (name: string, eggId: string, ports?: Record<string, string>) => request(app).post('/deployments').send({ name, eggId, ...(ports ? { ports } : {}) });
+    expect((await egg('free', 'minecraft-java').expect(201)).body.ports).toEqual({ '25565': '25565' });
+    await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8004 } }).expect(200);
+    expect((await egg('mc', 'minecraft-java').expect(201)).body.ports).toEqual({ '8000': '25565' });
+    expect((await egg('vikings', 'valheim').expect(201)).body.ports).toEqual({ '8001': '2456/udp', '8002': '2457/udp' });
+    // A port somebody typed is still held to the range.
+    await egg('typed', 'minecraft-java', { '25570': '25565' }).expect(400);
+    await egg('a', 'minecraft-java').expect(201);
+    await egg('b', 'minecraft-java').expect(201);
+    expect((await egg('full', 'minecraft-java').expect(409)).body.error).toMatch(/no free port left/);
+  });
+
   it('checks an edit against the other servers, and moves the claim with it', async () => {
     const first = await create('first', { '8080': '80' });
     const second = await create('second', { '9090': '80' });

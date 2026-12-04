@@ -258,6 +258,16 @@ describe('NewDeployment — the wizard', () => {
     expect(screen.getByText('Step 5 of 5 · Review')).toBeInTheDocument();
   });
 
+  it('does not promise a game port its node does not allow', async () => {
+    serve(fetchMock, { placement: 'n1', nodes: [{ id: 'n1', name: 'box', portRangeStart: 8000, portRangeEnd: 8050 }] });
+    renderForm();
+    await toGame();
+    await gameToResources();
+    await next();
+    expect(screen.queryByText('25565 (default)')).not.toBeInTheDocument();
+    expect(screen.getByText('auto')).toBeInTheDocument();
+  });
+
   it('no longer offers controls that go nowhere', async () => {
     renderForm();
     // Both were written to state and read by nothing (#255, #256).

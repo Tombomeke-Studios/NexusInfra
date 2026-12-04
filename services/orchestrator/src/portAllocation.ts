@@ -32,6 +32,24 @@ export async function checkPorts(repo: Repository, node: NodeRecord, ports: Reco
   return planPorts({ ports, range: rangeOf(node), taken: await takenPorts(repo, node.id, external), self });
 }
 
+/**
+ * A game's standard ports where this node can give them out, or else free ones
+ * from its range: nobody asked for the standard ones by number, so a node that
+ * does not allow them, or a server that has them, is no reason to refuse.
+ * Consecutive, as a game like Valheim expects its query port right after its own.
+ */
+export async function gamePorts(repo: Repository, node: NodeRecord, standard: Record<string, string>, external?: ExternalPorts): Promise<Record<string, string>> {
+  const range = rangeOf(node);
+  if (!range || (await checkPorts(repo, node, standard, undefined, external)).ok) return standard;
+  const taken = await takenPorts(repo, node.id, external);
+  const containers = Object.values(standard);
+  for (let start = range.start; start + containers.length - 1 <= range.end; start++) {
+    if (containers.every((_, i) => !taken.has(start + i))) return Object.fromEntries(containers.map((c, i) => [String(start + i), c]));
+  }
+  // Nothing fits: let the planner say the range is full.
+  return { auto: containers[0] };
+}
+
 /** The first of a server's host ports another container on the node already publishes, or null. */
 export function externalClash(ports: Record<string, string>, external: ExternalPorts): string | null {
   for (const key of Object.keys(ports)) {

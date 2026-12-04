@@ -343,6 +343,9 @@ export function NewDeployment() {
   // `null` is a node with no range; `undefined` is a node whose range this
   // account is not shown, which the create will judge.
   const noPortRange = target != null && target.portRangeStart === null;
+  // A node's port range may leave out a game's standard port; the API then picks one.
+  const standardPort = Number(Object.keys(egg?.ports ?? {})[0]);
+  const standardPortAllowed = target?.portRangeStart == null || target.portRangeEnd == null || (standardPort >= target.portRangeStart && standardPort <= target.portRangeEnd);
   // A domain is offered where one would answer: an entry node exists, and the
   // node this lands on has a proxy. A database does not speak HTTP.
   const proxyReady = Boolean(proxy?.nodes.some((n) => n.role === 'entry')) && proxy?.nodes.find((n) => n.id === target?.id)?.role !== 'off';
@@ -661,7 +664,7 @@ export function NewDeployment() {
       )}
       {kind === 'game' && egg && (
         <>
-          {!byDomain && <span className="field__hint" style={{ marginTop: -6, marginBottom: 12 }}>Publishes port {Object.keys(egg.ports)[0]} when no port is given.</span>}
+          {!byDomain && <span className="field__hint" style={{ marginTop: -6, marginBottom: 12 }}>{standardPortAllowed ? `Publishes port ${Object.keys(egg.ports)[0]}, or a free one if that is taken, when no port is given.` : 'Takes a free port from the node\'s range when no port is given.'}</span>}
           <details className="wz-more">
             <summary>Import an existing directory</summary>
             <div className="field">
@@ -875,7 +878,7 @@ export function NewDeployment() {
     ) : (
       <span className="mono">{customImage}</span>
     );
-  const portSummary = byDomain ? `${normalizeDomain(domain)}${lanOnly ? ' (LAN only)' : ''}` : entry ? (hostPort.trim() || 'auto') : Object.entries(rowsToRecord(ports)).map(([h, c]) => `${h} → ${c}`).join(', ') || (egg ? `${Object.keys(egg.ports)[0]} (default)` : 'none');
+  const portSummary = byDomain ? `${normalizeDomain(domain)}${lanOnly ? ' (LAN only)' : ''}` : entry ? (hostPort.trim() || 'auto') : Object.entries(rowsToRecord(ports)).map(([h, c]) => `${h} → ${c}`).join(', ') || (kind === 'game' && egg ? (standardPortAllowed ? `${Object.keys(egg.ports)[0]} (default)` : 'auto') : 'none');
   const reviewPanel = (
     <>
       <div className="wz-review">
