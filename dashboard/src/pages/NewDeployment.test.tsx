@@ -324,6 +324,77 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     expect(body.database).toBeUndefined();
   });
 
+  describe('with the reverse proxy running', () => {
+    const proxyServe = (routes: Json = [], addRoute: () => Json = () => ({ route: {}, sync: { ok: true, nodes: [] } }), role = 'entry') => {
+      serve(fetchMock, { placement: 'n1', nodes: [{ id: 'n1', name: 'box', portRangeStart: null, portRangeEnd: null }] });
+      const rest = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const path = String(url);
+        const json = (body: Json, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body } as Response);
+        if (path.endsWith('/me')) return json({ id: 'u', email: 'a@b.c', platformRole: 'owner' });
+        if (path.endsWith('/proxy')) return json({ nodes: [{ id: 'n1', name: 'box', role }, { id: 'n2', name: 'web', role: 'entry' }], routes });
+        if (path.endsWith('/routes')) {
+          const answer = addRoute() as { error?: string };
+          return json(answer, answer.error ? 400 : 201);
+        }
+        return rest(url, init);
+      });
+    };
+    const toSettings = async () => {
+      renderForm();
+      await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+      await next();
+      await userEvent.click(await screen.findByRole('button', { name: /Static website/ }));
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'docs');
+    };
+
+    it('reaches a website by a domain and publishes no port', async () => {
+      proxyServe();
+      await toSettings();
+      expect(screen.queryByLabelText('Host port')).not.toBeInTheDocument();
+      await next();
+      expect(screen.getByText('Give it a domain, or choose a port instead.')).toBeInTheDocument();
+      await userEvent.type(screen.getByLabelText('Domain'), 'docs.example.com');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Servers page');
+      expect(sent(fetchMock)).toMatchObject({ appId: 'static-site', hostPort: 'none' });
+      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
+      expect(JSON.parse(route[1].body)).toEqual({ domain: 'docs.example.com', containerPort: 80, lanOnly: true });
+    });
+
+    it('still publishes a port when that is chosen, and adds no domain', async () => {
+      proxyServe();
+      await toSettings();
+      await userEvent.click(screen.getByRole('button', { name: 'A port on the node' }));
+      await userEvent.clear(screen.getByLabelText('Host port'));
+      await userEvent.type(screen.getByLabelText('Host port'), '8081');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Servers page');
+      expect(sent(fetchMock)).toMatchObject({ hostPort: 8081 });
+      expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/routes'))).toBe(false);
+    });
+
+    it('refuses a domain another server has', async () => {
+      proxyServe([{ domain: 'docs.example.com', serverName: 'old docs' }]);
+      await toSettings();
+      await userEvent.type(screen.getByLabelText('Domain'), 'Docs.example.com');
+      await next();
+      expect(screen.getByText('docs.example.com already goes to old docs.')).toBeInTheDocument();
+    });
+
+    it('offers no domain for a node whose proxy is off', async () => {
+      proxyServe([], undefined, 'off');
+      await toSettings();
+      expect(screen.getByLabelText('Host port')).toBeInTheDocument();
+      expect(screen.queryByLabelText('Domain')).not.toBeInTheDocument();
+    });
+  });
+
   it('refuses a port that is not one', async () => {
     renderForm();
     await userEvent.click(screen.getByRole('button', { name: /Website/ }));

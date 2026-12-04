@@ -22,7 +22,21 @@
 import { Router, type Request, type Response } from 'express';
 import { isIP } from 'net';
 import { principalOf, requirePlatformAdmin } from './auth.js';
+import { getEgg } from './eggs.js';
 import { ProxyDomainTakenError, type DeploymentDetail, type NodeRecord, type ProxyRole, type ProxyRouteRecord, type Repository } from './types.js';
+
+/**
+ * Why a domain cannot reach this port: it is the game's own, and the proxy
+ * carries web traffic only. Players connect to the published port directly,
+ * whatever name they type. A game's other ports (a web map, web RCON) are fine.
+ */
+export function gamePortProblem(serverType: string | undefined, containerPort: number): string | null {
+  const egg = serverType ? getEgg(serverType) : null;
+  if (!egg) return null;
+  const game = [Object.values(egg.ports)[0], egg.query?.port].map((p) => Number(String(p ?? '').split('/')[0]));
+  if (!game.includes(containerPort)) return null;
+  return `port ${containerPort} is ${egg.name}'s game port, and the proxy carries web traffic only — players connect to the published port directly`;
+}
 
 /** What "on the LAN" means unless an administrator says otherwise. The agent's proxy.ts holds the same list. */
 export const DEFAULT_LAN_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'];
@@ -394,12 +408,13 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
       const d = byDeployment.get(r.deploymentId);
       const reach = plan.reach.get(r.deploymentId);
       const nodeId = d?.nodeId ?? null;
+      const gamePort = gamePortProblem(d?.type, r.containerPort);
       return {
         ...r,
         serverName: d?.name ?? null,
         node: nodeId ? { id: nodeId, name: nodeName.get(nodeId) ?? nodeId } : null,
-        entryNodeIds: reach?.entryNodeIds ?? [],
-        problem: reach?.problem ?? null,
+        entryNodeIds: gamePort ? [] : reach?.entryNodeIds ?? [],
+        problem: gamePort ?? reach?.problem ?? null,
       };
     });
     return res.json({
@@ -462,7 +477,8 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
   router.get('/deployments/:id/routes', requirePlatformAdmin, async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
-    return res.json({ routes: await repo.listProxyRoutes(detail.id), ...(await reachOf(detail.id, detail.nodeId)) });
+    const routes = (await repo.listProxyRoutes(detail.id)).map((r) => ({ ...r, gamePortProblem: gamePortProblem(detail.type, r.containerPort) }));
+    return res.json({ routes, ...(await reachOf(detail.id, detail.nodeId)) });
   });
 
   router.post('/deployments/:id/routes', requirePlatformAdmin, async (req: Request, res: Response) => {
@@ -470,6 +486,8 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
     const input = parseRouteInput(req.body);
     if ('error' in input) return res.status(400).json({ error: input.error });
+    const gamePort = gamePortProblem(detail.type, input.containerPort);
+    if (gamePort) return res.status(400).json({ error: gamePort });
     let route: ProxyRouteRecord;
     try {
       route = await repo.createProxyRoute({ deploymentId: detail.id, ...input, createdBy: principalOf(req).id });

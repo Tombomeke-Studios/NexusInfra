@@ -63,8 +63,24 @@ describe('ServerDomains', () => {
     expect(await screen.findByText('shop.example.com')).toBeInTheDocument();
     expect(within(screen.getByRole('table')).getByText('LAN only')).toBeInTheDocument();
     expect(screen.getByText(/Answered by box/)).toHaveTextContent('point DNS at 192.168.0.50');
-    expect(screen.queryByRole('note')).toBeNull();
     expect(screen.getByRole('link', { name: 'All domains' })).toHaveAttribute('href', '/proxy');
+  });
+
+  it('says a published port goes around the proxy, and closes only that one', async () => {
+    const calls = stubFetch('admin', () => routesAnswer({ routes: [ROUTE] }));
+    renderIn(<ServerDomains deployment={SERVER} />);
+    expect(await screen.findByText(/also reaches this server directly/)).toHaveTextContent('Port 8000');
+    await userEvent.click(screen.getByRole('button', { name: 'Close it' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Close port' }));
+    await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
+    expect(JSON.parse(String(calls.find((c) => c.init?.method === 'PATCH')!.init!.body))).toEqual({ ports: { '2456': '2456/udp' } });
+  });
+
+  it('never offers to close a game\'s own port, and says its domain is not proxied', async () => {
+    stubFetch('admin', () => routesAnswer({ routes: [{ ...ROUTE, gamePortProblem: 'port 80 is the game port' }] }));
+    renderIn(<ServerDomains deployment={SERVER} />);
+    expect(await screen.findByText(/does not go through the proxy/)).toHaveTextContent('Keep that port published');
+    expect(screen.queryByRole('button', { name: 'Close it' })).toBeNull();
   });
 
   it('says why nothing answers for its domains', async () => {

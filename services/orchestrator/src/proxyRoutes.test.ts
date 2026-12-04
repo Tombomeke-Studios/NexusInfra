@@ -479,6 +479,24 @@ describe('proxy routes', () => {
       expect(events.some((e) => e.message.includes('shop.example.com'))).toBe(true);
     });
 
+    it('refuses a domain for a game\'s own port, which is not web traffic, but not for its other ports', async () => {
+      const game = (await request(admin()).post('/deployments').send({ name: 'mc', eggId: 'minecraft-java' })).body.id;
+      const add = (containerPort: number) => request(admin()).post(`/deployments/${game}/routes`).send({ domain: `p${containerPort}.example.com`, containerPort });
+      const refused = await add(25565);
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toMatch(/game port.*web traffic only/);
+      expect((await add(8123)).status).toBe(201);
+    });
+
+    it('says so for a game-port domain made before that was refused', async () => {
+      const game = (await request(admin()).post('/deployments').send({ name: 'mc', eggId: 'minecraft-java' })).body.id;
+      await repo.createProxyRoute({ deploymentId: game, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, createdBy: 'u' });
+      const own = await request(admin()).get(`/deployments/${game}/routes`);
+      expect(own.body.routes[0].gamePortProblem).toMatch(/game port/);
+      const all = await request(admin()).get('/proxy');
+      expect(all.body.routes.find((r: { domain: string }) => r.domain === 'mc.example.com')).toMatchObject({ entryNodeIds: [], problem: expect.stringMatching(/game port/) });
+    });
+
     it('lists a server\'s routes with its node and the entry nodes that answer for them', async () => {
       await addRoute();
       const res = await request(admin()).get(`/deployments/${deploymentId}/routes`);

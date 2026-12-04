@@ -19,6 +19,19 @@ export function tcpContainerPorts(ports: Record<string, string> | undefined): nu
   return [...out].sort((a, b) => a - b);
 }
 
+/**
+ * The host ports that reach a routed container port directly, around the proxy
+ * (and so around its LAN-only rule). TCP only: the proxy has no UDP to replace.
+ */
+export function portsAroundProxy(ports: Record<string, string> | undefined, routedPorts: number[]): string[] {
+  return Object.entries(ports ?? {})
+    .filter(([, container]) => {
+      const [port, protocol = 'tcp'] = String(container).split('/');
+      return protocol === 'tcp' && routedPorts.includes(Number(port));
+    })
+    .map(([host]) => host);
+}
+
 /** A domain as the panel will store it, for the preview beside the field. Mirrors the API's parseDomain loosely; the API decides. */
 export function normalizeDomain(raw: string): string {
   return raw.trim().toLowerCase().replace(/\.$/, '');

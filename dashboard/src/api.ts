@@ -260,8 +260,8 @@ export type CreateDeploymentInput = CreateDeploymentBase &
     appId: string;
     /** Any image tag; the offered versions are suggestions. */
     appVersion?: string;
-    /** A host port, or `auto` from the node's range. */
-    hostPort?: number | 'auto';
+    /** A host port, `auto` from the node's range, or `none` for a server reached by a domain only. */
+    hostPort?: number | 'auto' | 'none';
     /** A database made before the first start; the app's variables name it. */
     database?: { engine: DatabaseEngine };
     eggId?: never;
@@ -1178,7 +1178,8 @@ export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes
 
 /** A server's domains, the node it is on, and which entry nodes answer for them. */
 export interface ServerRoutes {
-  routes: ProxyRoute[];
+  /** `gamePortProblem`: why this domain cannot work — it names the game's own port, which is not web traffic. */
+  routes: Array<ProxyRoute & { gamePortProblem?: string | null }>;
   node: { id: string; name: string; role: ProxyRole } | null;
   entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
   /** Why some or all entry nodes do not answer for them; null when every one does. */

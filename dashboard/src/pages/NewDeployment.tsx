@@ -1,6 +1,8 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  addServerRoute,
+  getProxyOverview,
   createDeployment,
   listApps,
   listNodes,
@@ -16,6 +18,8 @@ import {
   type EggVariable,
 } from '../api';
 import { IconPlus } from '../components/Icons';
+import { useProxyAdmin } from '../components/ProxyCards';
+import { normalizeDomain, syncProblem } from '../proxyView';
 import { useToast } from '../components/Toast';
 import { InfoHint } from '../components/InfoHint';
 import { LimitField } from '../components/LimitField';
@@ -124,6 +128,19 @@ export function NewDeployment() {
   const [withDatabase, setWithDatabase] = useState(false);
   const [engine, setEngine] = useState<DatabaseEngine>('mariadb');
   const [hostPort, setHostPort] = useState('auto');
+  // With a proxy running, a website or app is reached by a domain and publishes
+  // no port, unless a port is asked for.
+  const proxyAdmin = useProxyAdmin();
+  const [proxy, setProxy] = useState<Awaited<ReturnType<typeof getProxyOverview>> | null>(null);
+  const [reach, setReach] = useState<'domain' | 'port'>('domain');
+  const [domain, setDomain] = useState('');
+  const [lanOnly, setLanOnly] = useState(true);
+  useEffect(() => {
+    if (!proxyAdmin) return;
+    getProxyOverview()
+      .then((p) => setProxy(Array.isArray(p?.nodes) && Array.isArray(p?.routes) ? p : null))
+      .catch(() => {});
+  }, [proxyAdmin]);
 
   // ── Any image ──
   const [ports, setPorts] = useState<Row[]>([{ key: '', value: '' }]);
@@ -237,13 +254,13 @@ export function NewDeployment() {
           name,
           appId: entry.id,
           ...(tag ? { appVersion: tag } : {}),
-          hostPort: port === '' || port === 'auto' ? 'auto' : Number(port),
+          hostPort: byDomain ? 'none' : port === '' || port === 'auto' ? 'auto' : Number(port),
           ...(usesDatabase ? { database: { engine: chosenEngine } } : {}),
         };
       } else {
         source = { name, dockerImage: customImage, ports: rowsToRecord(ports), env: rowsToRecord(env), type: 'app', persistPaths: parsePathList(persist) };
       }
-      await createDeployment({
+      const created = await createDeployment({
         ...source,
         // 'auto' means "you pick"; anything else is a deliberate pin the API honours (#254).
         nodeId: placement === 'auto' ? undefined : placement,
@@ -259,6 +276,19 @@ export function NewDeployment() {
           oomKill: oom,
         },
       } as CreateDeploymentInput);
+      if (byDomain && entry) {
+        // The server exists by now, so a domain that fails is said and finished
+        // on its own page; creating again would make a second server.
+        try {
+          const r = await addServerRoute(created.id, { domain, containerPort: entry.port, lanOnly });
+          const problem = syncProblem(r.sync);
+          if (problem) toast(problem, 'error', 'Domains');
+        } catch (err) {
+          toast(`${name} was made, but not its domain: ${err instanceof Error ? err.message : 'unknown error'}. Add one on its Settings tab, to port ${entry.port}.`, 'error', 'Domains');
+          navigate(`/servers/${created.id}`);
+          return;
+        }
+      }
       toast(`Deploying ${name}`, 'success');
       navigate('/servers');
     } catch (err) {
@@ -278,7 +308,13 @@ export function NewDeployment() {
     }
     if (s === 2) {
       if (!name.trim()) return 'Give it a name.';
-      if (entry) {
+      if (byDomain) {
+        const wanted = normalizeDomain(domain);
+        if (!wanted) return 'Give it a domain, or choose a port instead.';
+        if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(wanted)) return 'A domain looks like shop.example.com.';
+        const taken = proxy!.routes.find((r) => r.domain === wanted);
+        if (taken) return `${wanted} already goes to ${taken.serverName ?? 'another server'}.`;
+      } else if (entry) {
         const problem = hostPortProblem(hostPort);
         if (problem) return problem;
         // Caught here rather than by the create at the very end.
@@ -307,6 +343,11 @@ export function NewDeployment() {
   // `null` is a node with no range; `undefined` is a node whose range this
   // account is not shown, which the create will judge.
   const noPortRange = target != null && target.portRangeStart === null;
+  // A domain is offered where one would answer: an entry node exists, and the
+  // node this lands on has a proxy. A database does not speak HTTP.
+  const proxyReady = Boolean(proxy?.nodes.some((n) => n.role === 'entry')) && proxy?.nodes.find((n) => n.id === target?.id)?.role !== 'off';
+  const domainOffered = proxyReady && entry != null && entry.category !== 'database';
+  const byDomain = domainOffered && reach === 'domain';
 
   // The container's memory cap in MB on the node this will land on (#271).
   const capMb = ramUnit === 'mb' ? ramMb : target?.ramTotalMb ? Math.round((ram / 100) * target.ramTotalMb) : null;
@@ -572,7 +613,28 @@ export function NewDeployment() {
         <span className="field__label">Name <span className="field__req">*</span></span>
         <input className="input" aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === 'website' ? 'my-website' : 'my-server'} />
       </label>
-      {entry ? (
+      {domainOffered && (
+        <div className="field">
+          <span className="field__label">Reached by</span>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" data-ripple aria-pressed={byDomain} className={`opt${byDomain ? ' is-active' : ''}`} onClick={() => setReach('domain')}>A domain</button>
+            <button type="button" data-ripple aria-pressed={!byDomain} className={`opt${byDomain ? '' : ' is-active'}`} onClick={() => setReach('port')}>A port on the node</button>
+          </div>
+        </div>
+      )}
+      {byDomain ? (
+        <>
+          <label className="field">
+            <span className="field__label">Domain <span className="field__req">*</span></span>
+            <input className="input mono" aria-label="Domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="shop.example.com" autoComplete="off" spellCheck={false} />
+            <span className="field__hint">The proxy sends it to {entry!.name}. No port is opened on the node.</span>
+          </label>
+          <label className="field" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, fontSize: '.84rem' }}>
+            <input type="checkbox" checked={lanOnly} onChange={(e) => setLanOnly(e.target.checked)} />
+            LAN only
+          </label>
+        </>
+      ) : entry ? (
         <label className="field">
           <span className="field__label">{entry.category === 'database' ? 'Port' : 'Web port'}</span>
           <input className="input mono" aria-label="Host port" value={hostPort} onChange={(e) => setHostPort(e.target.value)} style={{ maxWidth: 180 }} />
@@ -808,7 +870,7 @@ export function NewDeployment() {
     ) : (
       <span className="mono">{customImage}</span>
     );
-  const portSummary = entry ? (hostPort.trim() || 'auto') : Object.entries(rowsToRecord(ports)).map(([h, c]) => `${h} → ${c}`).join(', ') || (egg ? `${Object.keys(egg.ports)[0]} (default)` : 'none');
+  const portSummary = byDomain ? `${normalizeDomain(domain)}${lanOnly ? ' (LAN only)' : ''}` : entry ? (hostPort.trim() || 'auto') : Object.entries(rowsToRecord(ports)).map(([h, c]) => `${h} → ${c}`).join(', ') || (egg ? `${Object.keys(egg.ports)[0]} (default)` : 'none');
   const reviewPanel = (
     <>
       <div className="wz-review">
@@ -828,9 +890,9 @@ export function NewDeployment() {
         <span className="k">Name</span>
         <span>{name || '—'}</span>
         <button type="button" className="link-button" onClick={() => edit(2)} aria-label="Edit name">Edit</button>
-        <span className="k">Port</span>
+        <span className="k">{byDomain ? 'Domain' : 'Port'}</span>
         <span className="mono">{portSummary}</span>
-        <button type="button" className="link-button" onClick={() => edit(2)} aria-label="Edit port">Edit</button>
+        <button type="button" className="link-button" onClick={() => edit(2)} aria-label={byDomain ? 'Edit domain' : 'Edit port'}>Edit</button>
         <span className="k">Size</span>
         <span>{sizeSummary}{target ? ` on ${target.name}` : ''}</span>
         <button type="button" className="link-button" onClick={() => edit(3)} aria-label="Edit size">Edit</button>

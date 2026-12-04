@@ -5,12 +5,13 @@ import {
   getCurrentUser,
   listServerRoutes,
   removeServerRoute,
+  updateDeployment,
   type DeploymentDetail,
   type ProxyRoute,
   type ServerRoutes,
 } from '../api';
 import { useEdition } from '../edition';
-import { dnsTargets, normalizeDomain, syncProblem, tcpContainerPorts } from '../proxyView';
+import { dnsTargets, normalizeDomain, portsAroundProxy, syncProblem, tcpContainerPorts } from '../proxyView';
 import { InfoHint } from './InfoHint';
 import { useDialog } from './Dialog';
 import { useToast } from './Toast';
@@ -35,7 +36,7 @@ export function useProxyAdmin(): boolean {
 const cardStyle = { padding: '20px 22px', marginBottom: 18 } as const;
 
 /** A server's domains: which names the entry nodes send to which of its ports, wherever it runs. */
-export function ServerDomains({ deployment }: { deployment: DeploymentDetail }) {
+export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentDetail; onSaved?: () => Promise<void> | void }) {
   const admin = useProxyAdmin();
   const { toast } = useToast();
   const { confirm } = useDialog();
@@ -96,7 +97,25 @@ export function ServerDomains({ deployment }: { deployment: DeploymentDetail }) 
     }
   };
 
+  const closePorts = async () => {
+    const ok = await confirm({
+      title: `Close port ${around.join(', ')} on the node?`,
+      message: 'The server is then reached through its domains only. It applies the next time the server is stopped and started.',
+      confirmLabel: 'Close port',
+    });
+    if (!ok) return;
+    try {
+      await updateDeployment(deployment.id, { ports: Object.fromEntries(Object.entries(deployment.ports ?? {}).filter(([host]) => !around.includes(host))) });
+      toast('Saved — stop and start the server to close it', 'success', 'Domains');
+      await onSaved?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not close the port');
+    }
+  };
+
   const routes = data?.routes ?? [];
+  const gamePort = routes.find((r) => r.gamePortProblem);
+  const around = portsAroundProxy(deployment.ports, routes.filter((r) => !r.gamePortProblem).map((r) => r.containerPort));
   const serving = (data?.entryNodes ?? []).filter((n) => n.serves);
   const dns = data ? dnsTargets(data.entryNodes) : null;
   const preview = normalizeDomain(domain);
@@ -116,6 +135,19 @@ export function ServerDomains({ deployment }: { deployment: DeploymentDetail }) 
       {data?.problem && (
         <p role="note" className="alert alert--warning" style={{ margin: '0 0 12px', fontSize: '.84rem' }}>
           {serving.length ? 'Not every entry node reaches it' : 'Its domains are kept, but nothing answers for them yet'}: {data.problem}.
+        </p>
+      )}
+      {gamePort && (
+        <p role="note" className="alert alert--warning" style={{ margin: '0 0 12px', fontSize: '.84rem' }}>
+          {gamePort.domain} does not go through the proxy: {gamePort.gamePortProblem}. Keep that port published.
+        </p>
+      )}
+      {around.length > 0 && serving.length > 0 && (
+        <p role="note" className="alert alert--warning" style={{ margin: '0 0 12px', fontSize: '.84rem' }}>
+          Port <span className="mono">{around.join(', ')}</span> on the node also reaches this server directly, around the proxy.{' '}
+          <button type="button" className="link-button" onClick={() => void closePorts()}>
+            Close it
+          </button>
         </p>
       )}
       {routes.length > 0 && serving.length > 0 && (

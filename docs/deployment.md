@@ -115,7 +115,10 @@ IP, otherwise the address the machine itself uses on its network (the agent asks
 container on the host's network). Type one on the Proxy tab only to override that — for a machine with
 several networks whose default route is not the LAN. Give a server a domain on the Proxy tab or in the server's own Settings tab; it is
 reached wherever the server runs, so a server that moves keeps its domain and DNS. The server's port
-does not have to be published; the proxy on its node reaches it over a network the two share.
+does not have to be published; the proxy on its node reaches it over a network the two share. The New
+Deployment wizard therefore asks for a domain instead of a port once a proxy runs, and a server's Domains
+card offers to close a port that still goes around the proxy. Games are the exception: the proxy carries
+web traffic only, so players connect to a game's published port directly, whatever name they type.
 
 Ports on the agent: `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` (default 80/443, an entry node only — set
 others while an existing proxy still holds them) and `PROXY_FORWARD_PORT` (default 8480, every node with

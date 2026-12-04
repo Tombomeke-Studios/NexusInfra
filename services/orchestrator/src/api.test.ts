@@ -3023,6 +3023,12 @@ describe('the app catalogue (New Deployment wizard)', () => {
     expect(published).toEqual(['infra.deployment.created', 'infra.server.start']);
   });
 
+  it('publishes no port when asked for none, for a server reached by a domain', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'php-site', hostPort: 'none' });
+    expect(res.status).toBe(201);
+    expect(res.body.ports).toEqual({});
+  });
+
   it('makes the database first, then starts the server with its variables', async () => {
     const res = await request(appsApp()).post('/deployments').send({ name: 'My Site', appId: 'php-site', hostPort: 8080, database: { engine: 'mariadb' } });
     expect(res.status).toBe(201);

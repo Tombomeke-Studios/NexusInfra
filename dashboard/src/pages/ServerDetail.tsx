@@ -1868,10 +1868,11 @@ function SettingsTab({
 
   return (
     <>
-      {allows('server.edit') && <ConfigEditor deployment={deployment} onSaved={onSaved} />}
+      {/* Keyed on the ports: the Domains card can close one, and a form still holding it would open it again. */}
+      {allows('server.edit') && <ConfigEditor key={JSON.stringify(deployment.ports ?? {})} deployment={deployment} onSaved={onSaved} />}
       {allows('server.edit') && <ResourcesEditor deployment={deployment} onSaved={onSaved} />}
       <MigrateCard deployment={deployment} onMoved={onSaved} />
-      <ServerDomains deployment={deployment} />
+      <ServerDomains deployment={deployment} onSaved={onSaved} />
       <div className="card" style={{ padding: '20px 22px', marginBottom: 18 }}>
         <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 6 }}>
           Share with a team
