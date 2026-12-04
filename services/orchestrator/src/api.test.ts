@@ -2955,6 +2955,17 @@ describe('host ports per node (#233)', () => {
     expect(res.body.outsideRange).toBe(1);
     expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port)).toEqual([8080]);
   });
+
+  it('still saves a server whose kept port lies outside a range set later', async () => {
+    const mc = await create('minecraft', { '25565': '25565' });
+    await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8050 } }).expect(200);
+    // The configuration form sends every port with every save.
+    await request(app).patch(`/deployments/${mc.body.id}`).send({ name: 'Minecraft', ports: { '25565': '25565' } }).expect(200);
+    // A new port outside the range is still refused.
+    const res = await request(app).patch(`/deployments/${mc.body.id}`).send({ ports: { '25565': '25565', '25575': '25575' } });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/25575 is outside this node's port range/);
+  });
 });
 
 describe('the app catalogue (New Deployment wizard)', () => {
