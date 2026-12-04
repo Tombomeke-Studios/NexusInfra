@@ -46,7 +46,7 @@ export function routeAddress(): Promise<string | null> {
 }
 
 /** The container this process runs in, by its hostname (Docker's default: the container id), or null. */
-async function ownImage(docker: Docker): Promise<string | null> {
+export async function ownImage(docker: Docker): Promise<string | null> {
   const info = await docker.getContainer(os.hostname()).inspect().catch(() => null);
   return info?.Image ?? null;
 }
@@ -83,7 +83,9 @@ async function probeFromContainer(docker: Docker): Promise<string | null> {
     const match = /(\d{1,3}(?:\.\d{1,3}){3})/.exec(text);
     return usableHostAddress(match?.[1]);
   } finally {
-    await container.remove({ force: true }).catch(() => undefined);
+    // `v`: the agent's image declares a volume (its backups), so each container
+    // made from it gets an anonymous one that would otherwise stay behind.
+    await container.remove({ force: true, v: true }).catch(() => undefined);
   }
 }
 
