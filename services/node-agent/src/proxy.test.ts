@@ -250,15 +250,15 @@ describe('traefikContainerSpec', () => {
 
   it('publishes an entry node\'s ports onto its unprivileged ones', () => {
     expect(make({ ports: { http: 8081, https: 8443, forward: 9480, game: 25565 } }).HostConfig.PortBindings).toEqual({
-      '8080/tcp': [{ HostPort: '8081' }],
-      '8443/tcp': [{ HostPort: '8443' }],
-      '8480/tcp': [{ HostPort: '9480' }],
+      '8080/tcp': [{ HostIp: '0.0.0.0', HostPort: '8081' }],
+      '8443/tcp': [{ HostIp: '0.0.0.0', HostPort: '8443' }],
+      '8480/tcp': [{ HostIp: '0.0.0.0', HostPort: '9480' }],
     });
   });
 
   it('publishes only the forwarding port on an internal node', () => {
     const internal = make({ role: 'internal' });
-    expect(internal.HostConfig.PortBindings).toEqual({ '8480/tcp': [{ HostPort: '8480' }] });
+    expect(internal.HostConfig.PortBindings).toEqual({ '8480/tcp': [{ HostIp: '0.0.0.0', HostPort: '8480' }] });
     expect(internal.Cmd.join(' ')).not.toMatch(/entrypoints\.web/);
   });
 

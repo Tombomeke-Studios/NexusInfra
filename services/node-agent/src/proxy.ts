@@ -58,6 +58,13 @@ export const DEFAULT_LAN_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/1
  */
 export const PROXY_SETTLE_MS = 3_000;
 
+/**
+ * Published on IPv4 only. Docker hands an IPv6 visitor to a container on an IPv4
+ * network through its own proxy, as the bridge's gateway: a private address, so
+ * LAN only would let the whole IPv6 internet in.
+ */
+export const publishOn = (port: number) => [{ HostIp: '0.0.0.0', HostPort: String(port) }];
+
 /** Enough for any sensible allowlist, and a bound on what one request makes Traefik match. */
 export const MAX_LAN_RANGES = 32;
 export const MAX_ROUTES = 500;
@@ -337,11 +344,11 @@ export function traefikContainerSpec(opts: { name: string; volume: string; role:
     '--serverstransport.forwardingtimeouts.responseheadertimeout=600s',
     '--log.level=INFO',
   ];
-  const PortBindings: Record<string, { HostPort: string }[]> = { [forward]: [{ HostPort: String(opts.ports.forward) }] };
+  const PortBindings: Record<string, ReturnType<typeof publishOn>> = { [forward]: publishOn(opts.ports.forward) };
   const ExposedPorts: Record<string, Record<string, never>> = { [forward]: {} };
   if (entry) {
-    PortBindings[web] = [{ HostPort: String(opts.ports.http) }];
-    PortBindings[websecure] = [{ HostPort: String(opts.ports.https) }];
+    PortBindings[web] = publishOn(opts.ports.http);
+    PortBindings[websecure] = publishOn(opts.ports.https);
     ExposedPorts[web] = {};
     ExposedPorts[websecure] = {};
   }

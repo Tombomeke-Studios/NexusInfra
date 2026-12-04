@@ -537,7 +537,8 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
 - **LAN only is by the connection's source address at the entry node**, never `X-Forwarded-For`. It relies on Docker
   keeping the client's address on a published port, which it does with its default iptables NAT.
   With `userland-proxy` forced or rootless Docker every client arrives as the Docker gateway — an
-  address inside the private ranges — and LAN only would let everyone through. New routes are LAN only
+  address inside the private ranges — and LAN only would let everyone through. IPv6 visitors always arrive
+  that way, so the proxy's ports are published on IPv4 only. New routes are LAN only
   unless an administrator unticks it.
 - **Headers that alias Traefik's** (`X_Forwarded_For` for `X-Forwarded-For`) are dropped
   (`aliasHeadersStrategy=delete`): PHP, nginx and CGI read them as the real one, so a client could

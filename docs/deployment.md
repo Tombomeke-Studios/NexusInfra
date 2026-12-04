@@ -133,7 +133,7 @@ others while an existing proxy still holds them) and `PROXY_FORWARD_PORT` (defau
 a proxy). The nodes must reach one another's forwarding port over the LAN; a node behind NAT (its agent
 dials in) cannot be reached by the entry nodes, so only it can answer for its own servers, and only as an
 entry node. Routes are LAN only unless unticked; what counts as the LAN is a setting of each entry node
-(the private ranges by default). HTTPS uses Traefik's self-signed certificate for now. Community edition
+(the private ranges by default). The proxy answers on IPv4 only, so give its domains an A record and no AAAA. HTTPS uses Traefik's self-signed certificate for now. Community edition
 only, and administrators only. What it does and does not trust: [security.md](security.md).
 
 The agent pulls `traefik:v3.8.0` the first time; a node without access to Docker Hub needs that image

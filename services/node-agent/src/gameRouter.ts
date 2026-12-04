@@ -3,7 +3,7 @@ import { readFileSync } from 'fs';
 import net from 'net';
 import { fileURLToPath } from 'url';
 import { readVarInt } from './query.js';
-import { PROXY_LABEL, PROXY_SPEC_LABEL, proxyAliasFor, type ProxyState } from './proxy.js';
+import { PROXY_LABEL, PROXY_SPEC_LABEL, proxyAliasFor, publishOn, type ProxyState } from './proxy.js';
 
 // Minecraft Java servers by domain: one port for all of them.
 //
@@ -231,7 +231,7 @@ export function gameRouterContainerSpec(opts: { name: string; volume: string; im
     Env: [],
     ExposedPorts: { [port]: {} },
     HostConfig: {
-      PortBindings: { [port]: [{ HostPort: String(opts.port) }] },
+      PortBindings: { [port]: publishOn(opts.port) },
       RestartPolicy: { Name: 'unless-stopped' },
       ReadonlyRootfs: true,
       CapDrop: ['ALL'],

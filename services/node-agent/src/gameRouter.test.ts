@@ -126,7 +126,7 @@ describe('the router itself', () => {
 describe('its container', () => {
   it('has no rights, no environment and only its own port', () => {
     const spec = gameRouterContainerSpec({ name: 'g', volume: 'v', image: 'sha256:x', port: 25565 });
-    expect(spec).toMatchObject({ User: '65534:65534', Env: [], HostConfig: { ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], PortBindings: { '25565/tcp': [{ HostPort: '25565' }] } } });
+    expect(spec).toMatchObject({ User: '65534:65534', Env: [], HostConfig: { ReadonlyRootfs: true, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], PortBindings: { '25565/tcp': [{ HostIp: '0.0.0.0', HostPort: '25565' }] } } });
     expect(spec.HostConfig.Mounts.map((m) => m.Source)).toEqual(['v']);
     expect(Object.keys(spec.Labels)).not.toContain('nexusinfra.managed');
   });
