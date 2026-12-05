@@ -47,13 +47,19 @@ services:
   orchestrator:
     build: { args: *hosted-build }
     environment: *finvault-broker
-    depends_on: !reset []
+    # Still after its migrations (#192); only the broker dependency goes.
+    depends_on: !override
+      orchestrator-migrate:
+        condition: service_completed_successfully
     extra_hosts: *host-gateway
 
   billing-bridge:
     build: { args: *hosted-build }
     environment: *finvault-broker
-    depends_on: !reset []
+    # Still after its migrations (#192); only the broker dependency goes.
+    depends_on: !override
+      billing-bridge-migrate:
+        condition: service_completed_successfully
     extra_hosts: *host-gateway
 
   gateway:

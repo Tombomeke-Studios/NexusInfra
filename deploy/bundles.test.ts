@@ -35,7 +35,9 @@ function containerNamesIn(file: string): string[] {
 describe('the development compose file', () => {
   it('builds every image for the edition NEXUS_EDITION names', () => {
     const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8').replace(/\r\n/g, '\n');
-    const builds = [...compose.matchAll(/^ {2}([a-z-]+):\n((?: {4}.*\n|\n)+)/gm)].filter(([, , body]) => /^ {4}build:/m.test(body));
+    // A `migrate` target only applies migrations and carries no edition stamp (#192).
+    const builds = [...compose.matchAll(/^ {2}([a-z-]+):\n((?: {4}.*\n|\n)+)/gm)]
+      .filter(([, , body]) => /^ {4}build:/m.test(body) && !/^ {6}target: migrate$/m.test(body));
     expect(builds.length).toBeGreaterThan(0);
     for (const [, service, body] of builds) {
       expect(body, `${service} is built without its edition`).toMatch(/^ {6}args:\n {8}NEXUS_EDITION: \$\{NEXUS_EDITION:-community\}$/m);
@@ -62,6 +64,13 @@ describe('the FinVault overlay', () => {
       expect(block, `${service} still waits for NexusInfra's own broker`).toMatch(/depends_on: !(reset|override)/);
     }
     expect(blockOf(overlay, 'rabbitmq')).toMatch(/profiles:/);
+    // Dropping our broker must not drop the migrations: a service that waits on
+    // its migrate job still does, or it starts on an unmigrated database (#192).
+    for (const [, service, body] of base.matchAll(/^ {2}([a-z-]+):\n((?: {4}.*\n|\n)+)/gm)) {
+      for (const [, job] of body.matchAll(/^ {6}([a-z-]+-migrate):$/gm)) {
+        expect(blockOf(overlay, service), `${service} no longer waits for ${job}`).toMatch(new RegExp(`${job}:\\n {8}condition: service_completed_successfully`));
+      }
+    }
     expect(overlay).toMatch(/RABBITMQ_URL: amqp:\/\/guest:guest@host\.docker\.internal:5672/);
   });
 
@@ -69,8 +78,9 @@ describe('the FinVault overlay', () => {
     const base = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8').replace(/\r\n/g, '\n');
     const overlay = readFileSync(join(ROOT, 'docker-compose.finvault.yml'), 'utf8').replace(/\r\n/g, '\n');
     const built = [...base.matchAll(/^ {2}([a-z-]+):\n((?: {4}.*\n|\n)+)/gm)]
-      .filter(([, , body]) => /^ {4}build:/m.test(body))
+      .filter(([, , body]) => /^ {4}build:/m.test(body) && !/^ {6}target: migrate$/m.test(body))
       .map(([, service]) => service);
+    expect(built.length).toBeGreaterThan(0);
     for (const service of built) {
       expect(overlay, `${service} is not built as hosted`).toMatch(new RegExp(`^ {2}${service}:\\n {4}build: \\{ args: \\*hosted-build \\}`, 'm'));
     }
