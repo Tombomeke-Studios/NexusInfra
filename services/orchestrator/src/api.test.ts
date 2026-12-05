@@ -341,6 +341,26 @@ describe('deployment API', () => {
       expect((await request(app).patch(`/deployments/${id}`).send({ secretEnvKeys: 'FLUXER_DOMAIN' })).status).toBe(400);
     });
 
+    it('stores how long the server gets to stop, and sends it with every start', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'chat', dockerImage: 'img', stopTimeoutSec: 130 });
+      expect(created.status).toBe(201);
+      expect(created.body.stopTimeoutSec).toBe(130);
+      const start = published.find((p) => p.key === 'infra.server.start');
+      expect((readPayload(start!.envelope.event) as Record<string, unknown>).stopTimeoutSec).toBe(130);
+
+      const id = created.body.id as string;
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 0 })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 601 })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: '45' })).body.stopTimeoutSec).toBe(45);
+      // Null goes back to Docker's default.
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: null })).body.stopTimeoutSec).toBeNull();
+      // Leaving it out leaves it alone.
+      await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 90 });
+      expect((await request(app).patch(`/deployments/${id}`).send({ name: 'renamed' })).body.stopTimeoutSec).toBe(90);
+      expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'img', stopTimeoutSec: 'soon' })).status).toBe(400);
+    });
+
     it('logs which variables changed, by name only', async () => {
       const id = await makeServer();
       await request(app).patch(`/deployments/${id}`).send({ env: { A: 'secret-value', B: 'other' } });

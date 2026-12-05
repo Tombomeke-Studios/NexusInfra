@@ -395,6 +395,7 @@ Request:
   "ports": { "8080": "80" },
   "env": {},
   "secretEnvKeys": [],
+  "stopTimeoutSec": 130,
   "type": "app",
   "autoRestart": true,
   "nodeId": "node-rack-1",
@@ -602,6 +603,13 @@ variable, the app's own defaults included, is the person's to edit, and new ones
 
 An environment edit also writes `env-updated` to the audit trail with the **names** added, changed
 and removed — never a value.
+
+`stopTimeoutSec` (create and edit): how long the server gets to shut down when stopped before Docker
+kills it — whole seconds from 1 to 600, or `null` for Docker's default of 10. The agent sets it as
+the container's `StopTimeout`, so it holds for every stop of that container (the stop control, an
+image update's recreate, a move) and applies from the server's **next start**, like the rest of the
+configuration. A server that writes data on the way out (a database, a game world, Fluxer at 130 s)
+can be killed mid-write by the default. `400` for anything else.
 
 For a server built from an egg with a heap (#308), the heap is **re-derived from the memory limit on
 every write unless the request names one**. So raising the memory limit raises the heap with it,

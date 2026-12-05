@@ -51,6 +51,11 @@ describe('startCommandFor', () => {
     });
   });
 
+  it('carries the stop timeout when the server has one, and nothing for Docker\'s default', () => {
+    expect(startCommandFor({ ...base, stopTimeoutSec: 130 }, 'dep-1', 'node-a').stopTimeoutSec).toBe(130);
+    expect(startCommandFor({ ...base, stopTimeoutSec: null }, 'dep-1', 'node-a')).not.toHaveProperty('stopTimeoutSec');
+  });
+
   it("keeps an imported server's mount — reconciliation used to drop it", () => {
     const cmd = startCommandFor({ ...base, type: 'minecraft-java', dataPath: '/srv/import/world' }, 'dep-1', 'node-a');
     expect(cmd.dataMount).toEqual({ hostPath: '/srv/import/world', containerPath: '/data' });

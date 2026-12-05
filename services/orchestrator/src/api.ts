@@ -1,5 +1,5 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, publishRabbitEvent, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
+import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, parseStopTimeout, publishRabbitEvent, STOP_TIMEOUT_MAX_SEC, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
 import { canExposeDatabases, generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
@@ -489,6 +489,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     return resolveAgentUrl(node, NODE_AGENT_URL);
   };
 
+  const STOP_TIMEOUT_ERROR = `stopTimeoutSec must be whole seconds from 1 to ${STOP_TIMEOUT_MAX_SEC}, or null for Docker's default`;
+
   // A server's detail with its environment as this caller may see it: values
   // with `server.edit`, otherwise only the names (envVars.ts). Also says which
   // variables a catalogue app keeps for itself, so the panel can lock them.
@@ -500,7 +502,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
   router.post('/deployments', async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database } = req.body ?? {};
     if (typeof name !== 'string' || !name) {
       return res.status(400).json({ error: 'name is required' });
     }
@@ -574,6 +576,10 @@ export function createApiRouter(deps: ApiDeps): Router {
         type: typeof type === 'string' ? type : 'generic',
       };
     }
+
+    // How long it gets to shut down when stopped (shared stopTimeout.ts).
+    const stopTimeout = stopTimeoutSec === undefined ? null : parseStopTimeout(stopTimeoutSec);
+    if (stopTimeout === undefined) return res.status(400).json({ error: STOP_TIMEOUT_ERROR });
 
     // Which variables the panel masks: the ones asked for, plus generated and
     // database passwords, which are secret whether anyone thought to say so.
@@ -706,6 +712,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       ports: spec.ports,
       env: spec.env,
       secretEnvKeys: secretKeys,
+      stopTimeoutSec: stopTimeout,
       resourceLimits: limits,
       autoRestart: Boolean(autoRestart),
       type: spec.type,
@@ -829,7 +836,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // silently restarted someone's server would be a worse surprise than one that
   // waits; the panel says the change lands on the next start.
   router.patch('/deployments/:id', requirePermission('server.edit'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, resourceLimits, autoRestart, eggValues, persistPaths } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths } = req.body ?? {};
     const patch: UpdateServerConfigInput = {};
 
     const existing = await repo.getDeploymentConfig(req.params.id);
@@ -884,6 +891,11 @@ export function createApiRouter(deps: ApiDeps): Router {
       const parsed = parsePersistPaths(persistPaths);
       if (!parsed.ok) return res.status(400).json({ error: parsed.error });
       patch.persistPaths = parsed.paths;
+    }
+    if (stopTimeoutSec !== undefined) {
+      const parsed = parseStopTimeout(stopTimeoutSec);
+      if (parsed === undefined) return res.status(400).json({ error: STOP_TIMEOUT_ERROR });
+      patch.stopTimeoutSec = parsed;
     }
     // Masked names follow the environment: one that is gone is no longer listed.
     if (secretEnvKeys !== undefined) {

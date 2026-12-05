@@ -457,6 +457,7 @@ export class InMemoryRepository implements Repository {
       dataPath: input.dataPath ?? null,
       persistPaths: input.persistPaths ?? [],
       secretEnvKeys: input.secretEnvKeys ?? [],
+      stopTimeoutSec: input.stopTimeoutSec ?? null,
       backupRetention: {},
       type: input.type ?? 'generic',
       createdAt: new Date().toISOString(),
@@ -548,6 +549,7 @@ export class InMemoryRepository implements Repository {
       autoRestart: config.autoRestart,
       persistPaths: config.persistPaths ?? [],
       secretEnvKeys: config.secretEnvKeys ?? [],
+      stopTimeoutSec: config.stopTimeoutSec ?? null,
       backupRetention: config.backupRetention ?? {},
     };
   }
@@ -584,6 +586,7 @@ export class InMemoryRepository implements Repository {
       autoRestart: patch.autoRestart ?? config.autoRestart,
       persistPaths: patch.persistPaths ?? config.persistPaths,
       secretEnvKeys: patch.secretEnvKeys ?? config.secretEnvKeys,
+      stopTimeoutSec: patch.stopTimeoutSec === undefined ? config.stopTimeoutSec : patch.stopTimeoutSec,
       backupRetention: patch.backupRetention ?? config.backupRetention,
     };
     this.configs.set(config.id, next);
