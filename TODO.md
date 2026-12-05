@@ -404,20 +404,20 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
 
 ### `feature/LS/env-editor` — environment variables as a real editor (and what deploying Fluxer showed)
-- [x] "Use this image" in *Add another image* reloaded the page and started the wizard over: the form sat inside the wizard's form, and a nested form's submit never reaches React 🐛 — `components/wizard/ImagePicker.tsx`
-- [x] Paste a whole image reference (`ghcr.io/org/app:tag`) into *Add another image* and the registry, image and tag fill themselves — `wizard.ts` `splitImageReference`
-- [x] Viewers see a server's variable names only, never the values 🔒 — `orchestrator/src/envVars.ts`, `withEnvFor` in `api.ts`
-- [x] Check variable names and values on create and edit
-- [x] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start — migration `20261205120000_add_secret_env_keys`
-- [x] Catalogue apps: their own variables locked, extra ones allowed
-- [x] Environment changes in the activity log (names only)
-- [x] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart* — `components/EnvEditor.tsx`, `envFile.ts`; the JSON textarea left Settings
-- [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down*
-- [x] Change an existing domain's container port and LAN only, instead of removing and adding it again — `PATCH /deployments/:id/routes/:routeId`, *Change* on the Domains card and in each row of the Proxy tab
-- [x] Domains card on a phone: the table wrapped a domain every few letters and pushed the delete button out of the card — now a list that folds onto two lines 🐛 — `components/ProxyCards.tsx`
-- [x] The "?" help bubbles opened half their width to the right and then jumped into place: the shared `pop` animation replaced their centring while it ran 🐛 — `components.css` `info-hint-pop`
-- [x] Servers table scrolled sideways at every width but ~700 px, and the page with it from 900–1280 px (its hidden "Actions" label escaped the table's scroll box): long image names cut with a title, columns dropped by width (container < 1400, limits and age < 1150, image < 860), icon-only actions on a phone 🐛 — `pages/Servers.tsx`, `.table-wrap { position: relative }`
-- [x] Administrators may use a port outside a node's range: the refusal says which ports (`code: port_outside_range`), and *Continue anyway* in the wizard, Settings and Move sends it again with `allowPortsOutsideRange`; logged per server, taken ports still refused (part of #520) — `portPool.ts`, `components/PortRangeOverride.ts`
+- [x] "Use this image" in *Add another image* reloaded the page and started the wizard over: the form sat inside the wizard's form, and a nested form's submit never reaches React 🐛 (#524) — `components/wizard/ImagePicker.tsx`
+- [x] Paste a whole image reference (`ghcr.io/org/app:tag`) into *Add another image* and the registry, image and tag fill themselves (#524) — `wizard.ts` `splitImageReference`
+- [x] Viewers see a server's variable names only, never the values 🔒 (#525) — `orchestrator/src/envVars.ts`, `withEnvFor` in `api.ts`
+- [x] Check variable names and values on create and edit (#525)
+- [x] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start — migration `20261205120000_add_secret_env_keys` (#525)
+- [x] Catalogue apps: their own variables locked, extra ones allowed (#525)
+- [x] Environment changes in the activity log (names only) (#525)
+- [x] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart* (#525) — `components/EnvEditor.tsx`, `envFile.ts`; the JSON textarea left Settings
+- [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down* (#526)
+- [x] Change an existing domain's container port and LAN only, instead of removing and adding it again (#527) — `PATCH /deployments/:id/routes/:routeId`, *Change* on the Domains card and in each row of the Proxy tab
+- [x] Domains card on a phone: the table wrapped a domain every few letters and pushed the delete button out of the card — now a list that folds onto two lines 🐛 (#527) — `components/ProxyCards.tsx`
+- [x] The "?" help bubbles opened half their width to the right and then jumped into place: the shared `pop` animation replaced their centring while it ran 🐛 (#529) — `components.css` `info-hint-pop`
+- [x] Servers table scrolled sideways at every width but ~700 px, and the page with it from 900–1280 px (its hidden "Actions" label escaped the table's scroll box): long image names cut with a title, columns dropped by width (container < 1400, limits and age < 1150, image < 860), icon-only actions on a phone 🐛 (#529) — `pages/Servers.tsx`, `.table-wrap { position: relative }`
+- [x] Administrators may use a port outside a node's range: the refusal says which ports (`code: port_outside_range`), and *Continue anyway* in the wizard, Settings and Move sends it again with `allowPortsOutsideRange`; logged per server, taken ports still refused (#528, part of #520) — `portPool.ts`, `components/PortRangeOverride.ts`
 
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
 - [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
