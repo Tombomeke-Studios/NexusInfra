@@ -1126,6 +1126,10 @@ export interface ProxyRoute {
   domain: string;
   containerPort: number;
   lanOnly: boolean;
+  /** The entry node port it answers on: 80 is HTTP, 443 HTTPS, any other port says which in `tls`. A Minecraft domain is stored on 80 and answers on its game port. */
+  entryPort: number;
+  /** Whether it speaks HTTPS on that port. */
+  tls: boolean;
   createdBy: string;
   createdAt: string;
 }
@@ -1142,7 +1146,7 @@ export interface ProxyAgentStatus {
   running: boolean;
   role: ProxyRole;
   /** What it publishes: an internal node only its forwarding port. */
-  ports: { forward: number; http?: number; https?: number } | null;
+  ports: { forward: number; http?: number; https?: number; /** The extra entry ports an entry node publishes. */ extra?: number[] } | null;
   routes: number | null;
   configuredPorts: { http: number; https: number; forward: number } | null;
   problem: string | null;
@@ -1196,8 +1200,12 @@ export interface ProxyOverviewRoute extends ProxyRoute {
   problem: string | null;
 }
 
-/** The whole cluster's reverse proxy at once — every node and every domain (administrators, community). */
-export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[] }> {
+/**
+ * The whole cluster's reverse proxy at once — every node and every route,
+ * sorted by domain, then entry port (administrators, community). `entryPorts`:
+ * the ports beside 80 and 443 the routes use, which every entry node opens.
+ */
+export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[]; entryPorts?: number[] }> {
   return request('/proxy');
 }
 
@@ -1205,6 +1213,8 @@ export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes
 export interface ServerRoutes {
   /** `game`: a Minecraft server's own port, so players join by it. `gamePortProblem`: why this domain cannot work. */
   routes: Array<ProxyRoute & { game?: boolean; gamePortProblem?: string | null }>;
+  /** The ports other servers hold on these same domains. */
+  elsewhere?: Array<{ domain: string; entryPort: number; serverName: string | null }>;
   node: { id: string; name: string; role: ProxyRole } | null;
   entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
   /** Why some or all entry nodes do not answer for them; null when every one does. */
@@ -1215,12 +1225,24 @@ export function listServerRoutes(id: string): Promise<ServerRoutes> {
   return request(`/deployments/${id}/routes`);
 }
 
-export function addServerRoute(id: string, route: { domain: string; containerPort: number; lanOnly: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+/**
+ * Without `entryPort`, a new domain: one route on :80 HTTP and one on :443
+ * HTTPS (a Minecraft domain gets one). With it, one more route for the domain
+ * on that port; `tls` only for a port other than 80 and 443.
+ */
+export function addServerRoute(
+  id: string,
+  route: { domain: string; containerPort: number; lanOnly: boolean; entryPort?: number; tls?: boolean },
+): Promise<{ route: ProxyRoute; routes?: ProxyRoute[]; sync: ProxySyncOutcome }> {
   return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
 }
 
-/** Change where an existing domain goes and who may use it; the domain itself stays. */
-export function updateServerRoute(id: string, routeId: string, change: { containerPort?: number; lanOnly?: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+/** Change where a route goes, who may use it, and its entry port and protocol; the domain itself stays. */
+export function updateServerRoute(
+  id: string,
+  routeId: string,
+  change: { containerPort?: number; lanOnly?: boolean; entryPort?: number; tls?: boolean },
+): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
   return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', body: JSON.stringify(change) });
 }
 

@@ -2,12 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ApiError,
-  addServerRoute,
-  getDeployment,
   getProxyOverview,
   listDeployments,
-  removeServerRoute,
-  updateServerRoute,
   setNodeProxy,
   type DeploymentView,
   type ProxyOverviewNode,
@@ -15,9 +11,17 @@ import {
   type ProxyRole,
 } from '../api';
 import { useEdition } from '../edition';
-import { ADDRESS_SOURCE_LABELS, PROXY_ROLE_LABELS, dnsTargets, normalizeDomain, parseRangesText, proxyStatusLine, syncProblem, tcpContainerPorts } from '../proxyView';
+import {
+  ADDRESS_SOURCE_LABELS,
+  PROXY_ROLE_LABELS,
+  dnsTargets,
+  parseRangesText,
+  proxyStatusLine,
+  routerPortsText,
+  syncProblem,
+} from '../proxyView';
 import { InfoHint } from '../components/InfoHint';
-import { useDialog } from '../components/Dialog';
+import { DomainGroups } from '../components/ProxyCards';
 import { useToast } from '../components/Toast';
 
 // The Proxy tab: the cluster's reverse proxy in one place — every node's part
@@ -94,9 +98,9 @@ export function Proxy() {
 
           <h2 style={{ fontSize: '1.05rem', margin: '26px 0 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
             Domains
-            {dns && <InfoHint label="Where to point DNS" text={`Point your domains' DNS — and your router's ports 80 and 443 — at ${dns}.`} />}
+            {dns && <InfoHint label="Where to point DNS" text={`Point your domains' DNS — and your router's ports ${routerPortsText(data.entryPorts)} — at ${dns}.`} />}
           </h2>
-          <DomainList routes={data.routes} nodes={data.nodes} onChanged={() => void load()} />
+          <DomainList routes={data.routes} entryPorts={data.entryPorts ?? []} onChanged={() => void load()} />
         </>
       )}
     </div>
@@ -247,188 +251,10 @@ export function ProxyNode({ node, onChanged }: { node: ProxyOverviewNode; onChan
   );
 }
 
-/** Every domain in the cluster, where it answers, and a form to add one to any server. */
-function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]; nodes: ProxyOverviewNode[]; onChanged: () => void }) {
-  const { toast } = useToast();
-  const { confirm } = useDialog();
-  const names = new Map(nodes.map((n) => [n.id, n.name]));
-  /** The route being changed, with the row's values. */
-  const [editing, setEditing] = useState<{ id: string; port: string; lanOnly: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const save = async (route: ProxyOverviewRoute) => {
-    if (!editing) return;
-    const containerPort = Number(editing.port);
-    if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535) {
-      toast('The container port is a number from 1 to 65535', 'error', 'Domains');
-      return;
-    }
-    const change = {
-      ...(containerPort !== route.containerPort ? { containerPort } : {}),
-      ...(editing.lanOnly !== route.lanOnly ? { lanOnly: editing.lanOnly } : {}),
-    };
-    if (!Object.keys(change).length) {
-      setEditing(null);
-      return;
-    }
-    setBusy(true);
-    try {
-      const r = await updateServerRoute(route.deploymentId, route.id, change);
-      const problem = syncProblem(r.sync);
-      toast(problem ?? `${r.route.domain} now goes to port ${r.route.containerPort}${r.route.lanOnly ? ' (LAN only)' : ''}`, problem ? 'error' : 'success', 'Domains');
-      setEditing(null);
-      onChanged();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not change the domain', 'error', 'Domains');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (route: ProxyOverviewRoute) => {
-    const ok = await confirm({
-      title: `Remove ${route.domain}?`,
-      message: 'The name stops reaching its server right away. The server itself is not touched.',
-      confirmLabel: 'Remove domain',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      const r = await removeServerRoute(route.deploymentId, route.id);
-      const problem = syncProblem(r.sync);
-      toast(problem ?? `${route.domain} removed`, problem ? 'error' : 'success', 'Domains');
-      onChanged();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not remove the domain', 'error', 'Domains');
-    }
-  };
-
-  return (
-    <div className="card" style={{ padding: '16px 18px' }}>
-      <AddDomain onAdded={onChanged} />
-      <div style={{ borderTop: '1px solid var(--color-border)', margin: '16px -18px 0', padding: '14px 18px 0' }} />
-      {routes.length === 0 ? (
-        <p className="subtle" style={{ margin: 0, fontSize: '.84rem' }}>
-          No domains yet.
-        </p>
-      ) : (
-        <div style={{ overflowX: 'auto' }}>
-          <table className="table" style={{ fontSize: '.84rem', minWidth: 720 }}>
-            <thead>
-              <tr>
-                <th>Domain</th>
-                <th>Server</th>
-                <th>Port</th>
-                <th>Who can reach it</th>
-                <th>Answered by</th>
-                {/* No .sr-only label here: positioned inside a table, it escapes the card on a phone (#369). */}
-                <th aria-label="Change or remove" />
-              </tr>
-            </thead>
-            <tbody>
-              {routes.map((r) => {
-                const edit = editing?.id === r.id ? editing : null;
-                return (
-                <tr key={r.id}>
-                  <td className="mono" style={{ overflowWrap: 'anywhere', minWidth: 160 }}>
-                    {r.game ? (
-                      r.domain
-                    ) : (
-                      <a href={`http://${r.domain}/`} target="_blank" rel="noreferrer noopener">
-                        {r.domain}
-                      </a>
-                    )}
-                  </td>
-                  <td>
-                    <Link to={`/servers/${r.deploymentId}`}>{r.serverName ?? r.deploymentId}</Link>
-                    {r.node && <div className="subtle" style={{ fontSize: '.78rem' }}>on {r.node.name}</div>}
-                  </td>
-                  <td className="mono">
-                    {edit ? (
-                      <input
-                        className="input mono"
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={edit.port}
-                        aria-label={`Container port of ${r.domain}`}
-                        autoFocus
-                        style={{ width: 100 }}
-                        onChange={(e) => setEditing({ ...edit, port: e.target.value })}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void save(r);
-                          if (e.key === 'Escape') setEditing(null);
-                        }}
-                      />
-                    ) : (
-                      r.containerPort
-                    )}
-                  </td>
-                  <td>
-                    {edit ? (
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
-                        <input type="checkbox" aria-label={`${r.domain} is LAN only`} checked={edit.lanOnly} onChange={(e) => setEditing({ ...edit, lanOnly: e.target.checked })} />
-                        LAN only
-                      </label>
-                    ) : r.lanOnly ? (
-                      <span className="badge badge--info">LAN only</span>
-                    ) : (
-                      <span className="badge badge--warning">Everyone</span>
-                    )}
-                  </td>
-                  <td>
-                    {r.entryNodeIds.length > 0 && <div>{r.entryNodeIds.map((id) => names.get(id) ?? id).join(', ')}</div>}
-                    {r.problem && (
-                      <div style={{ fontSize: '.78rem', color: 'var(--color-warning)' }}>
-                        {r.entryNodeIds.length ? 'Not everywhere: ' : 'Nothing answers: '}
-                        {r.problem}
-                      </div>
-                    )}
-                  </td>
-                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                    {edit ? (
-                      <>
-                        <button className="btn btn--primary btn--sm" type="button" disabled={busy || !edit.port} onClick={() => void save(r)}>
-                          {busy ? 'Saving…' : 'Save'}
-                        </button>{' '}
-                        <button className="btn btn--ghost btn--sm" type="button" onClick={() => setEditing(null)}>
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button className="btn btn--secondary btn--sm" type="button" aria-label={`Change ${r.domain}`} onClick={() => setEditing({ id: r.id, port: String(r.containerPort), lanOnly: r.lanOnly })}>
-                          Change
-                        </button>{' '}
-                        <button className="icon-btn" data-ripple aria-label={`Remove ${r.domain}`} onClick={() => void remove(r)}>
-                          🗑
-                        </button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Add a domain to any server: pick the server, then one of its ports. */
-function AddDomain({ onAdded }: { onAdded: () => void }) {
-  const { toast } = useToast();
+/** Every domain in the cluster, folded to its name; open, where each of its entry ports goes, with a + for another. */
+function DomainList({ routes, entryPorts, onChanged }: { routes: ProxyOverviewRoute[]; entryPorts: number[]; onChanged: () => void }) {
   const [servers, setServers] = useState<DeploymentView[] | null>(null);
   const [more, setMore] = useState(false);
-  const [serverId, setServerId] = useState('');
-  const [suggested, setSuggested] = useState<number[]>([]);
-  const [domain, setDomain] = useState('');
-  const [port, setPort] = useState('');
-  const [lanOnly, setLanOnly] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     void listDeployments({ limit: 200 })
@@ -440,96 +266,26 @@ function AddDomain({ onAdded }: { onAdded: () => void }) {
       .catch(() => setServers([]));
   }, []);
 
-  // The chosen server's TCP ports, as suggestions; the first one filled in.
-  useEffect(() => {
-    setSuggested([]);
-    if (!serverId) return;
-    let live = true;
-    void getDeployment(serverId)
-      .then((d) => {
-        if (!live) return;
-        const ports = tcpContainerPorts(d.ports);
-        setSuggested(ports);
-        setPort(ports[0] ? String(ports[0]) : '');
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [serverId]);
-
-  const add = async () => {
-    setError(null);
-    setBusy(true);
-    try {
-      const r = await addServerRoute(serverId, { domain, containerPort: Number(port), lanOnly });
-      const problem = syncProblem(r.sync);
-      toast(problem ?? `${r.route.domain} now goes to port ${r.route.containerPort}`, problem ? 'error' : 'success', 'Domains');
-      setDomain('');
-      onAdded();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not add the domain');
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  const types = new Map((servers ?? []).map((s) => [s.id, s.type]));
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void add();
-      }}
-      aria-label="Add a domain"
-    >
-      {error && (
-        <p role="alert" className="alert alert--error" style={{ margin: '0 0 12px' }}>
-          {error}
+    <div className="card" style={{ padding: '14px 18px' }}>
+      <DomainGroups
+        routes={routes}
+        portsInUse={entryPorts}
+        servers={servers ?? []}
+        isGame={(id, port) => types.get(id) === 'minecraft-java' && port === 25565}
+        onChanged={onChanged}
+      />
+      {routes.length === 0 && (
+        <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.84rem' }}>
+          No domains yet.
         </p>
       )}
-      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <label style={{ flex: '1 1 200px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Domain</span>
-          <input className="input" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="shop.example.com" autoComplete="off" spellCheck={false} aria-label="Domain" />
-        </label>
-        <label style={{ flex: '1 1 180px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Server</span>
-          <select className="input" value={serverId} onChange={(e) => setServerId(e.target.value)} aria-label="Server">
-            <option value="">{servers === null ? 'Loading…' : 'Choose a server'}</option>
-            {(servers ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>Container port</span>
-          <input className="input" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} list="proxy-add-ports" aria-label="Container port" style={{ width: 130 }} />
-          <datalist id="proxy-add-ports">
-            {suggested.map((p) => (
-              <option key={p} value={p} />
-            ))}
-          </datalist>
-        </label>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '.84rem', minHeight: 40 }}>
-          <input type="checkbox" checked={lanOnly} onChange={(e) => setLanOnly(e.target.checked)} />
-          LAN only
-        </label>
-        <button className="btn btn--primary btn--sm" data-ripple type="submit" disabled={busy || !normalizeDomain(domain) || !serverId || !port} style={{ minHeight: 40 }}>
-          {busy ? 'Adding…' : 'Add domain'}
-        </button>
-      </div>
       {more && (
         <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.8rem' }}>
           Only the first 200 servers are listed; add a domain to another one from its own Settings tab.
         </p>
       )}
-      {!lanOnly && (
-        <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.8rem' }}>
-          Anyone who can reach an entry node can open it — from the internet too, if a router forwards its ports.
-        </p>
-      )}
-    </form>
+    </div>
   );
 }

@@ -1842,3 +1842,221 @@ a.appbar__brand:focus-visible {
     grid-column: 1 / -1;
   }
 }
+
+/* Domain groups (ProxyCards.tsx DomainGroups, on the Proxy tab and a server's
+   Domains card): a domain folded to its name; open, one line per entry port —
+   server, entry port, container port, who may use it, actions — in columns. */
+.domain-groups__bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.domain-groups__add {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 260px;
+  max-width: 440px;
+  min-width: 0;
+}
+.domain-groups__add .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.domain-groups__filter {
+  flex: 0 1 220px;
+  margin-left: auto;
+}
+.domain-groups__note {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+}
+.domain-group {
+  border-top: 1px solid var(--color-border);
+}
+.domain-group:last-child {
+  border-bottom: 1px solid var(--color-border);
+}
+.domain-group__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 4px 0;
+  cursor: pointer;
+  list-style: none;
+}
+.domain-group__head::-webkit-details-marker {
+  display: none;
+}
+summary.domain-group__head::before {
+  content: '▸';
+  width: 1em;
+  color: var(--color-text-subtle, currentColor);
+}
+.domain-group[open] > summary.domain-group__head::before {
+  content: '▾';
+}
+.domain-group__head--new {
+  cursor: default;
+  padding-left: 1em;
+}
+.domain-group__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.domain-group__add {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.domain-group__add:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.domain-group__add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.domain-group__routes {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0 0 0 1em;
+}
+
+/* One route on one line. The columns are the same width in every group so
+   lines read down the page; .route--no-server (a server's own card) drops the
+   first one. */
+.route {
+  display: grid;
+  grid-template-columns: minmax(0, 9rem) 9.5rem 6rem auto minmax(0, 1fr) auto;
+  grid-template-areas: 'server entry to access . actions' 'note note note note note note';
+  align-items: center;
+  column-gap: 12px;
+  min-height: 36px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 0.86rem;
+}
+.route--no-server {
+  grid-template-columns: 9.5rem 6rem auto minmax(0, 1fr) auto;
+  grid-template-areas: 'entry to access . actions' 'note note note note note';
+}
+.route:hover,
+.route--form {
+  background: var(--color-surface-2);
+}
+.route--form {
+  padding-block: 6px;
+}
+.route__server {
+  grid-area: server;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.route__entry {
+  grid-area: entry;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.route__to {
+  grid-area: to;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.route__access {
+  grid-area: access;
+  min-width: 0;
+}
+.route__lan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.route__actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.route__actions .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+.route__note {
+  grid-area: note;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+  font-size: 0.78rem;
+  color: var(--color-text-subtle, inherit);
+}
+.route__warn {
+  color: var(--color-warning);
+}
+.route__error {
+  color: var(--color-danger, var(--color-warning));
+}
+.route .input {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 0.84rem;
+}
+.route__num {
+  width: 4.4rem;
+}
+.route__proto {
+  width: auto;
+}
+.route__server select {
+  width: 100%;
+}
+@media (max-width: 560px) {
+  .route {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: 'server server server actions' 'entry to access access' 'note note note note';
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .route--no-server {
+    grid-template-areas: 'entry to access actions' 'note note note note';
+  }
+  .route--form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  .route--form .route__server {
+    flex-basis: 100%;
+  }
+  .route--form .route__note {
+    flex-basis: 100%;
+  }
+  .domain-groups__filter {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+}

@@ -1,5 +1,68 @@
 import { describe, it, expect } from 'vitest';
-import { dnsTargets, normalizeDomain, parseRangesText, proxyStatusLine, syncProblem, tcpContainerPorts } from './proxyView';
+import {
+  dnsTargets,
+  entryPortProblem,
+  entryPortUrl,
+  entryText,
+  fixedTls,
+  groupByDomain,
+  normalizeDomain,
+  parseRangesText,
+  portsTaken,
+  proxyStatusLine,
+  routeLabel,
+  routerPortsText,
+  suggestEntryPort,
+  syncProblem,
+  tcpContainerPorts,
+} from './proxyView';
+
+describe('entry ports', () => {
+  it('fixes what 80 and 443 speak, and leaves any other port to the row', () => {
+    expect(fixedTls(80)).toBe(false);
+    expect(fixedTls(443)).toBe(true);
+    expect(fixedTls(9000)).toBeNull();
+  });
+  it('says a route\'s port and protocol', () => {
+    expect(entryText({ entryPort: 443, tls: true })).toBe(':443 HTTPS');
+    expect(entryText({ entryPort: 9000, tls: false })).toBe(':9000 HTTP');
+  });
+  it('lists the ports a router forwards: 80, 443 and the ones the routes use', () => {
+    expect(routerPortsText([9443, 9000])).toBe('80, 443, 9000 and 9443');
+    expect(routerPortsText([])).toBe('80 and 443');
+    expect(routerPortsText(undefined)).toBe('80 and 443');
+  });
+  it('groups routes by domain, keeping their order', () => {
+    const a = { id: '1', domain: 'a.example.com' };
+    const b = { id: '2', domain: 'b.example.com' };
+    const a2 = { id: '3', domain: 'a.example.com' };
+    expect(groupByDomain([a, a2, b])).toEqual([{ domain: 'a.example.com', routes: [a, a2] }, { domain: 'b.example.com', routes: [b] }]);
+  });
+  it('knows which ports a domain already goes somewhere on, apart from the route being changed', () => {
+    const routes = [
+      { id: '1', domain: 'a.example.com', entryPort: 443 },
+      { id: '2', domain: 'a.example.com', entryPort: 80 },
+      { id: '3', domain: 'a.example.com', entryPort: 9000 },
+      { domain: 'a.example.com', entryPort: 9000 },
+      { id: '4', domain: 'b.example.com', entryPort: 80 },
+    ];
+    expect(portsTaken(routes, ' A.example.com ')).toEqual([80, 443, 9000]);
+    expect(portsTaken(routes, 'a.example.com', '1')).toEqual([80, 9000]);
+    expect(portsTaken(routes, 'c.example.com')).toEqual([]);
+  });
+  it('checks a typed entry port: a port number this domain is not on yet', () => {
+    expect(entryPortProblem('9000', [80, 443])).toBeNull();
+    expect(entryPortProblem('443', [80, 443])).toBe('This domain already answers on :443');
+    expect(entryPortProblem('', [])).toMatch(/1 to 65535/);
+    expect(entryPortProblem('70000', [])).toMatch(/1 to 65535/);
+    expect(entryPortProblem('80.5', [])).toMatch(/1 to 65535/);
+  });
+  it('suggests a free port for the next row', () => {
+    expect(suggestEntryPort([80, 443])).toBe(8080);
+    expect(suggestEntryPort([80, 443, 8080])).toBe(8443);
+    expect(suggestEntryPort([8080, 8443, 9000, 9443, 9001])).toBe(9002);
+  });
+});
 
 describe('tcpContainerPorts', () => {
   it('lists the container side of TCP mappings, once each, in order', () => {
@@ -39,6 +102,9 @@ describe('proxyStatusLine', () => {
 
   it('says where a running entry node listens', () => {
     expect(proxyStatusLine({ role: 'entry', agent: { reachable: true, status: status() } })).toEqual({ tone: 'ok', text: 'Running on ports 80 (HTTP) and 443 (HTTPS) · forwarding on 8480' });
+    expect(proxyStatusLine({ role: 'entry', agent: { reachable: true, status: status({ ports: { http: 80, https: 443, forward: 8480, extra: [9000, 9443] } }) } }).text).toBe(
+      'Running on ports 80 (HTTP) and 443 (HTTPS), and 9000, 9443 · forwarding on 8480'
+    );
   });
   it('gives an internal node only its forwarding port', () => {
     expect(proxyStatusLine({ role: 'internal', agent: { reachable: true, status: status({ role: 'internal', ports: { forward: 8480 } }) } })).toEqual({ tone: 'ok', text: 'Running · forwarding on 8480' });
@@ -84,5 +150,18 @@ describe('syncProblem', () => {
         ],
       })
     ).toBe('Saved, but box did not take it: port 80 is taken; nas did not take it: timeout. It is tried again within five minutes.');
+  });
+});
+
+describe('route names and links', () => {
+  it('names a website route by its domain and entry port, a Minecraft one by its domain', () => {
+    expect(routeLabel({ domain: 'a.example.com', entryPort: 443, tls: true })).toBe('a.example.com on :443 HTTPS');
+    expect(routeLabel({ domain: 'mc.example.com', entryPort: 80, tls: false, game: true })).toBe('mc.example.com');
+  });
+  it('links to each entry port, without the port where the scheme implies it', () => {
+    expect(entryPortUrl('a.example.com', 80, false)).toBe('http://a.example.com/');
+    expect(entryPortUrl('a.example.com', 443, true)).toBe('https://a.example.com/');
+    expect(entryPortUrl('a.example.com', 9000, false)).toBe('http://a.example.com:9000/');
+    expect(entryPortUrl('a.example.com', 9443, true)).toBe('https://a.example.com:9443/');
   });
 });

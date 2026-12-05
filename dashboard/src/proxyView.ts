@@ -62,7 +62,8 @@ export function proxyStatusLine(proxy: Pick<NodeProxy, 'role' | 'agent'>): { ton
   const forward = s.ports ? ` · forwarding on ${s.ports.forward}` : '';
   if (proxy.role === 'entry') {
     const web = s.ports?.http && s.ports.https ? ` on ports ${s.ports.http} (HTTP) and ${s.ports.https} (HTTPS)` : '';
-    return { tone: 'ok', text: `Running${web}${forward}` };
+    const extra = s.ports?.extra?.length ? `, and ${s.ports.extra.join(', ')}` : '';
+    return { tone: 'ok', text: `Running${web}${extra}${forward}` };
   }
   return { tone: 'ok', text: `Running${forward}` };
 }
@@ -78,6 +79,64 @@ export const ADDRESS_SOURCE_LABELS: Record<'set' | 'agent-link' | 'machine', str
 export function dnsTargets(entryNodes: Array<Pick<ProxyEntryNode, 'address'> & { serves?: boolean }>): string | null {
   const addresses = entryNodes.filter((n) => n.serves !== false && n.address).map((n) => n.address as string);
   return addresses.length ? addresses.join(' or ') : null;
+}
+
+/** The protocol a port must speak, or null when it may be either: 80 is HTTP, 443 HTTPS. */
+export function fixedTls(port: number): boolean | null {
+  return port === 80 ? false : port === 443 ? true : null;
+}
+
+/** ":443 HTTPS", ":80 HTTP". */
+export const entryText = (route: { entryPort: number; tls: boolean }): string => `:${route.entryPort} ${route.tls ? 'HTTPS' : 'HTTP'}`;
+
+/** "80, 443 and 9000": the ports a router forwards to the entry nodes. */
+export function routerPortsText(extra: number[] | undefined): string {
+  const ports = [80, 443, ...[...(extra ?? [])].sort((a, b) => a - b)].map(String);
+  return `${ports.slice(0, -1).join(', ')} and ${ports[ports.length - 1]}`;
+}
+
+/** How a route is named on a button: its domain and, for a website, its entry port. */
+export function routeLabel(route: { domain: string; entryPort: number; tls: boolean; game?: boolean }): string {
+  return route.game ? route.domain : `${route.domain} on ${entryText(route)}`;
+}
+
+/**
+ * Whether a typed entry port is one a new row may use, or why not: a number,
+ * and not a port this domain already goes somewhere on. The API checks the rest.
+ */
+export function entryPortProblem(raw: string, taken: number[]): string | null {
+  const port = Number(raw);
+  if (!raw.trim() || !Number.isInteger(port) || port < 1 || port > 65535) return 'Type a port from 1 to 65535';
+  if (taken.includes(port)) return `This domain already answers on :${port}`;
+  return null;
+}
+
+/** The address a domain answers at on one entry port, for a link: 80 and 443 need no port in the URL. */
+export function entryPortUrl(domain: string, port: number, tls: boolean): string {
+  const scheme = tls ? 'https' : 'http';
+  const standard = (tls && port === 443) || (!tls && port === 80);
+  return `${scheme}://${domain}${standard ? '' : `:${port}`}/`;
+}
+
+/** Routes grouped by domain, in the order given (the API sorts by domain, then entry port). */
+export function groupByDomain<T extends { domain: string }>(routes: T[]): { domain: string; routes: T[] }[] {
+  const groups = new Map<string, T[]>();
+  for (const r of routes) groups.set(r.domain, [...(groups.get(r.domain) ?? []), r]);
+  return [...groups].map(([domain, list]) => ({ domain, routes: list }));
+}
+
+/** The entry ports a domain already goes somewhere on, apart from one route of it. */
+export function portsTaken(routes: Array<{ id?: string; domain: string; entryPort: number }>, domain: string, exceptId?: string): number[] {
+  const name = normalizeDomain(domain);
+  return [...new Set(routes.filter((r) => r.domain === name && (exceptId === undefined || r.id !== exceptId)).map((r) => r.entryPort))].sort((a, b) => a - b);
+}
+
+/** A port to suggest for a domain's next row: the first of 8080, 8443, 9000… it does not answer on yet. */
+export function suggestEntryPort(taken: number[]): number {
+  for (const p of [8080, 8443, 9000, 9443]) if (!taken.includes(p)) return p;
+  let p = 9001;
+  while (taken.includes(p)) p++;
+  return p;
 }
 
 /** A save that worked here but not on every node: what to tell the administrator, or null when there is nothing to add. */

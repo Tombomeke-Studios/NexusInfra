@@ -107,6 +107,14 @@ Working checklist and roadmap, grouped per branch. Conventions and the iteration
 
 ## Backlog
 
+### `feature/LS/proxy-entry-ports` — a domain on ports of your choosing (issues at PR time)
+
+- [x] A route is one entry port of a domain, HTTP or HTTPS per route (80 always HTTP, 443 always HTTPS); a new domain gets :80 HTTP and :443 HTTPS, both or neither; a domain may go to different servers on different ports, once per port — migration `20261206120000_add_proxy_entry_ports` splits each existing route into those two, `domainConflict` in `orchestrator/src/proxyRoutes.ts`
+- [x] The ports beside 80 and 443 are worked out from the routes (at most 20) and opened on every entry node; a port no route used yet is refused when the forwarding or game port or anything on an entry node holds it — `extraEntryPorts`, `newPortProblem`, `entryPortBusy`
+- [x] Agent: a router per route with its own TLS, mixed HTTP and HTTPS on one entry point, extra ports published on entry nodes only, and forwarding carries the entry port (`X-Nexusinfra-Entry`, set by the entry node, stripped by the internal node); a route from an older orchestrator is read as :80 HTTP + :443 HTTPS — `node-agent/src/proxy.ts`
+- [x] Proxy tab and a server's Domains card: adding a domain asks its name only; domains folded to their name, open one line per route (server, entry port and protocol, container port, LAN only) sorted by server, a **+** beside the name for another entry port, each line changed in place or removed; the Proxy tab filters by server — `components/ProxyCards.tsx` (`DomainGroups`), `pages/Proxy.tsx`, `proxyView.ts`
+- [ ] Later: raw TCP/UDP forwarding on an entry port (no Host header to route by — out of scope here)
+
 ### `feature/finvault-compose` — run NexusInfra beside FinVault from source
 
 - [x] The development compose builds every image as community, so a hosted stack exits at start (#427) 🐛
