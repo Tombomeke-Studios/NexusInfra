@@ -394,6 +394,8 @@ Request:
   "dockerImage": "nginx",
   "ports": { "8080": "80" },
   "env": {},
+  "secretEnvKeys": [],
+  "stopTimeoutSec": 130,
   "type": "app",
   "autoRestart": true,
   "nodeId": "node-rack-1",
@@ -562,6 +564,12 @@ A single deployment with its full `events` audit trail **and the runtime configu
 with** — `ports`, `env`, `resourceLimits` and `autoRestart` — which the panel's Network and Startup
 tabs render. `404` if unknown (also when the caller has no access, so ids cannot be probed).
 
+The environment's **values go only to who may change them** (`server.edit`). Everyone gets
+`envKeys` (the names, in order) and `secretEnvKeys` (the names the panel masks); `env` itself is left
+out for a viewer or operator, because a generated database password is no business of someone the
+server was shared with to watch. `lockedEnvKeys` names the variables a catalogue app keeps for itself
+(below). The same shape answers a create and an edit.
+
 ### `GET /placement`
 
 Which node an automatically-placed server would land on right now → `{ "nodeId": "node-a" }`, or
@@ -578,6 +586,30 @@ Change an existing server's configuration (#220). Body may carry any of `name`, 
 `ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324); **an omitted field is left alone**, so a partial
 edit never blanks the rest. Requires `server.edit` (server admin and up — an operator may run a
 server but not redefine it).
+
+`env` is checked on create and on edit: at most 200 variables; names are letters, digits, `_` and
+`.`, not starting with a digit (at most 128 characters); values are text (a number or boolean is taken
+as its text), without a NUL, at most 32 KB. `400` names the first variable that fails.
+
+`secretEnvKeys` (a list of names) says which values the panel masks. Names not in the environment
+are dropped; a variable that is removed leaves the list on its own. A new server starts with its
+generated passwords (an egg's `generate: 'password'` variables, a catalogue app's secrets) and its
+database password already in it. It is a display hint — who sees values at all is decided above.
+
+A **catalogue app's** generated secrets and the database variables it was made with are locked
+(`lockedEnvKeys`): an edit that changes or removes one is `400`. Changing them would not change the
+database, whose password was set on its first start — only break the connection. Every other
+variable, the app's own defaults included, is the person's to edit, and new ones may be added.
+
+An environment edit also writes `env-updated` to the audit trail with the **names** added, changed
+and removed — never a value.
+
+`stopTimeoutSec` (create and edit): how long the server gets to shut down when stopped before Docker
+kills it — whole seconds from 1 to 600, or `null` for Docker's default of 10. The agent sets it as
+the container's `StopTimeout`, so it holds for every stop of that container (the stop control, an
+image update's recreate, a move) and applies from the server's **next start**, like the rest of the
+configuration. A server that writes data on the way out (a database, a game world, Fluxer at 130 s)
+can be killed mid-write by the default. `400` for anything else.
 
 For a server built from an egg with a heap (#308), the heap is **re-derived from the memory limit on
 every write unless the request names one**. So raising the memory limit raises the heap with it,
@@ -657,6 +689,16 @@ host port written as **`auto`** — `{ "ports": { "auto": "25565" } }` — takes
 the range (`409` when the range is full). Without a range, any free port may be named and `auto` is
 refused.
 
+**Outside the range anyway (#520).** A refusal for the range alone says which ports, so a client can
+offer to continue: `400 { error: "ports 7881, 7882 are outside this node's port range 8000–8050",
+code: "port_outside_range", ports: [7881, 7882] }` (`409` with the same `code` from a migration). A
+**platform administrator** may send the same request again with `allowPortsOutsideRange: true` — on
+`POST /deployments`, `PATCH /deployments/:id` and `POST /deployments/:id/migrate` — and the ports are
+taken; anyone else gets `403`. Only the range is skipped: a port another server or container holds
+stays `409`, and is said before the range. Each port let through is logged on the server
+(`ports-outside-range`: *"port 7881 is outside node-local's port range 8000–8050, allowed by Liam"*).
+`auto` always picks inside the range.
+
 | Method + path | Purpose |
 |---|---|
 | `PATCH /nodes/:id/ports` | Platform admin. `{ range: { start, end } }`, or `{ range: null }` to remove it. Existing ports outside a new range are **kept**, not renumbered; the answer says how many (`outsideRange`). |
@@ -668,7 +710,7 @@ are recorded once at orchestrator start; of two old servers already sharing a po
 
 ### `POST /deployments/:id/migrate`
 
-Move a **stopped** server to another node (#234) — body `{ nodeId }`. **Platform administrators only**:
+Move a **stopped** server to another node (#234) — body `{ nodeId, allowPortsOutsideRange? }` (see *Host ports*). **Platform administrators only**:
 it moves data between machines, which is fleet management rather than a server role's call.
 
 Answers `202 { status: "migrating" }` once the move is validated, and runs in the background (a
@@ -799,6 +841,7 @@ agent starts, and when a routed server starts somewhere.
 | `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` overrides the detected address with the node's own LAN IP (not `0.0.0.0`); `null` goes back to detecting it. No address is needed to set a role; two nodes cannot share a typed one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
 | `GET /deployments/:id/routes` | `{ routes: [{ …route, game, gamePortProblem }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
 | `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already; `400` for a game's own port, except Minecraft Java's, which players then join by that name (a game's other ports are fine). A route is kept whether or not anything can answer for it yet |
+| `PATCH /deployments/:id/routes/:routeId` | Body `{ containerPort?, lanOnly?: boolean }` (at least one) → `{ route, sync }`. The domain cannot be changed — another name is a new route (`400`). `400` for a game's own port, as on create; `404` for a route of another server. The change goes in the activity log (`fluxer.example.com: port 80 → 8080, now open to everyone`) |
 | `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
 
 A LAN-only route answers only connections **from** an address in the entry node's LAN ranges (the

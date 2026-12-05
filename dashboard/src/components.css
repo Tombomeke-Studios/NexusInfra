@@ -391,7 +391,20 @@
   text-align: left;
   white-space: normal;
   pointer-events: none;
-  animation: pop 140ms var(--ease-out);
+  /* Its own keyframes: the shared `pop` animates `transform`, which replaced
+     the translateX(-50%) above while it ran — the bubble appeared half its
+     width to the right, then jumped to its place. */
+  animation: info-hint-pop 140ms var(--ease-out);
+}
+@keyframes info-hint-pop {
+  from {
+    transform: translateX(-50%) scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) scale(1);
+    opacity: 1;
+  }
 }
 
 /* ── First-run intro tour ───────────────────────────────────────────────── */
@@ -565,7 +578,47 @@
     display: none;
   }
 }
+/* Columns that need more room still: Servers hides its image below 860 px, its
+   limits and age below 1150 px and its container id below 1400 px — the server's page has them. */
+@media (max-width: 860px) {
+  .md-only {
+    display: none;
+  }
+}
+@media (max-width: 1150px) {
+  .lg-only {
+    display: none;
+  }
+}
+@media (max-width: 1400px) {
+  .xwide-only {
+    display: none;
+  }
+}
+/* A long image reference (ghcr.io/org/app:2026.1204.133614) is cut, not the
+   table widened: the whole name is its title, and on the server's page. */
+.server-image {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* On a phone the server actions are their icons; each button keeps its name. */
+@media (max-width: 700px) {
+  .server-actions .btn__label {
+    display: none;
+  }
+  .server-actions {
+    gap: var(--space-1);
+  }
+  .server-actions .btn {
+    padding-inline: 7px;
+  }
+}
 .table-wrap {
+  /* The box absolutely positioned content (a .sr-only header label) is placed
+     in, so it is clipped by this scroll box rather than stretching the page. */
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -599,6 +652,13 @@
 }
 .table tbody tr:hover {
   background: var(--color-surface-2);
+}
+/* After the padding above, so it wins: a phone has room for the cells, not for 16 px of padding on both sides of each. */
+@media (max-width: 700px) {
+  .table thead th,
+  .table tbody td {
+    padding-inline: var(--space-2);
+  }
 }
 
 /* ── Range slider (resource limits) ─────────────────────────────────────── */
@@ -1649,3 +1709,136 @@ a.appbar__brand:focus-visible {
 .wz-review > .k { color: var(--color-text-subtle); font-size: .8rem; }
 .wz-review > span { display: flex; gap: 8px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .wz-review { grid-template-columns: 84px minmax(0, 1fr) auto; } }
+
+/* Environment variables editor (EnvEditor.tsx) */
+.env-editor__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.env-editor__line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 36px 36px 36px;
+  gap: 8px;
+  align-items: center;
+}
+.env-editor__line > .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+.env-editor__line > input[readonly] {
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+}
+.env-editor .icon-btn.is-active {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.env-editor__managed {
+  grid-column: span 2;
+  justify-self: start;
+  white-space: nowrap;
+}
+.env-editor__problem {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--color-danger);
+}
+.env-editor__empty {
+  margin: 0 0 10px;
+  font-size: 0.86rem;
+}
+.env-editor__text {
+  width: 100%;
+  resize: vertical;
+}
+.env-editor__notes {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+.env-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+@media (max-width: 560px) {
+  /* Name on its own line; value and buttons under it. A rule between variables. */
+  .env-editor__rows {
+    gap: 12px;
+  }
+  .env-editor__row + .env-editor__row {
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+  .env-editor__line {
+    grid-template-columns: minmax(0, 1fr) 36px 36px 36px;
+  }
+  .env-editor__line > input:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* A server's domains (ProxyCards.tsx): domain, port and reach, actions on one
+   line; on a phone the domain gets a line of its own. */
+.domain-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  font-size: 0.84rem;
+}
+.domain-list__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.domain-list__item:first-child {
+  border-top: 1px solid var(--color-border);
+}
+.domain-list__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.domain-list__meta,
+.domain-list__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.domain-list__edit {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.domain-list__port .input {
+  width: 120px;
+}
+.domain-list__lan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+.domain-list__warn {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.8rem;
+}
+@media (max-width: 560px) {
+  .domain-list__item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .domain-list__name,
+  .domain-list__edit {
+    grid-column: 1 / -1;
+  }
+}

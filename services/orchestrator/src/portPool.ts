@@ -33,8 +33,23 @@ function asPort(key: string): number | null {
   return n >= 1 && n <= 65535 ? n : null;
 }
 
-/** 400 for a request that could never work, 409 for one that collides with what is there. */
-export type PortPlan = { ok: true; ports: Record<string, string>; hostPorts: number[] } | { ok: false; status: 400 | 409; error: string };
+/** The refusal an administrator may override (`allowOutsideRange`): the panel offers "Continue anyway" on it. */
+export const PORT_OUTSIDE_RANGE = 'port_outside_range';
+
+/**
+ * 400 for a request that could never work, 409 for one that collides with what
+ * is there. `outsideRange`: explicit ports let through outside the node's range,
+ * for the activity log. A refusal for the range alone carries `code` and the ports.
+ */
+export type PortPlan =
+  | { ok: true; ports: Record<string, string>; hostPorts: number[]; outsideRange: number[] }
+  | { ok: false; status: 400 | 409; error: string; code?: typeof PORT_OUTSIDE_RANGE; ports?: number[] };
+
+/** "port 7881 is", "ports 7881, 7882 are" — outside a range. */
+export function outsideRangeError(ports: number[], range: PortRange): string {
+  const which = ports.length === 1 ? `port ${ports[0]} is` : `ports ${ports.join(', ')} are`;
+  return `${which} outside this node's port range ${range.start}–${range.end}`;
+}
 
 /**
  * Resolve a server's port map on one node: `auto` becomes a free port from the
@@ -43,8 +58,12 @@ export type PortPlan = { ok: true; ports: Record<string, string>; hostPorts: num
  * as taken, and not against a pool set after it took them, which keeps them
  * (`PATCH /nodes/:id/ports`); otherwise any later edit of the server, even of
  * its description, was refused for a port it already had.
+ *
+ * `allowOutsideRange` (administrators only, the API decides) lets an explicit
+ * port outside the range through — never one that is taken, and never for
+ * `auto`, which only ever picks from the range (#520).
  */
-export function planPorts(input: { ports: Record<string, string>; range: PortRange | null; taken: TakenPorts; self?: string }): PortPlan {
+export function planPorts(input: { ports: Record<string, string>; range: PortRange | null; taken: TakenPorts; self?: string; allowOutsideRange?: boolean }): PortPlan {
   const { range, taken, self } = input;
   const isFree = (port: number, chosen: Set<number>) => {
     const holder = taken.get(port);
@@ -53,6 +72,7 @@ export function planPorts(input: { ports: Record<string, string>; range: PortRan
 
   const chosen = new Set<number>();
   const resolved: Record<string, string> = {};
+  const outside: number[] = [];
 
   // Explicit ports first, so an `auto` never takes a number the same request names.
   const entries = Object.entries(input.ports ?? {});
@@ -61,13 +81,17 @@ export function planPorts(input: { ports: Record<string, string>; range: PortRan
     const port = asPort(key);
     if (port === null) return { ok: false, status: 400, error: `${key} is not a port — use a number from 1 to 65535, or "auto"` };
     const held = self !== undefined && taken.get(port)?.deploymentId === self;
-    if (range && !held && (port < range.start || port > range.end)) {
-      return { ok: false, status: 400, error: `port ${port} is outside this node's port range ${range.start}–${range.end}` };
-    }
+    // Collected rather than refused at once, so the refusal names every one —
+    // and a port that is taken is refused for that, which no override helps.
+    if (range && !held && (port < range.start || port > range.end)) outside.push(port);
     const holder = taken.get(port);
     if (holder && holder.deploymentId !== self) return { ok: false, status: 409, error: `port ${port} is already used by ${holder.name} on this node` };
     chosen.add(port);
     resolved[String(port)] = containerPort;
+  }
+
+  if (outside.length && range && !input.allowOutsideRange) {
+    return { ok: false, status: 400, error: outsideRangeError(outside, range), code: PORT_OUTSIDE_RANGE, ports: outside };
   }
 
   for (const [key, containerPort] of entries) {
@@ -85,7 +109,7 @@ export function planPorts(input: { ports: Record<string, string>; range: PortRan
     resolved[String(found)] = containerPort;
   }
 
-  return { ok: true, ports: resolved, hostPorts: [...chosen] };
+  return { ok: true, ports: resolved, hostPorts: [...chosen], outsideRange: outside };
 }
 
 export function parsePortRange(value: unknown): { ok: true; range: PortRange | null } | { ok: false; error: string } {

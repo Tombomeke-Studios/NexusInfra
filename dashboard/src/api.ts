@@ -100,8 +100,19 @@ export interface DeploymentDetail extends DeploymentView {
   events: DeploymentEvent[];
   /** Host port → container port, as configured at creation (#217). */
   ports: Record<string, string>;
-  /** The server's own environment variables (#218). */
-  env: Record<string, string>;
+  /**
+   * The server's own environment variables (#218) — **only for who may edit the
+   * server** (`server.edit`); everyone else gets `envKeys` alone.
+   */
+  env?: Record<string, string>;
+  /** The variables' names, for everyone who can see the server. Absent on older responses. */
+  envKeys?: string[];
+  /** Names whose values the panel masks. */
+  secretEnvKeys?: string[];
+  /** Variables a catalogue app keeps for itself: shown, not editable. */
+  lockedEnvKeys?: string[];
+  /** Seconds it gets to shut down when stopped; null or absent = Docker's 10. */
+  stopTimeoutSec?: number | null;
   resourceLimits: ResourceLimits;
   autoRestart: boolean;
   /**
@@ -273,7 +284,11 @@ export type CreateDeploymentInput = CreateDeploymentBase &
 interface CreateDeploymentBase {
   name: string;
   ports?: Record<string, string>;
+  /** An administrator's "Continue anyway" for ports outside the node's range (#520); refused (403) for anyone else. */
+  allowPortsOutsideRange?: boolean;
   env?: Record<string, string>;
+  /** Which of `env` the panel masks; generated passwords are added by the API. */
+  secretEnvKeys?: string[];
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   type?: string;
@@ -981,11 +996,17 @@ export function listDeploymentEvents(id: string, opts: { limit?: number; offset?
 
 export interface UpdateDeploymentInput {
   name?: string;
+  /** An administrator's "Continue anyway" for ports outside the node's range (#520); refused (403) for anyone else. */
+  allowPortsOutsideRange?: boolean;
   /** Edit an egg server through its own variables (#272), validated server-side. */
   eggValues?: Record<string, string>;
   dockerImage?: string;
   ports?: Record<string, string>;
   env?: Record<string, string>;
+  /** Which variables to mask; omitted keeps the stored marks for the names still there. */
+  secretEnvKeys?: string[];
+  /** Seconds to shut down when stopped (1–600); null = Docker's default. */
+  stopTimeoutSec?: number | null;
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];
@@ -1071,8 +1092,8 @@ export function updateImage(id: string): Promise<{ status: string; recreate: boo
  * Platform administrators only. Answers once the move is accepted; progress is
  * in the server's activity.
  */
-export function migrateDeployment(id: string, nodeId: string): Promise<{ status: string; nodeId: string }> {
-  return request(`/deployments/${id}/migrate`, { method: 'POST', body: JSON.stringify({ nodeId }) });
+export function migrateDeployment(id: string, nodeId: string, allowPortsOutsideRange = false): Promise<{ status: string; nodeId: string }> {
+  return request(`/deployments/${id}/migrate`, { method: 'POST', body: JSON.stringify({ nodeId, ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}) }) });
 }
 
 /** Make one of a server's host ports the one shown first (#233). */
@@ -1196,6 +1217,11 @@ export function listServerRoutes(id: string): Promise<ServerRoutes> {
 
 export function addServerRoute(id: string, route: { domain: string; containerPort: number; lanOnly: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
   return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
+}
+
+/** Change where an existing domain goes and who may use it; the domain itself stays. */
+export function updateServerRoute(id: string, routeId: string, change: { containerPort?: number; lanOnly?: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', body: JSON.stringify(change) });
 }
 
 export function removeServerRoute(id: string, routeId: string): Promise<{ sync: ProxySyncOutcome }> {

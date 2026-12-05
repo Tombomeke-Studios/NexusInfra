@@ -174,6 +174,33 @@ describe('Proxy page', () => {
     expect(JSON.parse(String(post.init!.body))).toEqual({ domain: 'wiki.example.com', containerPort: 3000, lanOnly: true });
   });
 
+  it('changes a domain\'s port and who may reach it in its row, through its server', async () => {
+    const calls = stubFetch((path, init) =>
+      init?.method === 'PATCH' && path.includes('/routes/') ? { route: route({ containerPort: 8080, lanOnly: false }), sync: OK } : routed(path, init)
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Change shop.example.com' }));
+    const port = screen.getByLabelText('Container port of shop.example.com');
+    await userEvent.clear(port);
+    await userEvent.type(port, '8080');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'shop.example.com is LAN only' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH' && c.path.endsWith('/deployments/dep-1/routes/r1'))).toBe(true));
+    const patch = calls.find((c) => c.init?.method === 'PATCH' && c.path.includes('/routes/'))!;
+    expect(JSON.parse(String(patch.init!.body))).toEqual({ containerPort: 8080, lanOnly: false });
+  });
+
+  it('sends nothing for a change that changes nothing, and leaves the row on Cancel', async () => {
+    const calls = stubFetch(routed);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Change shop.example.com' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Change shop.example.com' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText('Container port of shop.example.com')).toBeNull();
+    expect(calls.some((c) => c.init?.method === 'PATCH' && c.path.includes('/routes/'))).toBe(false);
+  });
+
   it('asks before removing a domain, and removes it through its server', async () => {
     const calls = stubFetch(routed);
     renderPage();

@@ -115,6 +115,21 @@ describe('moving a server between nodes (#234)', () => {
     expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/node-a is offline/) });
   });
 
+  it('refuses a target whose range leaves the ports out, unless an administrator continues — and logs it (#520)', async () => {
+    await repo.updateDeploymentConfig(id, { ports: { '25565': '25565' } });
+    await repo.replacePortAllocations(id, 'node-a', [25565]);
+    await repo.registerNode({ id: 'node-b', portRange: { start: 8000, end: 8050 } });
+
+    expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, code: 'port_outside_range', ports: [25565] });
+
+    const plan = await planMigration(deps, id, 'node-b', Date.now(), { allowOutsideRange: true, allowedBy: 'liam' });
+    if (!plan.ok) throw new Error(plan.error);
+    await plan.run();
+    expect((await repo.listPortAllocations({ deploymentId: id })).map((a) => [a.nodeId, a.port])).toEqual([['node-b', 25565]]);
+    const events = (await repo.getDeployment(id))!.events;
+    expect(events.find((e) => e.event === 'ports-outside-range')?.message).toBe("port 25565 is outside node-b's port range 8000–8050, allowed by liam");
+  });
+
   it("refuses a target where another server holds the server's ports, and claims them on a move (#233)", async () => {
     await repo.updateDeploymentConfig(id, { ports: { '25565': '25565' } });
     await repo.replacePortAllocations(id, 'node-a', [25565]);

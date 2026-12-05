@@ -76,6 +76,14 @@ describe('Servers', () => {
     expect(screen.getByText('abcdef123456')).toBeInTheDocument();
   });
 
+  it('gives the image its whole name as a title, and each action a name that does not hang on its text', async () => {
+    renderServers();
+    expect(await screen.findByText('nginx')).toHaveAttribute('title', 'nginx');
+    // On a phone the label text is hidden and the button is its icon; the name stays.
+    expect(screen.getByRole('button', { name: 'Stop my-nginx' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start idle' })).toBeInTheDocument();
+  });
+
   it('shows Stop only for running deployments and calls the stop endpoint', async () => {
     renderServers();
     await screen.findByText('my-nginx');

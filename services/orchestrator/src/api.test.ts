@@ -314,6 +314,83 @@ describe('deployment API', () => {
       return created.body.id as string;
     }
 
+    it('refuses a bad variable name or value, and stores nothing', async () => {
+      const id = await makeServer();
+      const bad = await request(app).patch(`/deployments/${id}`).send({ env: { '1ABC': 'x' } });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toMatch(/1ABC/);
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: { A: { nested: true } } })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: 'A=1' })).status).toBe(400);
+      expect((await repo.getDeploymentConfig(id))?.env).toEqual({ A: '1' });
+      // The same rule at creation.
+      expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'nginx', env: { 'A B': '1' } })).status).toBe(400);
+    });
+
+    it('stores which variables are secret, and forgets one that is removed', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app)
+        .post('/deployments')
+        .send({ name: 'chat', dockerImage: 'ghcr.io/fluxerapp/fluxer:1', env: { FLUXER_DOMAIN: 'chat.lan', SMTP_PASSWORD: 's' }, secretEnvKeys: ['SMTP_PASSWORD', 'NOT_THERE'] });
+      expect(created.status).toBe(201);
+      expect(created.body.secretEnvKeys).toEqual(['SMTP_PASSWORD']);
+      const id = created.body.id as string;
+      const edited = await request(app).patch(`/deployments/${id}`).send({ env: { FLUXER_DOMAIN: 'chat.lan' } });
+      expect(edited.body.secretEnvKeys).toEqual([]);
+      const marked = await request(app).patch(`/deployments/${id}`).send({ secretEnvKeys: ['FLUXER_DOMAIN'] });
+      expect(marked.body.secretEnvKeys).toEqual(['FLUXER_DOMAIN']);
+      expect((await request(app).patch(`/deployments/${id}`).send({ secretEnvKeys: 'FLUXER_DOMAIN' })).status).toBe(400);
+    });
+
+    it('stores how long the server gets to stop, and sends it with every start', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'chat', dockerImage: 'img', stopTimeoutSec: 130 });
+      expect(created.status).toBe(201);
+      expect(created.body.stopTimeoutSec).toBe(130);
+      const start = published.find((p) => p.key === 'infra.server.start');
+      expect((readPayload(start!.envelope.event) as Record<string, unknown>).stopTimeoutSec).toBe(130);
+
+      const id = created.body.id as string;
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 0 })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 601 })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: '45' })).body.stopTimeoutSec).toBe(45);
+      // Null goes back to Docker's default.
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: null })).body.stopTimeoutSec).toBeNull();
+      // Leaving it out leaves it alone.
+      await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 90 });
+      expect((await request(app).patch(`/deployments/${id}`).send({ name: 'renamed' })).body.stopTimeoutSec).toBe(90);
+      expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'img', stopTimeoutSec: 'soon' })).status).toBe(400);
+    });
+
+    it('logs which variables changed, by name only', async () => {
+      const id = await makeServer();
+      await request(app).patch(`/deployments/${id}`).send({ env: { A: 'secret-value', B: 'other' } });
+      const events = (await repo.getDeployment(id))!.events;
+      const line = events.find((e) => e.event === 'env-updated');
+      expect(line?.message).toBe('environment changed: added B; changed A');
+      expect(JSON.stringify(events)).not.toContain('secret-value');
+    });
+
+    it('keeps a catalogue app\'s generated secret: masked from the start, and locked', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'db', appId: 'postgres', hostPort: 15432 });
+      expect(created.status).toBe(201);
+      const id = created.body.id as string;
+      expect(created.body.secretEnvKeys).toContain('POSTGRES_PASSWORD');
+      expect(created.body.lockedEnvKeys).toContain('POSTGRES_PASSWORD');
+      const env = (await repo.getDeploymentConfig(id))!.env;
+
+      const changed = await request(app).patch(`/deployments/${id}`).send({ env: { ...env, POSTGRES_PASSWORD: 'mine' } });
+      expect(changed.status).toBe(400);
+      expect(changed.body.error).toMatch(/POSTGRES_PASSWORD/);
+      const without = Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'POSTGRES_PASSWORD'));
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: without })).status).toBe(400);
+
+      // Extra variables are the person's own.
+      const extra = await request(app).patch(`/deployments/${id}`).send({ env: { ...env, TZ: 'Europe/Brussels' } });
+      expect(extra.status).toBe(200);
+      expect((await repo.getDeploymentConfig(id))!.env.TZ).toBe('Europe/Brussels');
+    });
+
     it('updates the stored configuration', async () => {
       const id = await makeServer();
       const res = await request(app).patch(`/deployments/${id}`).send({
@@ -1820,6 +1897,19 @@ describe('per-server authorization', () => {
       expect((await request(guestApp).post(`/deployments/${deploymentId}/start`)).status).toBe(403);
     });
 
+    it('sees the environment\'s names but never its values', async () => {
+      await request(ownerApp).patch(`/deployments/${deploymentId}`).send({ env: { DB_PASSWORD: 'hunter2', TZ: 'UTC' } });
+      const res = await request(guestApp).get(`/deployments/${deploymentId}`);
+      expect(res.status).toBe(200);
+      expect(res.body.env).toBeUndefined();
+      expect(res.body.envKeys).toEqual(['DB_PASSWORD', 'TZ']);
+      expect(JSON.stringify(res.body)).not.toContain('hunter2');
+      expect(JSON.stringify((await request(guestApp).get('/deployments')).body)).not.toContain('hunter2');
+      // A server admin may change them, so sees them.
+      await shareAs('admin');
+      expect((await request(guestApp).get(`/deployments/${deploymentId}`)).body.env).toEqual({ DB_PASSWORD: 'hunter2', TZ: 'UTC' });
+    });
+
     it('cannot read files or run commands', async () => {
       expect((await request(guestApp).get(`/deployments/${deploymentId}/files?path=/`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/exec`).send({ command: 'id' })).status).toBe(403);
@@ -2977,6 +3067,55 @@ describe('host ports per node (#233)', () => {
     const res = await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 30000, end: 30010 } });
     expect(res.body.outsideRange).toBe(1);
     expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port)).toEqual([8080]);
+  });
+
+  describe('ports outside the range: an administrator may continue anyway (#520)', () => {
+    const asAdmin = (name: string, ports: Record<string, string>, extra: Record<string, unknown> = {}) =>
+      request(admin).post('/deployments').send({ name, dockerImage: 'ghcr.io/fluxerapp/fluxer', ports, nodeId: 'node-a', ...extra });
+    beforeEach(async () => {
+      await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8050 } }).expect(200);
+    });
+
+    it('refuses them with a code and the ports, so the panel can offer to continue', async () => {
+      const res = await asAdmin('fluxer', { '7881': '7881', '7882': '7882/udp' });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "ports 7881, 7882 are outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881, 7882] });
+    });
+
+    it('takes them from an administrator who continues, and logs who did', async () => {
+      const res = await asAdmin('fluxer', { '7881': '7881', '7882': '7882/udp' }, { allowPortsOutsideRange: true });
+      expect(res.status).toBe(201);
+      expect(res.body.ports).toEqual({ '7881': '7881', '7882': '7882/udp' });
+      expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port).sort()).toEqual([7881, 7882]);
+      const events = (await repo.getDeployment(res.body.id))!.events;
+      expect(events.find((e) => e.event === 'ports-outside-range')?.message).toMatch(/^ports 7881, 7882 are outside node-a's port range 8000–8050, allowed by /);
+      // A later save that keeps them needs no override.
+      await request(admin).patch(`/deployments/${res.body.id}`).send({ name: 'Fluxer', ports: { '7881': '7881', '7882': '7882/udp' } }).expect(200);
+    });
+
+    it('never lets the override take a port that is in use', async () => {
+      await asAdmin('first', { '7881': '7881' }, { allowPortsOutsideRange: true }).expect(201);
+      expect((await asAdmin('second', { '7881': '7881' }, { allowPortsOutsideRange: true })).status).toBe(409);
+    });
+
+    it('lets an administrator add one to an existing server', async () => {
+      const id = (await asAdmin('fluxer', { '8001': '80' })).body.id;
+      const refused = await request(admin).patch(`/deployments/${id}`).send({ ports: { '8001': '80', '7881': '7881' } });
+      expect(refused.body).toMatchObject({ code: 'port_outside_range', ports: [7881] });
+      const res = await request(admin).patch(`/deployments/${id}`).send({ ports: { '8001': '80', '7881': '7881' }, allowPortsOutsideRange: true });
+      expect(res.status).toBe(200);
+      expect(res.body.ports).toEqual({ '8001': '80', '7881': '7881' });
+    });
+
+    it('refuses the override from anyone who is not a platform administrator, and a bad value', async () => {
+      const res = await create('fluxer', { '7881': '7881' }, { allowPortsOutsideRange: true });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toMatch(/only a platform administrator/);
+      const mine = (await create('mine', { '8001': '80' })).body.id;
+      expect((await request(app).patch(`/deployments/${mine}`).send({ ports: { '7881': '7881' }, allowPortsOutsideRange: true })).status).toBe(403);
+      expect((await asAdmin('x', { '7881': '7881' }, { allowPortsOutsideRange: 'yes' })).status).toBe(400);
+      expect(await repo.listPortAllocations({ nodeId: 'node-a' })).toHaveLength(1);
+    });
   });
 
   it('still saves a server whose kept port lies outside a range set later', async () => {

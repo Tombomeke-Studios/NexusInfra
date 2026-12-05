@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useOutsideRangeOverride } from '../components/PortRangeOverride';
 import { useNavigate } from 'react-router-dom';
 import {
   addServerRoute,
@@ -18,6 +19,8 @@ import {
   type EggVariable,
 } from '../api';
 import { IconPlus } from '../components/Icons';
+import { EnvEditor } from '../components/EnvEditor';
+import { envRowProblems, rowsToEnv, type EnvRow } from '../envFile';
 import { useProxyAdmin } from '../components/ProxyCards';
 import { normalizeDomain, syncProblem } from '../proxyView';
 import { useToast } from '../components/Toast';
@@ -144,7 +147,7 @@ export function NewDeployment() {
 
   // ── Any image ──
   const [ports, setPorts] = useState<Row[]>([{ key: '', value: '' }]);
-  const [env, setEnv] = useState<Row[]>([{ key: '', value: '' }]);
+  const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   // Directories an application keeps across restarts (#324). An egg knows its
   // own; an arbitrary image does not, unless it declares a VOLUME.
   const [persist, setPersist] = useState('');
@@ -175,6 +178,7 @@ export function NewDeployment() {
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const { toast } = useToast();
+  const outsideRange = useOutsideRangeOverride();
 
   useEffect(() => {
     listNodes()
@@ -230,7 +234,7 @@ export function NewDeployment() {
     setRamMb(p.ramMb);
   };
 
-  const submit = async () => {
+  const submit = async (allowPortsOutsideRange = false): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
@@ -258,12 +262,13 @@ export function NewDeployment() {
           ...(usesDatabase ? { database: { engine: chosenEngine } } : {}),
         };
       } else {
-        source = { name, dockerImage: customImage, ports: rowsToRecord(ports), env: rowsToRecord(env), type: 'app', persistPaths: parsePathList(persist) };
+        source = { name, dockerImage: customImage, ports: rowsToRecord(ports), ...rowsToEnv(envRows), type: 'app', persistPaths: parsePathList(persist) };
       }
       const created = await createDeployment({
         ...source,
         // 'auto' means "you pick"; anything else is a deliberate pin the API honours (#254).
         nodeId: placement === 'auto' ? undefined : placement,
+        ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}),
         autoRestart: restart !== 'no',
         resourceLimits: {
           // Send whichever unit was chosen; the absolute one wins server-side, so
@@ -292,7 +297,10 @@ export function NewDeployment() {
       toast(`Deploying ${name}`, 'success');
       navigate('/servers');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create deployment');
+      // A port outside the node's range: an administrator may continue anyway (#520).
+      const answer = await outsideRange(err);
+      if (answer.retry) return submit(true);
+      setError(answer.message ?? 'Failed to create deployment');
     } finally {
       setBusy(false);
     }
@@ -308,6 +316,7 @@ export function NewDeployment() {
     }
     if (s === 2) {
       if (!name.trim()) return 'Give it a name.';
+      if (customImageChosen && Object.keys(envRowProblems(envRows)).length > 0) return 'Fix the environment variables marked in red.';
       if (byDomain) {
         const wanted = normalizeDomain(domain);
         if (!wanted) return 'Give it a domain, or choose a port instead.';
@@ -682,8 +691,14 @@ export function NewDeployment() {
           Free-form rows are for an image of your own only. */}
       {customImageChosen && (
         <details className="wz-more" open>
-          <summary>Environment and persistent directories</summary>
-          <RowEditor legend="Environment" hint="KEY : value" keyPlaceholder="KEY" valuePlaceholder="value" rows={env} onChange={setEnv} />
+          <summary>Environment variables and persistent directories</summary>
+          <div className="field">
+            <span className="field__label">
+              Environment variables
+              <InfoHint text="Passed to the container when it starts. Paste a whole .env file into a name field, or import one; values marked secret are masked in the panel." label="Environment variables help" />
+            </span>
+            <EnvEditor rows={envRows} onChange={setEnvRows} idPrefix="new-env" />
+          </div>
           <div className="field">
             <label className="field__label" htmlFor="persist-paths">
               Persistent directories

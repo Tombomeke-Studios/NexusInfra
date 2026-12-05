@@ -8,7 +8,7 @@ const taken: TakenPorts = new Map([
 
 describe('planPorts (#233)', () => {
   it('keeps free explicit ports as they are', () => {
-    expect(planPorts({ ports: { '8080': '80' }, range: null, taken })).toEqual({ ok: true, ports: { '8080': '80' }, hostPorts: [8080] });
+    expect(planPorts({ ports: { '8080': '80' }, range: null, taken })).toEqual({ ok: true, ports: { '8080': '80' }, hostPorts: [8080], outsideRange: [] });
   });
 
   it('refuses a port another server on the node already has, naming it', () => {
@@ -23,7 +23,7 @@ describe('planPorts (#233)', () => {
 
   it('assigns "auto" from the pool, lowest free first, and never twice in one request', () => {
     const r = planPorts({ ports: { auto: '25565', AUTO: '27015/udp' }, range: { start: 30000, end: 30010 }, taken });
-    expect(r).toEqual({ ok: true, ports: { '30000': '25565', '30002': '27015/udp' }, hostPorts: [30000, 30002] });
+    expect(r).toEqual({ ok: true, ports: { '30000': '25565', '30002': '27015/udp' }, hostPorts: [30000, 30002], outsideRange: [] });
   });
 
   it('refuses "auto" on a node with no pool — there is nothing to choose from', () => {
@@ -45,11 +45,37 @@ describe('planPorts (#233)', () => {
   it('lets a server keep a port it already holds outside a pool set later', () => {
     const own: TakenPorts = new Map([[25565, { deploymentId: 'me', name: 'minecraft' }]]);
     const range = { start: 8000, end: 8050 };
-    expect(planPorts({ ports: { '25565': '25565' }, range, taken: own, self: 'me' })).toEqual({ ok: true, ports: { '25565': '25565' }, hostPorts: [25565] });
+    expect(planPorts({ ports: { '25565': '25565' }, range, taken: own, self: 'me' })).toEqual({ ok: true, ports: { '25565': '25565' }, hostPorts: [25565], outsideRange: [] });
     // Only its own: another server's port, a new one, or a request with no server, is still held to the pool.
-    expect(planPorts({ ports: { '25565': '25565' }, range, taken: own, self: 'other' })).toMatchObject({ ok: false, status: 400 });
+    // (Another server's port is refused as taken, before the range: no override helps with that.)
+    expect(planPorts({ ports: { '25565': '25565' }, range, taken: own, self: 'other' })).toMatchObject({ ok: false, status: 409 });
     expect(planPorts({ ports: { '25566': '25565' }, range, taken: own, self: 'me' })).toMatchObject({ ok: false, error: expect.stringMatching(/outside this node's port range/) });
     expect(planPorts({ ports: { '25565': '25565' }, range, taken: own })).toMatchObject({ ok: false });
+  });
+
+  it('names every port outside the pool, with the code the panel offers "Continue anyway" on (#520)', () => {
+    const range = { start: 8000, end: 8050 };
+    expect(planPorts({ ports: { '7881': '7881', '8001': '80', '7882': '7882/udp' }, range, taken })).toEqual({
+      ok: false,
+      status: 400,
+      error: "ports 7881, 7882 are outside this node's port range 8000–8050",
+      code: 'port_outside_range',
+      ports: [7881, 7882],
+    });
+  });
+
+  it('lets an administrator\'s override through for the range only, and says which ports it let through', () => {
+    const range = { start: 30000, end: 30100 };
+    expect(planPorts({ ports: { '7881': '7881', auto: '80' }, range, taken, allowOutsideRange: true })).toEqual({
+      ok: true,
+      ports: { '7881': '7881', '30000': '80' },
+      hostPorts: [7881, 30000],
+      outsideRange: [7881],
+    });
+    // A port that is taken stays refused, whatever the range says.
+    expect(planPorts({ ports: { '25565': '25565' }, range, taken, allowOutsideRange: true })).toMatchObject({ ok: false, status: 409 });
+    // A conflict is said before the range: no override would help with it.
+    expect(planPorts({ ports: { '7881': '7881', '25565': '25565' }, range, taken })).toMatchObject({ ok: false, status: 409 });
   });
 
   it('refuses something that is not a port', () => {

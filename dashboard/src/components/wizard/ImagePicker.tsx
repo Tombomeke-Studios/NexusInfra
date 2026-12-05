@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { searchImages, type AppEntry, type HubImage } from '../../api';
 import { LOGOS } from '../../logos';
-import { filterApps, imageReference, looksLikeImage, PICKER_FILTERS, REGISTRIES, shortImageName, SOURCE_LABELS, type PickerFilter } from '../../wizard';
+import { filterApps, imageReference, looksLikeImage, PICKER_FILTERS, REGISTRIES, shortImageName, SOURCE_LABELS, splitImageReference, type PickerFilter } from '../../wizard';
 import { AppLogo } from './AppLogo';
 
 /** Docker's own and vouched-for images read as safe; anybody's as a caution. */
@@ -267,14 +267,35 @@ function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; o
     setTried(true);
     if (ref) onUse(ref);
   };
+  // A whole reference pasted (or typed, then left) into Image fills every field.
+  const fill = (text: string): boolean => {
+    const split = splitImageReference(text);
+    if (!split) return false;
+    if (split.registry) {
+      setRegistry(split.registry);
+      setHost(split.host);
+    }
+    setName(split.name);
+    if (split.tag) setTag(split.tag);
+    return true;
+  };
 
+  // Not a <form>: this sits inside the wizard's own form, and a submit from a
+  // nested form never bubbles past it, so React's onSubmit (and its
+  // preventDefault) never ran — the browser submitted for real and reloaded
+  // the page, which started the wizard over. Enter in a field does what the
+  // button does, and must not reach the wizard (it would move to the next step).
   return (
-    <form
+    <div
       className="wz-other"
+      role="form"
       aria-label="Add another image"
-      onSubmit={(e) => {
-        e.preventDefault();
-        use();
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+          e.preventDefault();
+          e.stopPropagation();
+          use();
+        }
       }}
     >
       <div className="wz-picker__top">
@@ -305,7 +326,19 @@ function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; o
         <div className="wz-other__row">
           <label className="field" style={{ flex: 2 }}>
             <span className="field__label">Image</span>
-            <input className="input mono" aria-label="Image" value={name} onChange={(e) => setName(e.target.value)} placeholder={chosen.example} autoComplete="off" spellCheck={false} />
+            <input
+              className="input mono"
+              aria-label="Image"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onPaste={(e) => {
+                if (fill(e.clipboardData.getData('text'))) e.preventDefault();
+              }}
+              onBlur={() => fill(name)}
+              placeholder={`${chosen.example}, or paste a whole reference`}
+              autoComplete="off"
+              spellCheck={false}
+            />
           </label>
           <label className="field" style={{ flex: 1 }}>
             <span className="field__label">Tag</span>
@@ -324,11 +357,11 @@ function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; o
           )}
         </p>
         <div className="wz-other__actions">
-          <button type="submit" className="btn btn--primary" disabled={tried && !ref}>
+          <button type="button" className="btn btn--primary" disabled={tried && !ref} onClick={use}>
             Use this image
           </button>
         </div>
       </div>
-    </form>
+    </div>
   );
 }

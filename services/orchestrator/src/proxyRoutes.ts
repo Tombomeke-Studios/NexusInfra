@@ -108,6 +108,28 @@ export function parseRouteInput(body: unknown): { domain: string; containerPort:
   return { domain: domain.domain, containerPort: port as number, lanOnly: b.lanOnly !== false };
 }
 
+/**
+ * A change to an existing route: its port and who may use it. The domain is
+ * what the route *is* — DNS, certificates and links point at it — so another
+ * name is a new route, not an edit.
+ */
+export function parseRouteChange(body: unknown): { containerPort?: number; lanOnly?: boolean } | { error: string } {
+  const b = (body ?? {}) as Record<string, unknown>;
+  if (b.domain !== undefined) return { error: 'the domain of a route cannot be changed — add the new one and remove this one' };
+  const out: { containerPort?: number; lanOnly?: boolean } = {};
+  if (b.containerPort !== undefined) {
+    const port = typeof b.containerPort === 'string' && /^[0-9]+$/.test(b.containerPort) ? Number(b.containerPort) : b.containerPort;
+    if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) return { error: 'containerPort must be a port number' };
+    out.containerPort = port as number;
+  }
+  if (b.lanOnly !== undefined) {
+    if (typeof b.lanOnly !== 'boolean') return { error: 'lanOnly must be true or false' };
+    out.lanOnly = b.lanOnly;
+  }
+  if (out.containerPort === undefined && out.lanOnly === undefined) return { error: 'nothing to change: send containerPort, lanOnly or both' };
+  return out;
+}
+
 export const PROXY_ROLES: ProxyRole[] = ['off', 'entry', 'internal'];
 
 /** A node's proxy address as an administrator sent it → to store, or why not. One concrete IP: the other proxies are sent there. */
@@ -566,6 +588,25 @@ export function createProxyRouter(deps: { repo: Repository; sync: ProxySync }): 
     }
     await repo.appendDeploymentEvent(detail.id, 'route', `${route.domain} now goes to port ${route.containerPort}${route.lanOnly ? ' (LAN only)' : ''}`);
     return res.status(201).json({ route, sync: await sync.syncCluster() });
+  });
+
+  router.patch('/deployments/:id/routes/:routeId', requirePlatformAdmin, async (req: Request, res: Response) => {
+    const detail = await repo.getDeployment(req.params.id);
+    if (!detail) return res.status(404).json({ error: 'deployment not found' });
+    const route = (await repo.listProxyRoutes(detail.id)).find((r) => r.id === req.params.routeId);
+    if (!route) return res.status(404).json({ error: 'route not found' });
+    const change = parseRouteChange(req.body);
+    if ('error' in change) return res.status(400).json({ error: change.error });
+    const gamePort = gamePortProblem(detail.type, change.containerPort ?? route.containerPort);
+    if (gamePort) return res.status(400).json({ error: gamePort });
+    const updated = await repo.updateProxyRoute(route.id, change);
+    if (!updated) return res.status(404).json({ error: 'route not found' });
+    const what = [
+      updated.containerPort !== route.containerPort ? `port ${route.containerPort} → ${updated.containerPort}` : '',
+      updated.lanOnly !== route.lanOnly ? (updated.lanOnly ? 'now LAN only' : 'now open to everyone') : '',
+    ].filter(Boolean);
+    if (what.length) await repo.appendDeploymentEvent(detail.id, 'route', `${route.domain}: ${what.join(', ')}`);
+    return res.json({ route: updated, sync: await sync.syncCluster() });
   });
 
   router.delete('/deployments/:id/routes/:routeId', requirePlatformAdmin, async (req: Request, res: Response) => {

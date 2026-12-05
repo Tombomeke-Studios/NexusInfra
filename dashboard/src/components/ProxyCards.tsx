@@ -6,6 +6,7 @@ import {
   listServerRoutes,
   removeServerRoute,
   updateDeployment,
+  updateServerRoute,
   type DeploymentDetail,
   type ProxyRoute,
   type ServerRoutes,
@@ -47,6 +48,8 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
   const [lanOnly, setLanOnly] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The route being edited, with the form's values. */
+  const [editing, setEditing] = useState<{ id: string; port: string; lanOnly: boolean } | null>(null);
 
   const refresh = useCallback(() => {
     void listServerRoutes(deployment.id)
@@ -94,6 +97,32 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
       refresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not remove the domain', 'error', 'Domains');
+    }
+  };
+
+  const save = async (route: ProxyRoute) => {
+    if (!editing) return;
+    const containerPort = Number(editing.port);
+    const change = {
+      ...(containerPort !== route.containerPort ? { containerPort } : {}),
+      ...(editing.lanOnly !== route.lanOnly ? { lanOnly: editing.lanOnly } : {}),
+    };
+    if (!Object.keys(change).length) {
+      setEditing(null);
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      const r = await updateServerRoute(deployment.id, route.id, change);
+      const problem = syncProblem(r.sync);
+      toast(problem ?? `${r.route.domain} now goes to port ${r.route.containerPort}${r.route.lanOnly ? ' (LAN only)' : ''}`, problem ? 'error' : 'success', 'Domains');
+      setEditing(null);
+      refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not change the domain');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -164,31 +193,71 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
       {error && <p role="alert" className="alert alert--error" style={{ margin: '0 0 12px' }}>{error}</p>}
 
       {routes.length > 0 && (
-        <table className="table" style={{ fontSize: '.84rem', marginBottom: 14 }}>
-          <thead>
-            <tr>
-              <th>Domain</th>
-              <th>Port</th>
-              <th>Who can reach it</th>
-              {/* No .sr-only label here: positioned inside a table, it escapes the card on a phone (#369). */}
-              <th aria-label="Remove" />
-            </tr>
-          </thead>
-          <tbody>
-            {routes.map((r) => (
-              <tr key={r.id}>
-                <td className="mono" style={{ wordBreak: 'break-all' }}>
+        // A list, not a table: a table cannot fold onto two lines on a phone,
+        // so a long domain wrapped every few letters and the buttons left the card.
+        <ul className="domain-list" aria-label={`Domains of ${deployment.name}`}>
+          {routes.map((r) => {
+            const edit = editing?.id === r.id ? editing : null;
+            return (
+              <li key={r.id} className="domain-list__item">
+                <span className="domain-list__name mono">
                   {r.game ? r.domain : <a href={`http://${r.domain}/`} target="_blank" rel="noreferrer noopener">{r.domain}</a>}
-                </td>
-                <td className="mono">{r.containerPort}</td>
-                <td>{r.lanOnly ? <span className="badge badge--info">LAN only</span> : <span className="badge badge--warning">Everyone</span>}</td>
-                <td style={{ textAlign: 'right' }}>
-                  <button className="icon-btn" data-ripple aria-label={`Remove ${r.domain}`} onClick={() => void remove(r)}>🗑</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                </span>
+                {edit ? (
+                  <form
+                    className="domain-list__edit"
+                    aria-label={`Change ${r.domain}`}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void save(r);
+                    }}
+                  >
+                    <label className="domain-list__port">
+                      <span className="field__label" style={{ fontSize: '.78rem' }}>Container port</span>
+                      <input
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={edit.port}
+                        onChange={(e) => setEditing({ ...edit, port: e.target.value })}
+                        list={`ports-${deployment.id}`}
+                        aria-label={`Container port of ${r.domain}`}
+                        autoFocus
+                      />
+                    </label>
+                    <label className="domain-list__lan">
+                      <input type="checkbox" checked={edit.lanOnly} onChange={(e) => setEditing({ ...edit, lanOnly: e.target.checked })} />
+                      LAN only
+                    </label>
+                    <span className="domain-list__actions">
+                      <button className="btn btn--primary btn--sm" type="submit" disabled={busy || !edit.port}>
+                        {busy ? 'Saving…' : 'Save'}
+                      </button>
+                      <button className="btn btn--ghost btn--sm" type="button" onClick={() => setEditing(null)}>
+                        Cancel
+                      </button>
+                    </span>
+                    {!edit.lanOnly && r.lanOnly && <p className="subtle domain-list__warn">Anyone who can reach an entry node can open it — from the internet too, if a router forwards its ports.</p>}
+                  </form>
+                ) : (
+                  <>
+                    <span className="domain-list__meta">
+                      <span className="mono" title="Container port">→ {r.containerPort}</span>
+                      {r.lanOnly ? <span className="badge badge--info">LAN only</span> : <span className="badge badge--warning">Everyone</span>}
+                    </span>
+                    <span className="domain-list__actions">
+                      <button className="btn btn--secondary btn--sm" type="button" aria-label={`Change ${r.domain}`} onClick={() => setEditing({ id: r.id, port: String(r.containerPort), lanOnly: r.lanOnly })}>
+                        Change
+                      </button>
+                      <button className="icon-btn" type="button" data-ripple aria-label={`Remove ${r.domain}`} onClick={() => void remove(r)}>🗑</button>
+                    </span>
+                  </>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
       {data && routes.length === 0 && <p className="subtle" style={{ margin: '0 0 14px', fontSize: '.84rem' }}>No domain goes to this server yet.</p>}
 

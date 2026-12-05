@@ -61,7 +61,7 @@ describe('ServerDomains', () => {
     stubFetch('admin', () => routesAnswer({ routes: [ROUTE] }));
     renderIn(<ServerDomains deployment={SERVER} />);
     expect(await screen.findByText('shop.example.com')).toBeInTheDocument();
-    expect(within(screen.getByRole('table')).getByText('LAN only')).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'Domains of site' })).getByText('LAN only')).toBeInTheDocument();
     expect(screen.getByText(/Answered by box/)).toHaveTextContent('point DNS at 192.168.0.50');
     expect(screen.getByRole('link', { name: 'All domains' })).toHaveAttribute('href', '/proxy');
   });
@@ -110,6 +110,37 @@ describe('ServerDomains', () => {
     renderIn(<ServerDomains deployment={SERVER} />);
     await userEvent.click(await screen.findByLabelText('LAN only'));
     expect(screen.getByText(/from the internet too/)).toBeInTheDocument();
+  });
+
+  it('changes a domain\'s port and opens it to everyone, sending only what changed', async () => {
+    const calls = stubFetch('admin', (_path, init) =>
+      init?.method === 'PATCH' ? { route: { ...ROUTE, containerPort: 8080, lanOnly: false }, sync: OK } : routesAnswer({ routes: [ROUTE] })
+    );
+    renderIn(<ServerDomains deployment={SERVER} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Change shop.example.com' }));
+    const form = screen.getByRole('form', { name: 'Change shop.example.com' });
+    const port = within(form).getByLabelText('Container port of shop.example.com');
+    await userEvent.clear(port);
+    await userEvent.type(port, '8080');
+    await userEvent.click(within(form).getByLabelText('LAN only'));
+    expect(within(form).getByText(/from the internet too/)).toBeInTheDocument();
+    await userEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(true));
+    const patch = calls.find((c) => c.init?.method === 'PATCH')!;
+    expect(patch.path).toMatch(/\/deployments\/dep-1\/routes\/r1$/);
+    expect(JSON.parse(String(patch.init!.body))).toEqual({ containerPort: 8080, lanOnly: false });
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Change shop.example.com' })).toBeNull());
+  });
+
+  it('sends nothing when a change is saved unchanged or cancelled', async () => {
+    const calls = stubFetch('admin', () => routesAnswer({ routes: [ROUTE] }));
+    renderIn(<ServerDomains deployment={SERVER} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Change shop.example.com' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Change shop.example.com' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('form')).toBeNull();
+    expect(calls.some((c) => c.init?.method === 'PATCH')).toBe(false);
   });
 
   it('asks before removing a domain', async () => {

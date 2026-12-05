@@ -456,6 +456,8 @@ export class InMemoryRepository implements Repository {
       autoRestart: input.autoRestart ?? false,
       dataPath: input.dataPath ?? null,
       persistPaths: input.persistPaths ?? [],
+      secretEnvKeys: input.secretEnvKeys ?? [],
+      stopTimeoutSec: input.stopTimeoutSec ?? null,
       backupRetention: {},
       type: input.type ?? 'generic',
       createdAt: new Date().toISOString(),
@@ -546,6 +548,8 @@ export class InMemoryRepository implements Repository {
       resourceLimits: config.resourceLimits,
       autoRestart: config.autoRestart,
       persistPaths: config.persistPaths ?? [],
+      secretEnvKeys: config.secretEnvKeys ?? [],
+      stopTimeoutSec: config.stopTimeoutSec ?? null,
       backupRetention: config.backupRetention ?? {},
     };
   }
@@ -581,6 +585,8 @@ export class InMemoryRepository implements Repository {
       resourceLimits: patch.resourceLimits ?? config.resourceLimits,
       autoRestart: patch.autoRestart ?? config.autoRestart,
       persistPaths: patch.persistPaths ?? config.persistPaths,
+      secretEnvKeys: patch.secretEnvKeys ?? config.secretEnvKeys,
+      stopTimeoutSec: patch.stopTimeoutSec === undefined ? config.stopTimeoutSec : patch.stopTimeoutSec,
       backupRetention: patch.backupRetention ?? config.backupRetention,
     };
     this.configs.set(config.id, next);
@@ -662,6 +668,14 @@ export class InMemoryRepository implements Repository {
       .filter((r) => deploymentId === undefined || r.deploymentId === deploymentId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
       .map((r) => ({ ...r }));
+  }
+
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
+    const route = this.proxyRoutes.get(id);
+    if (!route) return null;
+    const next = { ...route, ...patch };
+    this.proxyRoutes.set(id, next);
+    return { ...next };
   }
 
   async deleteProxyRoute(id: string): Promise<void> {

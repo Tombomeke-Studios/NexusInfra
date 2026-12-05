@@ -294,6 +294,8 @@ function toConfigRecord(c: PrismaConfig): ServerConfigRecord {
     autoRestart: c.autoRestart,
     dataPath: c.dataPath,
     persistPaths: parseStringList(c.persistPaths),
+    secretEnvKeys: parseStringList(c.secretEnvKeys),
+    stopTimeoutSec: c.stopTimeoutSec ?? null,
     backupRetention: parseRetentionColumn(c.backupRetention),
     type: c.type,
     createdAt: c.createdAt.toISOString(),
@@ -788,6 +790,8 @@ export class PrismaRepository implements Repository {
         autoRestart: input.autoRestart ?? false,
         dataPath: input.dataPath ?? null,
         persistPaths: JSON.stringify(input.persistPaths ?? []),
+        secretEnvKeys: JSON.stringify(input.secretEnvKeys ?? []),
+        stopTimeoutSec: input.stopTimeoutSec ?? null,
         type: input.type ?? 'generic',
       },
     });
@@ -886,6 +890,8 @@ export class PrismaRepository implements Repository {
         ...(provided(patch.resourceLimits) ? { resourceLimits: JSON.stringify(patch.resourceLimits) } : {}),
         ...(provided(patch.autoRestart) ? { autoRestart: patch.autoRestart } : {}),
         ...(provided(patch.persistPaths) ? { persistPaths: JSON.stringify(patch.persistPaths) } : {}),
+        ...(provided(patch.secretEnvKeys) ? { secretEnvKeys: JSON.stringify(patch.secretEnvKeys) } : {}),
+        ...(provided(patch.stopTimeoutSec) ? { stopTimeoutSec: patch.stopTimeoutSec } : {}),
         ...(provided(patch.backupRetention) ? { backupRetention: JSON.stringify(patch.backupRetention) } : {}),
       },
     });
@@ -999,6 +1005,13 @@ export class PrismaRepository implements Repository {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     return rows.map(toProxyRouteRecord);
+  }
+
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
+    const { count } = await this.client.proxyRoute.updateMany({ where: { id }, data: patch });
+    if (!count) return null;
+    const row = await this.client.proxyRoute.findUnique({ where: { id } });
+    return row ? toProxyRouteRecord(row) : null;
   }
 
   async deleteProxyRoute(id: string): Promise<void> {
@@ -1262,6 +1275,8 @@ export class PrismaRepository implements Repository {
       resourceLimits: config.resourceLimits,
       autoRestart: config.autoRestart,
       persistPaths: config.persistPaths,
+      secretEnvKeys: config.secretEnvKeys,
+      stopTimeoutSec: config.stopTimeoutSec,
       backupRetention: config.backupRetention,
       events: d.events.map((e) => ({
         id: e.id,

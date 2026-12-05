@@ -7,6 +7,7 @@ import {
   getProxyOverview,
   listDeployments,
   removeServerRoute,
+  updateServerRoute,
   setNodeProxy,
   type DeploymentView,
   type ProxyOverviewNode,
@@ -251,6 +252,38 @@ function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]
   const { toast } = useToast();
   const { confirm } = useDialog();
   const names = new Map(nodes.map((n) => [n.id, n.name]));
+  /** The route being changed, with the row's values. */
+  const [editing, setEditing] = useState<{ id: string; port: string; lanOnly: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (route: ProxyOverviewRoute) => {
+    if (!editing) return;
+    const containerPort = Number(editing.port);
+    if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535) {
+      toast('The container port is a number from 1 to 65535', 'error', 'Domains');
+      return;
+    }
+    const change = {
+      ...(containerPort !== route.containerPort ? { containerPort } : {}),
+      ...(editing.lanOnly !== route.lanOnly ? { lanOnly: editing.lanOnly } : {}),
+    };
+    if (!Object.keys(change).length) {
+      setEditing(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await updateServerRoute(route.deploymentId, route.id, change);
+      const problem = syncProblem(r.sync);
+      toast(problem ?? `${r.route.domain} now goes to port ${r.route.containerPort}${r.route.lanOnly ? ' (LAN only)' : ''}`, problem ? 'error' : 'success', 'Domains');
+      setEditing(null);
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not change the domain', 'error', 'Domains');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const remove = async (route: ProxyOverviewRoute) => {
     const ok = await confirm({
@@ -289,11 +322,13 @@ function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]
                 <th>Who can reach it</th>
                 <th>Answered by</th>
                 {/* No .sr-only label here: positioned inside a table, it escapes the card on a phone (#369). */}
-                <th aria-label="Remove" />
+                <th aria-label="Change or remove" />
               </tr>
             </thead>
             <tbody>
-              {routes.map((r) => (
+              {routes.map((r) => {
+                const edit = editing?.id === r.id ? editing : null;
+                return (
                 <tr key={r.id}>
                   <td className="mono" style={{ overflowWrap: 'anywhere', minWidth: 160 }}>
                     {r.game ? (
@@ -308,8 +343,39 @@ function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]
                     <Link to={`/servers/${r.deploymentId}`}>{r.serverName ?? r.deploymentId}</Link>
                     {r.node && <div className="subtle" style={{ fontSize: '.78rem' }}>on {r.node.name}</div>}
                   </td>
-                  <td className="mono">{r.containerPort}</td>
-                  <td>{r.lanOnly ? <span className="badge badge--info">LAN only</span> : <span className="badge badge--warning">Everyone</span>}</td>
+                  <td className="mono">
+                    {edit ? (
+                      <input
+                        className="input mono"
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={edit.port}
+                        aria-label={`Container port of ${r.domain}`}
+                        autoFocus
+                        style={{ width: 100 }}
+                        onChange={(e) => setEditing({ ...edit, port: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void save(r);
+                          if (e.key === 'Escape') setEditing(null);
+                        }}
+                      />
+                    ) : (
+                      r.containerPort
+                    )}
+                  </td>
+                  <td>
+                    {edit ? (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+                        <input type="checkbox" aria-label={`${r.domain} is LAN only`} checked={edit.lanOnly} onChange={(e) => setEditing({ ...edit, lanOnly: e.target.checked })} />
+                        LAN only
+                      </label>
+                    ) : r.lanOnly ? (
+                      <span className="badge badge--info">LAN only</span>
+                    ) : (
+                      <span className="badge badge--warning">Everyone</span>
+                    )}
+                  </td>
                   <td>
                     {r.entryNodeIds.length > 0 && <div>{r.entryNodeIds.map((id) => names.get(id) ?? id).join(', ')}</div>}
                     {r.problem && (
@@ -319,13 +385,30 @@ function DomainList({ routes, nodes, onChanged }: { routes: ProxyOverviewRoute[]
                       </div>
                     )}
                   </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <button className="icon-btn" data-ripple aria-label={`Remove ${r.domain}`} onClick={() => void remove(r)}>
-                      🗑
-                    </button>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    {edit ? (
+                      <>
+                        <button className="btn btn--primary btn--sm" type="button" disabled={busy || !edit.port} onClick={() => void save(r)}>
+                          {busy ? 'Saving…' : 'Save'}
+                        </button>{' '}
+                        <button className="btn btn--ghost btn--sm" type="button" onClick={() => setEditing(null)}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button className="btn btn--secondary btn--sm" type="button" aria-label={`Change ${r.domain}`} onClick={() => setEditing({ id: r.id, port: String(r.containerPort), lanOnly: r.lanOnly })}>
+                          Change
+                        </button>{' '}
+                        <button className="icon-btn" data-ripple aria-label={`Remove ${r.domain}`} onClick={() => void remove(r)}>
+                          🗑
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

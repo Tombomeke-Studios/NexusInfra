@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NewDeployment } from './NewDeployment';
 import { EditionProvider } from '../edition';
+import { DialogProvider } from '../components/Dialog';
 import { resetDeploymentDefaults, setDeploymentDefaults } from '../prefs';
 
 // The catalogue the orchestrator serves (#231). The form renders itself from this,
@@ -172,6 +173,66 @@ describe('NewDeployment — the wizard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Give it a name.');
   });
 
+  describe('a port outside the node\'s range (#520)', () => {
+    const refusal = () => ({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: "port 7881 is outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881] }) }) as Response;
+    const as = (role: string) => {
+      let posts = 0;
+      serve(fetchMock, { create: () => (++posts === 1 ? refusal() : ({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response)) });
+      const base = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+        String(url).endsWith('/me') ? Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'u', email: 'a@b.c', platformRole: role }) } as Response) : base(url, init)
+      );
+    };
+    const posted = () => fetchMock.mock.calls.filter(([u, o]) => String(u).includes('/deployments') && (o as RequestInit | undefined)?.method === 'POST').map(([, o]) => JSON.parse((o as RequestInit).body as string));
+    const renderWithDialogs = () =>
+      render(
+        <DialogProvider>
+          <MemoryRouter initialEntries={['/new']}>
+            <Routes>
+              <Route path="/new" element={<NewDeployment />} />
+              <Route path="/servers" element={<div>Servers page</div>} />
+            </Routes>
+          </MemoryRouter>
+        </DialogProvider>
+      );
+
+    it('lets an administrator continue anyway, sending the same server again with the override', async () => {
+      as('admin');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toHaveTextContent('Use port 7881 anyway?');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Continue anyway' }));
+      expect(await screen.findByText('Servers page')).toBeInTheDocument();
+      const [first, second] = posted();
+      expect(first.allowPortsOutsideRange).toBeUndefined();
+      expect(second).toEqual({ ...first, allowPortsOutsideRange: true });
+    });
+
+    it('keeps the ports and the form when an administrator says no', async () => {
+      as('admin');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('outside this node');
+      expect(posted()).toHaveLength(1);
+    });
+
+    it('tells anyone else that only an administrator can allow it, without asking', async () => {
+      as('user');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Only a platform administrator can allow a port outside the range.');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
   it('submits an image of your own with its ports, sized Medium, and navigates to servers', async () => {
     renderForm();
     await ownImageToResources('my-nginx', 'nginx', ['8080', '80']);
@@ -184,6 +245,7 @@ describe('NewDeployment — the wizard', () => {
       dockerImage: 'nginx',
       ports: { '8080': '80' },
       env: {},
+      secretEnvKeys: [],
       type: 'app',
       // Nothing typed: nothing beyond what the image declares is kept (#324).
       persistPaths: [],
@@ -199,6 +261,37 @@ describe('NewDeployment — the wizard', () => {
         oomKill: false,
       },
     });
+  });
+
+  it('sends environment variables pasted as a .env file, with the secret ones marked', async () => {
+    renderForm();
+    await next();
+    await pickOwnImage('ghcr.io/fluxerapp/fluxer:2026.1204.133614');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    screen.getByLabelText('Name 1').focus();
+    await userEvent.paste('FLUXER_DOMAIN=chat.example.com\nFLUXER_EDGE_MODE=proxy\nFLUXER_EMAIL_SMTP_PASSWORD=s3cret');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({
+      env: { FLUXER_DOMAIN: 'chat.example.com', FLUXER_EDGE_MODE: 'proxy', FLUXER_EMAIL_SMTP_PASSWORD: 's3cret' },
+      secretEnvKeys: ['FLUXER_EMAIL_SMTP_PASSWORD'],
+    });
+  });
+
+  it('will not leave Settings with a bad variable name', async () => {
+    renderForm();
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'web');
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    await userEvent.type(screen.getByLabelText('Name 1'), '1BAD');
+    await next();
+    expect(screen.getByText('Fix the environment variables marked in red.')).toBeInTheDocument();
   });
 
   it('sends the directories an application keeps across restarts (#324)', async () => {
@@ -573,6 +666,47 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     await userEvent.click(within(form).getByRole('button', { name: 'Use this image' }));
     expect(screen.getByText('Your own image')).toBeInTheDocument();
     expect(document.querySelector('.wz-line .mono')).toHaveTextContent('myregistry.lan:5000/team/app:1.4');
+  });
+
+  it('never puts a form inside the wizard\'s form', async () => {
+    // A submit from a nested form does not bubble, so React never saw it: the
+    // browser submitted for real and the reload started the wizard over.
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    expect(container.querySelectorAll('form form')).toHaveLength(0);
+  });
+
+  it('uses the image on Enter in a field, staying on the Source step', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'fluxerapp/fluxer{Enter}');
+    expect(screen.getByText('Your own image')).toBeInTheDocument();
+    expect(document.querySelector('.wz-line .mono')).toHaveTextContent('ghcr.io/fluxerapp/fluxer:latest');
+    expect(screen.getByText(/Step 2 of 5/)).toBeInTheDocument();
+  });
+
+  it('fills every field from a whole reference pasted into Image', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.selectOptions(within(form).getByLabelText('Registry'), 'docker-hub');
+    within(form).getByLabelText('Image').focus();
+    await userEvent.paste('ghcr.io/fluxerapp/fluxer:2026.1204.133614');
+    expect(within(form).getByLabelText('Registry')).toHaveValue('ghcr');
+    expect(within(form).getByLabelText('Image')).toHaveValue('fluxerapp/fluxer');
+    expect(within(form).getByLabelText('Tag')).toHaveValue('2026.1204.133614');
+    expect(within(form).getByText('ghcr.io/fluxerapp/fluxer:2026.1204.133614')).toBeInTheDocument();
+
+    // An address no entry knows becomes "Another registry…" with that address.
+    await userEvent.clear(within(form).getByLabelText('Image'));
+    await userEvent.paste('registry.lan:5000/team/app:1.4');
+    expect(within(form).getByLabelText('Registry')).toHaveValue('other');
+    expect(within(form).getByLabelText('Registry address')).toHaveValue('registry.lan:5000');
+    expect(within(form).getByText('registry.lan:5000/team/app:1.4')).toBeInTheDocument();
   });
 
   it('offers another image beside Choose image, not inside the search', async () => {

@@ -88,6 +88,19 @@ immediately rather than whenever the holder's token happens to expire.
 | **admin** | The above, plus writing files, databases, backups, schedules, managing access, and editing the server's configuration (#220) |
 | **owner** | The above, plus transferring (#230) and deleting the server |
 
+### Environment values are for who may change them
+
+A server's environment holds its secrets: generated database passwords, an app's SMTP password, API
+keys. `GET /deployments/:id` used to send every value to anyone who could see the server, so sharing a
+server with a **viewer** handed them all over. Values now go only to callers with `server.edit`; others
+get the names (`envVars.ts`). An **operator** still has a shell in the container (`console.connect`)
+and can read the environment there — that role is trusted with the running process, and hiding the
+values from its API answers would only look like protection.
+
+Values are stored as before, in the orchestrator's database. Which variables the panel masks
+(`secretEnvKeys`) is a display choice so a value is not on screen by accident; it is not encryption. An
+environment edit is logged by variable name only, never by value.
+
 ### How a node is reached is for administrators only
 
 `GET /nodes` is open to every signed-in account, because creating and resizing a server needs the
@@ -495,6 +508,14 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
 - **Known gap:** the generated database password is currently stored in plaintext in the Orchestrator's
   database. It should be encrypted at rest (the `FINVAULT_MESSAGE_KEY` primitives already exist) or
   vaulted before production — tracked with the auth/secrets hardening (#21).
+
+## Host ports outside a node's range (#520)
+
+A node's port range is the administrator's say over which host ports servers may publish. Only a
+**platform administrator** may step outside it (`allowPortsOutsideRange`, checked in the API — a
+server owner or a per-server role gets `403`, whatever the panel shows), only for explicit ports
+(`auto` stays inside), and never onto a port another server or container already holds. Each such
+port is written to the server's activity with who allowed it, so an exception can be found later.
 
 ## The built-in reverse proxy
 

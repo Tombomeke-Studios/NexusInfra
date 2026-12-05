@@ -151,6 +151,10 @@ export interface ServerConfigRecord {
    * application — which has no egg to say where its data lives — keeps it.
    */
   persistPaths: string[];
+  /** Environment variables the panel masks (names); generated passwords start here. */
+  secretEnvKeys: string[];
+  /** Seconds the server gets to shut down when stopped; null = Docker's 10 (shared `stopTimeout.ts`). */
+  stopTimeoutSec: number | null;
   /** How many backups to keep and for how long (#232); empty keeps all. */
   backupRetention: BackupRetention;
   type: string;
@@ -416,6 +420,8 @@ export interface DeploymentDetail extends DeploymentView {
   autoRestart: boolean;
   /** Directories kept across restarts in addition to the egg's own (#324). */
   persistPaths: string[];
+  secretEnvKeys: string[];
+  stopTimeoutSec: number | null;
   backupRetention: BackupRetention;
 }
 
@@ -448,6 +454,8 @@ export interface CreateServerConfigInput {
   /** Import an existing host directory as this server's data directory (#268). */
   dataPath?: string | null;
   persistPaths?: string[];
+  secretEnvKeys?: string[];
+  stopTimeoutSec?: number | null;
   type?: string;
 }
 
@@ -495,6 +503,8 @@ export interface UpdateServerConfigInput {
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];
+  secretEnvKeys?: string[];
+  stopTimeoutSec?: number | null;
   backupRetention?: BackupRetention;
 }
 
@@ -722,6 +732,8 @@ export interface Repository {
   createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord>;
   /** One server's routes, or every route when no server is named. Oldest first. */
   listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]>;
+  /** Change where a route goes and who may use it; the domain stays. Null when there is no such route. */
+  updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null>;
   deleteProxyRoute(id: string): Promise<void>;
 
   // Backups (#110).
