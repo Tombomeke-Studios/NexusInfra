@@ -415,6 +415,8 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down*
 - [x] Change an existing domain's container port and LAN only, instead of removing and adding it again — `PATCH /deployments/:id/routes/:routeId`, *Change* on the Domains card and in each row of the Proxy tab
 - [x] Domains card on a phone: the table wrapped a domain every few letters and pushed the delete button out of the card — now a list that folds onto two lines 🐛 — `components/ProxyCards.tsx`
+- [x] The "?" help bubbles opened half their width to the right and then jumped into place: the shared `pop` animation replaced their centring while it ran 🐛 — `components.css` `info-hint-pop`
+- [x] Servers table scrolled sideways at every width but ~700 px, and the page with it from 900–1280 px (its hidden "Actions" label escaped the table's scroll box): long image names cut with a title, columns dropped by width (container < 1400, limits and age < 1150, image < 860), icon-only actions on a phone 🐛 — `pages/Servers.tsx`, `.table-wrap { position: relative }`
 - [x] Administrators may use a port outside a node's range: the refusal says which ports (`code: port_outside_range`), and *Continue anyway* in the wizard, Settings and Move sends it again with `allowPortsOutsideRange`; logged per server, taken ports still refused (part of #520) — `portPool.ts`, `components/PortRangeOverride.ts`
 
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later

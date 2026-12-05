@@ -406,13 +406,13 @@ function ServerTable({
               />
             </th>
             <th>Name</th>
-            <th className="wide-only">Image</th>
+            <th className="wide-only md-only">Image</th>
             <th className="wide-only">Node</th>
             <th>Status</th>
             {showRole && <th className="wide-only">Your role</th>}
-            <th className="wide-only">Container</th>
-            <th className="wide-only">Limits</th>
-            <th className="wide-only">Created</th>
+            <th className="wide-only xwide-only">Container</th>
+            <th className="wide-only lg-only">Limits</th>
+            <th className="wide-only lg-only">Created</th>
             <th>
               <span className="sr-only">Actions</span>
             </th>
@@ -433,7 +433,7 @@ function ServerTable({
                   />
                 </td>
                 <td>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <button className="name-btn" onClick={() => navigate(`/servers/${d.id}`)}>
                       {d.name}
                     </button>
@@ -453,7 +453,9 @@ function ServerTable({
                     </span>
                   </span>
                 </td>
-                <td className="mono wide-only">{d.dockerImage}</td>
+                <td className="mono wide-only md-only server-image" title={d.dockerImage}>
+                  {d.dockerImage}
+                </td>
                 <td className="wide-only">{d.nodeId ?? '—'}</td>
                 <td>
                   <StatusBadge status={d.status} suspended={isSuspended(d)} title={suspensionNote(d) ?? undefined} />
@@ -461,25 +463,25 @@ function ServerTable({
                   {isGameServer(d) && <PlayerCount deploymentId={d.id} running={d.status === 'running'} />}
                 </td>
                 {showRole && <td className="subtle wide-only">{role ? ROLE_LABELS[role] : '—'}</td>}
-                <td className="mono subtle wide-only">{shortId(d.containerId)}</td>
-                <td className="mono subtle wide-only" style={{ fontSize: '.82rem', whiteSpace: 'nowrap' }}>
+                <td className="mono subtle wide-only xwide-only">{shortId(d.containerId)}</td>
+                <td className="mono subtle wide-only lg-only" style={{ fontSize: '.82rem', whiteSpace: 'nowrap' }}>
                   {formatLimits(d.resourceLimits)}
                 </td>
-                <td className="subtle tnum wide-only">{formatRelative(d.createdAt)}</td>
+                <td className="subtle tnum wide-only lg-only">{formatRelative(d.createdAt)}</td>
                 <td>
-                  <span className="actions">
+                  <span className="actions server-actions">
                     {d.status === 'running' ? (
                       <>
                         {can(role, 'control.restart') && (
                           <button className="btn btn--secondary btn--sm" onClick={() => actions.restart(d.id)} disabled={busy} aria-label={`Restart ${d.name}`}>
                             <IconRestart size={15} />
-                            Restart
+                            <span className="btn__label">Restart</span>
                           </button>
                         )}
                         {can(role, 'control.stop') && (
                           <button className="btn btn--danger btn--sm" onClick={() => actions.stop(d.id)} disabled={busy} aria-label={`Stop ${d.name}`}>
                             {busy ? <span className="spinner" /> : <IconStop size={15} />}
-                            Stop
+                            <span className="btn__label">Stop</span>
                           </button>
                         )}
                         {/* A viewer sees the state but no controls, rather than
@@ -496,7 +498,7 @@ function ServerTable({
                     ) : can(role, 'control.start') ? (
                       <button className="btn btn--secondary btn--sm" onClick={() => actions.start(d.id)} disabled={busy} aria-label={`Start ${d.name}`}>
                         {busy ? <span className="spinner" /> : <IconPlay size={15} />}
-                        Start
+                        <span className="btn__label">Start</span>
                       </button>
                     ) : (
                       <span className="subtle" style={{ fontSize: '.82rem' }}>View only</span>

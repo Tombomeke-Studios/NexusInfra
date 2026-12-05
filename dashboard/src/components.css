@@ -391,7 +391,20 @@
   text-align: left;
   white-space: normal;
   pointer-events: none;
-  animation: pop 140ms var(--ease-out);
+  /* Its own keyframes: the shared `pop` animates `transform`, which replaced
+     the translateX(-50%) above while it ran — the bubble appeared half its
+     width to the right, then jumped to its place. */
+  animation: info-hint-pop 140ms var(--ease-out);
+}
+@keyframes info-hint-pop {
+  from {
+    transform: translateX(-50%) scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) scale(1);
+    opacity: 1;
+  }
 }
 
 /* ── First-run intro tour ───────────────────────────────────────────────── */
@@ -565,7 +578,47 @@
     display: none;
   }
 }
+/* Columns that need more room still: Servers hides its image below 860 px, its
+   limits and age below 1150 px and its container id below 1400 px — the server's page has them. */
+@media (max-width: 860px) {
+  .md-only {
+    display: none;
+  }
+}
+@media (max-width: 1150px) {
+  .lg-only {
+    display: none;
+  }
+}
+@media (max-width: 1400px) {
+  .xwide-only {
+    display: none;
+  }
+}
+/* A long image reference (ghcr.io/org/app:2026.1204.133614) is cut, not the
+   table widened: the whole name is its title, and on the server's page. */
+.server-image {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* On a phone the server actions are their icons; each button keeps its name. */
+@media (max-width: 700px) {
+  .server-actions .btn__label {
+    display: none;
+  }
+  .server-actions {
+    gap: var(--space-1);
+  }
+  .server-actions .btn {
+    padding-inline: 7px;
+  }
+}
 .table-wrap {
+  /* The box absolutely positioned content (a .sr-only header label) is placed
+     in, so it is clipped by this scroll box rather than stretching the page. */
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -599,6 +652,13 @@
 }
 .table tbody tr:hover {
   background: var(--color-surface-2);
+}
+/* After the padding above, so it wins: a phone has room for the cells, not for 16 px of padding on both sides of each. */
+@media (max-width: 700px) {
+  .table thead th,
+  .table tbody td {
+    padding-inline: var(--space-2);
+  }
 }
 
 /* ── Range slider (resource limits) ─────────────────────────────────────── */
