@@ -412,6 +412,7 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [x] Catalogue apps: their own variables locked, extra ones allowed
 - [x] Environment changes in the activity log (names only)
 - [x] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart* — `components/EnvEditor.tsx`, `envFile.ts`; the JSON textarea left Settings
+- [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down*
 
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
 - [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`

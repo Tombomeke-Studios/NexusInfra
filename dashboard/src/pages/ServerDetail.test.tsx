@@ -283,6 +283,25 @@ describe('ServerDetail Settings tab', () => {
     expect(body.env).toBeUndefined();
   });
 
+  it('saves how long the server gets to shut down, and refuses a bad number', async () => {
+    renderDetail('owner', { name: 'chat', stopTimeoutSec: null });
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
+    const field = await screen.findByRole('textbox', { name: /time to shut down/i });
+    expect(field).toHaveValue('');
+
+    await userEvent.type(field, '0');
+    await userEvent.click(screen.getByRole('button', { name: /save configuration/i }));
+    expect(await screen.findByText(/whole seconds from 1 to 600/)).toBeInTheDocument();
+
+    await userEvent.clear(field);
+    await userEvent.type(field, '130');
+    await userEvent.click(screen.getByRole('button', { name: /save configuration/i }));
+    const patch = (globalThis.fetch as unknown as { mock: { calls: [string, { method?: string; body?: string }][] } }).mock.calls.find(
+      ([u, o]) => String(u).includes('/deployments/dep-1') && o?.method === 'PATCH'
+    );
+    expect(JSON.parse(patch![1].body as string).stopTimeoutSec).toBe(130);
+  });
+
   it('saves which directories survive a restart (#324)', async () => {
     renderDetail('owner', { name: 'web', env: {}, persistPaths: ['/srv'] });
     await userEvent.click(await screen.findByRole('button', { name: 'settings' }));

@@ -1524,8 +1524,8 @@ function StartupTab({
   );
 }
 
-/** How long Save and restart waits for the server to stop before giving up (Fluxer asks for 130 s). */
-const STOP_WAIT_MS = 180_000;
+/** Docker's own stop timeout, for a server that has none set. */
+const DOCKER_STOP_TIMEOUT_SEC = 10;
 
 /**
  * The Startup tab's environment variables. Who may edit the server edits them
@@ -1608,7 +1608,8 @@ function EnvironmentSection({
   const invalid = Object.keys(envRowProblems(rows)).length > 0;
 
   const waitUntilStopped = async () => {
-    const until = Date.now() + STOP_WAIT_MS;
+    // The server's own shutdown time, plus a minute for the rest of the stop.
+    const until = Date.now() + ((deployment.stopTimeoutSec ?? DOCKER_STOP_TIMEOUT_SEC) + 60) * 1000;
     while (Date.now() < until) {
       const d = await getDeployment(deployment.id);
       if (d.status !== 'running' && d.status !== 'pending') return true;
@@ -1688,6 +1689,7 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
   const [ports, setPorts] = useState(() => JSON.stringify(deployment.ports ?? {}, null, 2));
   const [autoRestart, setAutoRestart] = useState(Boolean(deployment.autoRestart));
   const [persist, setPersist] = useState(() => (deployment.persistPaths ?? []).join(', '));
+  const [stopTimeout, setStopTimeout] = useState(() => (deployment.stopTimeoutSec ? String(deployment.stopTimeoutSec) : ''));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -1733,6 +1735,10 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
     }
     if (!name.trim()) return setError('A name is required');
     if (!image.trim()) return setError('An image is required');
+    const stopTimeoutSec = stopTimeout.trim() === '' ? null : Number(stopTimeout.trim());
+    if (stopTimeoutSec !== null && !(Number.isInteger(stopTimeoutSec) && stopTimeoutSec >= 1 && stopTimeoutSec <= 600)) {
+      return setError('Time to shut down is whole seconds from 1 to 600 — or empty for 10');
+    }
 
     setBusy(true);
     try {
@@ -1749,6 +1755,7 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
         ports: egg && hostPort.trim() && containerPort ? { ...otherPorts, [hostPort.trim()]: containerPort } : parsedPorts,
         autoRestart,
         persistPaths: parsePathList(persist),
+        stopTimeoutSec,
       });
       toast('Configuration saved — it applies the next time this server starts', 'success', 'Settings');
       await onSaved();
@@ -1835,6 +1842,16 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
           />
         </label>
         <input id="cfg-persist" className="input mono" value={persist} onChange={(e) => setPersist(e.target.value)} placeholder="/data, /var/lib/app" />
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="cfg-stop-timeout">
+          Time to shut down <span className="subtle" style={{ fontWeight: 400 }}>(seconds)</span>
+          <InfoHint
+            text="How long the server gets to save and exit when it is stopped, before it is killed. Servers that write data on the way out — databases, game worlds — may need more than the default 10 seconds. Applies from the next start."
+            label="Time to shut down help"
+          />
+        </label>
+        <input id="cfg-stop-timeout" className="input mono" inputMode="numeric" style={{ maxWidth: 140 }} value={stopTimeout} onChange={(e) => setStopTimeout(e.target.value)} placeholder="10" />
       </div>
       <label style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16, fontSize: '.86rem' }}>
         <input type="checkbox" checked={autoRestart} onChange={(e) => setAutoRestart(e.target.checked)} />

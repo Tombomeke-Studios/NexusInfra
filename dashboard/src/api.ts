@@ -111,6 +111,8 @@ export interface DeploymentDetail extends DeploymentView {
   secretEnvKeys?: string[];
   /** Variables a catalogue app keeps for itself: shown, not editable. */
   lockedEnvKeys?: string[];
+  /** Seconds it gets to shut down when stopped; null or absent = Docker's 10. */
+  stopTimeoutSec?: number | null;
   resourceLimits: ResourceLimits;
   autoRestart: boolean;
   /**
@@ -999,6 +1001,8 @@ export interface UpdateDeploymentInput {
   env?: Record<string, string>;
   /** Which variables to mask; omitted keeps the stored marks for the names still there. */
   secretEnvKeys?: string[];
+  /** Seconds to shut down when stopped (1–600); null = Docker's default. */
+  stopTimeoutSec?: number | null;
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];
