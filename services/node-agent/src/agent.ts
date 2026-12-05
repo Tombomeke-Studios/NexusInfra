@@ -1,5 +1,6 @@
 import {
   buildEnvelope,
+  parseStopTimeout,
   readPayload,
   publishRabbitEvent,
   type EventEnvelope,
@@ -131,6 +132,9 @@ export function createAgent(deps: AgentDeps): NodeAgent {
       deploymentId,
       persistPaths: Array.isArray(payload.persistPaths) ? (payload.persistPaths as unknown[]).map(String) : [],
     };
+    // Checked here too: a number from the broker is not trusted to be in range.
+    const stopTimeout = parseStopTimeout(payload.stopTimeoutSec);
+    if (stopTimeout) spec.stopTimeoutSec = stopTimeout;
     const mount = payload.dataMount as { hostPath: string; containerPath: string } | undefined;
     if (mount) {
       spec.dataMount = { hostPath: await resolveMount(String(mount.hostPath)), containerPath: String(mount.containerPath) };

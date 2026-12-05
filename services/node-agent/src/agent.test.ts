@@ -158,6 +158,14 @@ describe('Node Agent command handling', () => {
     expect(runtime.lastStartSpec?.persistPaths).toEqual(['/data']);
   });
 
+  it('carries the stop timeout onto the start spec, and drops one out of range', async () => {
+    const { runtime, agent } = makeAgent();
+    await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'img', stopTimeoutSec: 130 } }));
+    expect(runtime.lastStartSpec?.stopTimeoutSec).toBe(130);
+    await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'img', stopTimeoutSec: 99999 } }));
+    expect(runtime.lastStartSpec?.stopTimeoutSec).toBeUndefined();
+  });
+
   it('starts with no extra directories when an older orchestrator sends none', async () => {
     const { runtime, agent } = makeAgent();
     await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'nginx' } }));

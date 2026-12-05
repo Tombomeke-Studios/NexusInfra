@@ -78,6 +78,11 @@ export interface StartSpec {
   deploymentId?: string;
   /** Container directories to keep in the server's named volumes across restarts (#324). */
   persistPaths?: string[];
+  /**
+   * Seconds the server gets to shut down when stopped, set as the container's
+   * `StopTimeout` (shared `stopTimeout.ts`); absent = Docker's 10 s.
+   */
+  stopTimeoutSec?: number;
 }
 
 /**
@@ -323,6 +328,9 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       OpenStdin: true,
       StdinOnce: false,
       Tty: false,
+      // Every `docker stop` / restart of this container waits this long before
+      // the kill — the stop button, an update's recreate and a move alike.
+      ...(spec.stopTimeoutSec ? { StopTimeout: spec.stopTimeoutSec } : {}),
       HostConfig: {
         PortBindings: portBindings,
         ...limits,
