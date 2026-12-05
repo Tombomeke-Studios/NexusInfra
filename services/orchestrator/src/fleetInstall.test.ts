@@ -60,6 +60,24 @@ describe('parseInstallInput', () => {
     const result = parseInstallInput({});
     expect('problems' in result && result.problems).toHaveLength(2);
   });
+
+  it('passes the passwords of a fresh machine on as typed, untrimmed (NexusFleet K24)', () => {
+    expect(parseInstallInput({ address: '10.0.0.5', user: 'tom', password: ' pass word ', sudoPassword: 'sudo-pass' })).toEqual({
+      input: { address: '10.0.0.5', user: 'tom', password: ' pass word ', sudoPassword: 'sudo-pass' },
+    });
+    expect(parseInstallInput({ address: '10.0.0.5', user: 'tom', password: '' })).toEqual({ input: { address: '10.0.0.5', user: 'tom' } });
+  });
+
+  it('refuses a password that is not one line, without echoing it', () => {
+    const result = parseInstallInput({ address: '10.0.0.5', user: 'tom', password: 'secret\nline', sudoPassword: 7 });
+    expect('problems' in result && result.problems.map((p) => p.split(':')[0])).toEqual(['password', 'sudoPassword']);
+    expect(JSON.stringify(result)).not.toContain('secret');
+  });
+
+  it('refuses a sudo password without the login password', () => {
+    const result = parseInstallInput({ address: '10.0.0.5', user: 'tom', sudoPassword: 'sudo-pass' });
+    expect('problems' in result && result.problems).toEqual(['sudoPassword: only together with password (the login password of the user)']);
+  });
 });
 
 describe('the NexusFleet install routes', () => {
@@ -111,6 +129,13 @@ describe('the NexusFleet install routes', () => {
     expect(token.expiresAt).toBe(new Date(now + INSTALL_TOKEN_TTL_MS).toISOString());
     // The token the runner got is a working one, for this administrator.
     expect(await authenticateApiToken(repo, String(sent.apiToken))).toMatchObject({ id: ADMIN.id, scopes: ['write', 'admin'] });
+  });
+
+  it('hands the passwords of a fresh machine to the runner, and never answers with them', async () => {
+    const res = await request(appFor(repo, runner)).post('/nodes/install').send({ address: '10.0.0.5', user: 'tom', password: 'login-fake', sudoPassword: 'sudo-fake' });
+    expect(res.status).toBe(202);
+    expect(JSON.stringify(res.body)).not.toMatch(/login-fake|sudo-fake/);
+    expect(runner.started[0]).toMatchObject({ address: '10.0.0.5', user: 'tom', password: 'login-fake', sudoPassword: 'sudo-fake' });
   });
 
   it('refuses an API token as the caller: it would mint a token', async () => {

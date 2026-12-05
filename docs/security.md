@@ -243,7 +243,13 @@ With `FLEET_RUNNER_URL` set, the New node form can install a machine through Nex
 container next to the control plane with no published port. What crosses which line:
 
 - **SSH:** the runner's own key, made at its first start in its volume. The panel shows the public half
-  (`GET /nodes/install/ssh-key`); no private key and no password goes through the panel.
+  (`GET /nodes/install/ssh-key`); no private key goes through the panel.
+- **A freshly installed machine** (optional): instead of pasting the key, the administrator types the
+  password of the machine's user (and its sudo password when it differs). It goes from the browser to the
+  orchestrator in the body of `POST /nodes/install`, and from there to the runner on the compose network.
+  NexusFleet logs in once with it, adds its key and sets up sudo on the machine; after that only the key is
+  used. The password is validated without being echoed, is in no answer, no log and no job, and is not
+  stored anywhere (not in the database, not in sessionStorage).
 - **The panel's API:** each job acts with an API token minted for the administrator who started it —
   scopes `write admin`, expiring after 20 minutes, revoked as soon as the job is reported finished (and
   dropped at once if the runner never took the job). So everything the job changes is that person's in

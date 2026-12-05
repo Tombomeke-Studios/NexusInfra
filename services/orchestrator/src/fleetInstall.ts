@@ -23,7 +23,17 @@ export interface InstallInput {
   port?: number;
   name?: string;
   location?: string;
+  /**
+   * A freshly installed machine (NexusFleet K24): the login password of `user`, and its sudo
+   * password when that differs. NexusFleet logs in once with it, puts its key on the machine and
+   * sets up sudo; it is never stored. Passed straight to the runner, never logged or echoed.
+   */
+  password?: string;
+  sudoPassword?: string;
 }
+
+/** A password is passed on as typed: not trimmed, one line, of a sane length. */
+const MAX_PASSWORD = 1024;
 
 // Light checks, so an obvious typo is answered here and nothing that starts with
 // a dash ever reaches an ssh command line. The runner checks again with
@@ -61,9 +71,31 @@ export function parseInstallInput(body: unknown): { input: InstallInput } | { pr
   const location = text(b.location);
   if (location.length > 100 || CONTROL.test(location)) problems.push('location: at most 100 characters of plain text');
 
+  // Never echoed back: a problem names the field, not the value.
+  const secret = (key: 'password' | 'sudoPassword'): string | undefined => {
+    const v = b[key];
+    if (v === undefined || v === null || v === '') return undefined;
+    if (typeof v !== 'string' || v.length > MAX_PASSWORD || CONTROL.test(v)) {
+      problems.push(`${key}: one line of text, at most ${MAX_PASSWORD} characters`);
+      return undefined;
+    }
+    return v;
+  };
+  const password = secret('password');
+  const sudoPassword = secret('sudoPassword');
+  if (sudoPassword && !password) problems.push('sudoPassword: only together with password (the login password of the user)');
+
   if (problems.length) return { problems };
   return {
-    input: { address, user, ...(port !== undefined ? { port } : {}), ...(name ? { name } : {}), ...(location ? { location } : {}) },
+    input: {
+      address,
+      user,
+      ...(port !== undefined ? { port } : {}),
+      ...(name ? { name } : {}),
+      ...(location ? { location } : {}),
+      ...(password ? { password } : {}),
+      ...(sudoPassword ? { sudoPassword } : {}),
+    },
   };
 }
 

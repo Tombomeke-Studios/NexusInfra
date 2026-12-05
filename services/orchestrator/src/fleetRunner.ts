@@ -18,6 +18,9 @@ export interface FleetJobInput {
   port?: number;
   name?: string;
   location?: string;
+  /** A freshly installed machine: its user's login password (and sudo password, when it differs). */
+  password?: string;
+  sudoPassword?: string;
   apiToken: string;
 }
 
