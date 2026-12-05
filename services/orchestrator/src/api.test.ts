@@ -3069,6 +3069,55 @@ describe('host ports per node (#233)', () => {
     expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port)).toEqual([8080]);
   });
 
+  describe('ports outside the range: an administrator may continue anyway (#520)', () => {
+    const asAdmin = (name: string, ports: Record<string, string>, extra: Record<string, unknown> = {}) =>
+      request(admin).post('/deployments').send({ name, dockerImage: 'ghcr.io/fluxerapp/fluxer', ports, nodeId: 'node-a', ...extra });
+    beforeEach(async () => {
+      await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8050 } }).expect(200);
+    });
+
+    it('refuses them with a code and the ports, so the panel can offer to continue', async () => {
+      const res = await asAdmin('fluxer', { '7881': '7881', '7882': '7882/udp' });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "ports 7881, 7882 are outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881, 7882] });
+    });
+
+    it('takes them from an administrator who continues, and logs who did', async () => {
+      const res = await asAdmin('fluxer', { '7881': '7881', '7882': '7882/udp' }, { allowPortsOutsideRange: true });
+      expect(res.status).toBe(201);
+      expect(res.body.ports).toEqual({ '7881': '7881', '7882': '7882/udp' });
+      expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port).sort()).toEqual([7881, 7882]);
+      const events = (await repo.getDeployment(res.body.id))!.events;
+      expect(events.find((e) => e.event === 'ports-outside-range')?.message).toMatch(/^ports 7881, 7882 are outside node-a's port range 8000–8050, allowed by /);
+      // A later save that keeps them needs no override.
+      await request(admin).patch(`/deployments/${res.body.id}`).send({ name: 'Fluxer', ports: { '7881': '7881', '7882': '7882/udp' } }).expect(200);
+    });
+
+    it('never lets the override take a port that is in use', async () => {
+      await asAdmin('first', { '7881': '7881' }, { allowPortsOutsideRange: true }).expect(201);
+      expect((await asAdmin('second', { '7881': '7881' }, { allowPortsOutsideRange: true })).status).toBe(409);
+    });
+
+    it('lets an administrator add one to an existing server', async () => {
+      const id = (await asAdmin('fluxer', { '8001': '80' })).body.id;
+      const refused = await request(admin).patch(`/deployments/${id}`).send({ ports: { '8001': '80', '7881': '7881' } });
+      expect(refused.body).toMatchObject({ code: 'port_outside_range', ports: [7881] });
+      const res = await request(admin).patch(`/deployments/${id}`).send({ ports: { '8001': '80', '7881': '7881' }, allowPortsOutsideRange: true });
+      expect(res.status).toBe(200);
+      expect(res.body.ports).toEqual({ '8001': '80', '7881': '7881' });
+    });
+
+    it('refuses the override from anyone who is not a platform administrator, and a bad value', async () => {
+      const res = await create('fluxer', { '7881': '7881' }, { allowPortsOutsideRange: true });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toMatch(/only a platform administrator/);
+      const mine = (await create('mine', { '8001': '80' })).body.id;
+      expect((await request(app).patch(`/deployments/${mine}`).send({ ports: { '7881': '7881' }, allowPortsOutsideRange: true })).status).toBe(403);
+      expect((await asAdmin('x', { '7881': '7881' }, { allowPortsOutsideRange: 'yes' })).status).toBe(400);
+      expect(await repo.listPortAllocations({ nodeId: 'node-a' })).toHaveLength(1);
+    });
+  });
+
   it('still saves a server whose kept port lies outside a range set later', async () => {
     const mc = await create('minecraft', { '25565': '25565' });
     await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8050 } }).expect(200);

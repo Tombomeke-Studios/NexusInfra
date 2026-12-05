@@ -689,6 +689,16 @@ host port written as **`auto`** — `{ "ports": { "auto": "25565" } }` — takes
 the range (`409` when the range is full). Without a range, any free port may be named and `auto` is
 refused.
 
+**Outside the range anyway (#520).** A refusal for the range alone says which ports, so a client can
+offer to continue: `400 { error: "ports 7881, 7882 are outside this node's port range 8000–8050",
+code: "port_outside_range", ports: [7881, 7882] }` (`409` with the same `code` from a migration). A
+**platform administrator** may send the same request again with `allowPortsOutsideRange: true` — on
+`POST /deployments`, `PATCH /deployments/:id` and `POST /deployments/:id/migrate` — and the ports are
+taken; anyone else gets `403`. Only the range is skipped: a port another server or container holds
+stays `409`, and is said before the range. Each port let through is logged on the server
+(`ports-outside-range`: *"port 7881 is outside node-local's port range 8000–8050, allowed by Liam"*).
+`auto` always picks inside the range.
+
 | Method + path | Purpose |
 |---|---|
 | `PATCH /nodes/:id/ports` | Platform admin. `{ range: { start, end } }`, or `{ range: null }` to remove it. Existing ports outside a new range are **kept**, not renumbered; the answer says how many (`outsideRange`). |
@@ -700,7 +710,7 @@ are recorded once at orchestrator start; of two old servers already sharing a po
 
 ### `POST /deployments/:id/migrate`
 
-Move a **stopped** server to another node (#234) — body `{ nodeId }`. **Platform administrators only**:
+Move a **stopped** server to another node (#234) — body `{ nodeId, allowPortsOutsideRange? }` (see *Host ports*). **Platform administrators only**:
 it moves data between machines, which is fleet management rather than a server role's call.
 
 Answers `202 { status: "migrating" }` once the move is validated, and runs in the background (a

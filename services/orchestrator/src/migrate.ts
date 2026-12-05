@@ -1,6 +1,7 @@
 import { nodeHealth } from './nodeRegistry.js';
 import type { NodeRecord, Repository } from './types.js';
 import { allocatePorts, checkPorts } from './portAllocation.js';
+import { outsideRangeError, rangeOf, type PORT_OUTSIDE_RANGE } from './portPool.js';
 
 // Moving a server to another node (#234).
 //
@@ -35,14 +36,20 @@ export function isMigrating(deploymentId: string): boolean {
   return inFlight.has(deploymentId);
 }
 
-export type MigrationCheck = { ok: true; run: () => Promise<void> } | { ok: false; status: number; error: string };
+export type MigrationCheck = { ok: true; run: () => Promise<void> } | { ok: false; status: number; error: string; code?: typeof PORT_OUTSIDE_RANGE; ports?: number[] };
+
+/** An administrator's "Continue anyway" for ports outside the target's range (#520), and who gave it, for the log. */
+export interface MigrationOptions {
+  allowOutsideRange?: boolean;
+  allowedBy?: string;
+}
 
 /**
  * Validate a move and hand back the work, so the route can answer at once and
  * run it in the background: a large world takes longer than a proxy will hold a
  * request open.
  */
-export async function planMigration(deps: MigrationDeps, deploymentId: string, targetNodeId: string, now = Date.now()): Promise<MigrationCheck> {
+export async function planMigration(deps: MigrationDeps, deploymentId: string, targetNodeId: string, now = Date.now(), options: MigrationOptions = {}): Promise<MigrationCheck> {
   const { repo } = deps;
   const detail = await repo.getDeployment(deploymentId);
   if (!detail) return { ok: false, status: 404, error: 'deployment not found' };
@@ -74,18 +81,25 @@ export async function planMigration(deps: MigrationDeps, deploymentId: string, t
   }
 
   // Its ports have to be free there too (#233) — checked now, claimed at the switch.
-  const ports = await checkPorts(repo, target, config.ports, deploymentId);
-  if (!ports.ok) return { ok: false, status: 409, error: `cannot move to ${target.id}: ${ports.error}` };
+  const ports = await checkPorts(repo, target, config.ports, deploymentId, undefined, { allowOutsideRange: options.allowOutsideRange });
+  if (!ports.ok) return { ok: false, status: 409, error: `cannot move to ${target.id}: ${ports.error}`, ...(ports.code ? { code: ports.code, ports: ports.ports } : {}) };
 
   inFlight.add(deploymentId);
   const run = async () => {
     try {
-      await migrate(deps, deploymentId, config.dockerImage, config.ports, source?.id ?? null, target);
+      await migrate(deps, deploymentId, config.dockerImage, config.ports, source?.id ?? null, target, options);
     } finally {
       inFlight.delete(deploymentId);
     }
   };
   return { ok: true, run };
+}
+
+async function logOutsideRange(deps: MigrationDeps, deploymentId: string, target: NodeRecord, ports: number[], options: MigrationOptions): Promise<void> {
+  const range = rangeOf(target);
+  if (!ports.length || !range) return;
+  const line = outsideRangeError(ports, range).replace("this node's", `${target.name}'s`);
+  await deps.repo.appendDeploymentEvent(deploymentId, 'ports-outside-range', `${line}${options.allowedBy ? `, allowed by ${options.allowedBy}` : ''}`);
 }
 
 async function migrate(
@@ -95,6 +109,7 @@ async function migrate(
   ports: Record<string, string>,
   fromNode: string | null,
   target: NodeRecord,
+  options: MigrationOptions = {},
 ): Promise<void> {
   const { repo, transport } = deps;
   const toNode = target.id;
@@ -102,11 +117,12 @@ async function migrate(
 
   // Never placed: nothing to carry, only a record to change.
   if (!fromNode) {
-    const claimed = await allocatePorts(repo, deploymentId, target, ports);
+    const claimed = await allocatePorts(repo, deploymentId, target, ports, undefined, { allowOutsideRange: options.allowOutsideRange });
     if (!claimed.ok) {
       await repo.appendDeploymentEvent(deploymentId, 'migration-failed', `could not move to ${toNode}: ${claimed.error}`);
       return;
     }
+    await logOutsideRange(deps, deploymentId, target, claimed.outsideRange, options);
     await repo.updateDeploymentStatus(deploymentId, { nodeId: toNode });
     await repo.appendDeploymentEvent(deploymentId, 'migrated', `assigned to ${toNode} (it held no data yet)`);
     return;
@@ -128,8 +144,9 @@ async function migrate(
       copiedBackups.push(backup.ref);
     }
     // Claim its ports on the target last, so a failure above leaves them free.
-    const claimed = await allocatePorts(repo, deploymentId, target, ports);
+    const claimed = await allocatePorts(repo, deploymentId, target, ports, undefined, { allowOutsideRange: options.allowOutsideRange });
     if (!claimed.ok) throw new Error(claimed.error);
+    await logOutsideRange(deps, deploymentId, target, claimed.outsideRange, options);
   } catch (err) {
     // Undo exactly what this migration created, and nothing else.
     for (const path of imported) await transport.removeVolume(toUrl, deploymentId, path).catch(() => undefined);

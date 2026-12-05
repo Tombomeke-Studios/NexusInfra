@@ -509,6 +509,14 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   database. It should be encrypted at rest (the `FINVAULT_MESSAGE_KEY` primitives already exist) or
   vaulted before production — tracked with the auth/secrets hardening (#21).
 
+## Host ports outside a node's range (#520)
+
+A node's port range is the administrator's say over which host ports servers may publish. Only a
+**platform administrator** may step outside it (`allowPortsOutsideRange`, checked in the API — a
+server owner or a per-server role gets `403`, whatever the panel shows), only for explicit ports
+(`auto` stays inside), and never onto a port another server or container already holds. Each such
+port is written to the server's activity with who allowed it, so an exception can be found later.
+
 ## The built-in reverse proxy
 
 - **One Traefik per node, run by the agent, with as little as Traefik can have.** No Docker socket,

@@ -22,7 +22,7 @@ import { BackupPathMissingError, enforceRetention, takeBackup, type Snapshot } f
 import { parseRetention } from './retention.js';
 import { isMigrating, planMigration, type MigrationTransport } from './migrate.js';
 import { allocatePorts, checkPorts, externalClash, gamePorts, type ExternalPorts } from './portAllocation.js';
-import { parsePortRange } from './portPool.js';
+import { outsideRangeError, parsePortRange, rangeOf, type PortPlan } from './portPool.js';
 import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
 import { getMinecraftVersions } from './minecraftVersions.js';
@@ -489,6 +489,28 @@ export function createApiRouter(deps: ApiDeps): Router {
     return resolveAgentUrl(node, NODE_AGENT_URL);
   };
 
+  /**
+   * An administrator's "Continue anyway" for explicit ports outside a node's
+   * range (#520). Only the range: a port that is taken stays refused. The
+   * answer is the flag to pass on, or the refusal to send.
+   */
+  const portRangeOverride = (req: Request, value: unknown): { allow: boolean } | { status: 400 | 403; error: string } => {
+    if (value === undefined || value === false) return { allow: false };
+    if (value !== true) return { status: 400, error: 'allowPortsOutsideRange must be true or false' };
+    const { platformRole } = principalOf(req);
+    if (platformRole !== 'admin' && platformRole !== 'owner') return { status: 403, error: "only a platform administrator may use ports outside a node's port range" };
+    return { allow: true };
+  };
+  /** A port refusal as the panel needs it: the sentence, and for the range alone the code and ports it offers to override. */
+  const portRefusal = (plan: Extract<PortPlan, { ok: false }>) => ({ error: plan.error, ...(plan.code ? { code: plan.code, ports: plan.ports } : {}) });
+  /** Who let ports outside the range through, in the activity log. */
+  const logOutsideRange = async (req: Request, deploymentId: string, node: NodeRecord, ports: number[]) => {
+    const range = rangeOf(node);
+    if (!ports.length || !range) return;
+    const me = await repo.getUser(principalOf(req).id);
+    await repo.appendDeploymentEvent(deploymentId, 'ports-outside-range', `${outsideRangeError(ports, range).replace("this node's", `${node.name}'s`)}, allowed by ${me?.displayName || me?.email || principalOf(req).id}`);
+  };
+
   const STOP_TIMEOUT_ERROR = `stopTimeoutSec must be whole seconds from 1 to ${STOP_TIMEOUT_MAX_SEC}, or null for Docker's default`;
 
   // A server's detail with its environment as this caller may see it: values
@@ -502,7 +524,9 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
   router.post('/deployments', async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database, allowPortsOutsideRange } = req.body ?? {};
+    const override = portRangeOverride(req, allowPortsOutsideRange);
+    if ('error' in override) return res.status(override.status).json({ error: override.error });
     if (typeof name !== 'string' || !name) {
       return res.status(400).json({ error: 'name is required' });
     }
@@ -699,8 +723,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     const external = await externalPortsOn(node.id);
     const portsNamed = Object.keys((ports as Record<string, string> | undefined) ?? {}).length > 0;
     if (egg && !portsNamed && hostPort !== 'none') spec.ports = await gamePorts(repo, node, spec.ports, external);
-    const portPlan = await checkPorts(repo, node, spec.ports, undefined, external);
-    if (!portPlan.ok) return res.status(portPlan.status).json({ error: portPlan.error });
+    const portPlan = await checkPorts(repo, node, spec.ports, undefined, external, { allowOutsideRange: override.allow });
+    if (!portPlan.ok) return res.status(portPlan.status).json(portRefusal(portPlan));
     spec.ports = portPlan.ports;
 
     const config = await repo.createServerConfig({
@@ -718,13 +742,14 @@ export function createApiRouter(deps: ApiDeps): Router {
       type: spec.type,
     });
     const deployment = await repo.createDeployment(config.id, node.id);
-    const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external);
+    const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external, { allowOutsideRange: override.allow });
     if (!allocated.ok) {
       // Lost a race for a port between the check and the write.
       await repo.deleteDeployment(deployment.id);
-      return res.status(allocated.status).json({ error: allocated.error });
+      return res.status(allocated.status).json(portRefusal(allocated));
     }
     await repo.appendDeploymentEvent(deployment.id, 'created', `placed on node ${node.id}`);
+    await logOutsideRange(req, deployment.id, node, allocated.outsideRange);
 
     await emit('infra.deployment.created', { type: 'deployment.created', payload: { deploymentId: deployment.id, userId: config.userId, resourceLimits: config.resourceLimits } });
     const start = () => emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, deployment.id, node.id) });
@@ -836,8 +861,10 @@ export function createApiRouter(deps: ApiDeps): Router {
   // silently restarted someone's server would be a worse surprise than one that
   // waits; the panel says the change lands on the next start.
   router.patch('/deployments/:id', requirePermission('server.edit'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths, allowPortsOutsideRange } = req.body ?? {};
     const patch: UpdateServerConfigInput = {};
+    const override = portRangeOverride(req, allowPortsOutsideRange);
+    if ('error' in override) return res.status(override.status).json({ error: override.error });
 
     const existing = await repo.getDeploymentConfig(req.params.id);
     if (!existing) return res.status(404).json({ error: 'deployment not found' });
@@ -951,9 +978,10 @@ export function createApiRouter(deps: ApiDeps): Router {
     // New ports are claimed on the server's node before they are stored (#233),
     // so a config can never name a port that another server there holds.
     if (patch.ports && node) {
-      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports, await externalPortsOn(node.id));
-      if (!allocated.ok) return res.status(allocated.status).json({ error: allocated.error });
+      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports, await externalPortsOn(node.id), { allowOutsideRange: override.allow });
+      if (!allocated.ok) return res.status(allocated.status).json(portRefusal(allocated));
       patch.ports = allocated.ports;
+      await logOutsideRange(req, req.params.id, node, allocated.outsideRange);
     }
 
     const updated = await repo.updateDeploymentConfig(req.params.id, patch);
@@ -1250,8 +1278,14 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.post('/deployments/:id/migrate', requirePlatformAdmin, async (req: Request, res: Response) => {
     const nodeId = typeof req.body?.nodeId === 'string' ? req.body.nodeId : '';
     if (!nodeId) return res.status(400).json({ error: 'nodeId is required' });
-    const plan = await planMigration({ repo, transport: migrationTransport, agentUrlFor }, req.params.id, nodeId);
-    if (!plan.ok) return res.status(plan.status).json({ error: plan.error });
+    const override = portRangeOverride(req, req.body?.allowPortsOutsideRange);
+    if ('error' in override) return res.status(override.status).json({ error: override.error });
+    const me = await repo.getUser(principalOf(req).id);
+    const plan = await planMigration({ repo, transport: migrationTransport, agentUrlFor }, req.params.id, nodeId, Date.now(), {
+      allowOutsideRange: override.allow,
+      allowedBy: me?.displayName || me?.email || principalOf(req).id,
+    });
+    if (!plan.ok) return res.status(plan.status).json({ error: plan.error, ...(plan.code ? { code: plan.code, ports: plan.ports } : {}) });
     runMigration(plan.run);
     return res.status(202).json({ status: 'migrating', deploymentId: req.params.id, nodeId });
   });
