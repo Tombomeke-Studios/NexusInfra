@@ -13,6 +13,7 @@ import {
   addressFromAgentUrl,
   nodeAddress,
   parseProxyAddress,
+  parseRouteChange,
   parseRouteInput,
   planCluster,
 } from './proxyRoutes.js';
@@ -78,6 +79,23 @@ describe('parseRouteInput', () => {
     [{ domain: 'nope', containerPort: 80 }],
   ])('refuses %j', (body) => {
     expect(parseRouteInput(body)).toHaveProperty('error');
+  });
+});
+
+describe('parseRouteChange', () => {
+  it('takes a port, LAN only, or both', () => {
+    expect(parseRouteChange({ containerPort: '8080' })).toEqual({ containerPort: 8080 });
+    expect(parseRouteChange({ lanOnly: false })).toEqual({ lanOnly: false });
+    expect(parseRouteChange({ containerPort: 80, lanOnly: true })).toEqual({ containerPort: 80, lanOnly: true });
+  });
+  it.each([
+    [{}],
+    [{ containerPort: 0 }],
+    [{ containerPort: '80/udp' }],
+    [{ lanOnly: 'no' }],
+    [{ domain: 'other.example.com', containerPort: 80 }],
+  ])('refuses %j', (body) => {
+    expect(parseRouteChange(body)).toHaveProperty('error');
   });
 });
 
@@ -591,6 +609,37 @@ describe('proxy routes', () => {
       expect(res.status).toBe(200);
       expect(await repo.listProxyRoutes()).toHaveLength(0);
       expect(lastPutTo('node-a')).toMatchObject({ routes: [] });
+    });
+
+    it('changes a route\'s port and who may use it, logs it, and hands the node the new route', async () => {
+      const id = (await addRoute()).body.route.id;
+      calls = [];
+      const res = await request(admin()).patch(`/deployments/${deploymentId}/routes/${id}`).send({ containerPort: 8080, lanOnly: false });
+      expect(res.status).toBe(200);
+      expect(res.body.route).toMatchObject({ id, domain: 'shop.example.com', containerPort: 8080, lanOnly: false });
+      expect(res.body.sync).toMatchObject({ ok: true });
+      expect(lastPutTo('node-a')).toMatchObject({ routes: [{ domain: 'shop.example.com', containerPort: 8080, lanOnly: false }] });
+      const events = (await repo.getDeployment(deploymentId))!.events;
+      expect(events.some((e) => e.message === 'shop.example.com: port 80 → 8080, now open to everyone')).toBe(true);
+    });
+
+    it('refuses a bad change, a new domain, another server\'s route, and anyone but an administrator', async () => {
+      const id = (await addRoute()).body.route.id;
+      const patch = (body: Record<string, unknown>, server = deploymentId, app = admin()) => request(app).patch(`/deployments/${server}/routes/${id}`).send(body);
+      expect((await patch({ containerPort: 0 })).status).toBe(400);
+      expect((await patch({ domain: 'other.example.com' })).status).toBe(400);
+      const other = (await request(admin()).post('/deployments').send({ name: 'other', dockerImage: 'nginx' })).body.id;
+      expect((await patch({ containerPort: 8080 }, other)).status).toBe(404);
+      expect((await patch({ containerPort: 8080 }, deploymentId, appFor(OWNER))).status).toBe(403);
+      expect(await repo.listProxyRoutes()).toEqual([expect.objectContaining({ containerPort: 80, lanOnly: true })]);
+    });
+
+    it('will not move a game server\'s domain onto its game port', async () => {
+      const valheim = (await request(admin()).post('/deployments').send({ name: 'v', eggId: 'valheim' })).body.id;
+      const id = (await request(admin()).post(`/deployments/${valheim}/routes`).send({ domain: 'v.example.com', containerPort: 8080 })).body.route.id;
+      const res = await request(admin()).patch(`/deployments/${valheim}/routes/${id}`).send({ containerPort: 2456 });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/game port/);
     });
 
     it('will not remove another server\'s route through this one', async () => {

@@ -732,6 +732,8 @@ export interface Repository {
   createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord>;
   /** One server's routes, or every route when no server is named. Oldest first. */
   listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]>;
+  /** Change where a route goes and who may use it; the domain stays. Null when there is no such route. */
+  updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null>;
   deleteProxyRoute(id: string): Promise<void>;
 
   // Backups (#110).

@@ -1007,6 +1007,13 @@ export class PrismaRepository implements Repository {
     return rows.map(toProxyRouteRecord);
   }
 
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
+    const { count } = await this.client.proxyRoute.updateMany({ where: { id }, data: patch });
+    if (!count) return null;
+    const row = await this.client.proxyRoute.findUnique({ where: { id } });
+    return row ? toProxyRouteRecord(row) : null;
+  }
+
   async deleteProxyRoute(id: string): Promise<void> {
     await this.client.proxyRoute.deleteMany({ where: { id } });
   }

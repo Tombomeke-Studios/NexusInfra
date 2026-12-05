@@ -670,6 +670,14 @@ export class InMemoryRepository implements Repository {
       .map((r) => ({ ...r }));
   }
 
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
+    const route = this.proxyRoutes.get(id);
+    if (!route) return null;
+    const next = { ...route, ...patch };
+    this.proxyRoutes.set(id, next);
+    return { ...next };
+  }
+
   async deleteProxyRoute(id: string): Promise<void> {
     this.proxyRoutes.delete(id);
   }
