@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cronMatches, isValidCron } from './cron.js';
+import { cronMatches, isValidCron, isValidTimeZone, wallClock } from './cron.js';
 
 // A fixed UTC instant: 2026-07-24 (Friday) 04:00.
 const at = (iso: string) => new Date(iso);
@@ -43,5 +43,26 @@ describe('isValidCron', () => {
   it('rejects the wrong field count', () => {
     expect(isValidCron('0 4 * *')).toBe(false);
     expect(isValidCron('')).toBe(false);
+  });
+});
+
+describe('time zones', () => {
+  it('reads the wall clock of the zone', () => {
+    expect(wallClock(new Date('2026-07-24T22:30:00Z'), 'Europe/Brussels')).toEqual({ minute: 30, hour: 0, day: 25, month: 7, weekday: 6 });
+    expect(wallClock(new Date('2026-07-24T22:30:00Z'))).toEqual({ minute: 30, hour: 22, day: 24, month: 7, weekday: 5 });
+  });
+
+  it('matches day-of-week on the local date, not the UTC one', () => {
+    // 23:30 UTC on Sunday is 01:30 Monday in Brussels (summer).
+    expect(cronMatches('30 1 * * 1', new Date('2026-07-26T23:30:00Z'), 'Europe/Brussels')).toBe(true);
+    expect(cronMatches('30 1 * * 1', new Date('2026-07-26T23:30:00Z'))).toBe(false);
+  });
+
+  it('accepts IANA zones and refuses anything else', () => {
+    expect(isValidTimeZone('Europe/Brussels')).toBe(true);
+    expect(isValidTimeZone('UTC')).toBe(true);
+    expect(isValidTimeZone('Mars/Olympus')).toBe(false);
+    expect(isValidTimeZone('')).toBe(false);
+    expect(isValidTimeZone(42)).toBe(false);
   });
 });

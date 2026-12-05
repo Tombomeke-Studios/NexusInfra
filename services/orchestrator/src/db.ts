@@ -1,9 +1,11 @@
 import { randomUUID } from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { createRequire } from 'module';
-import { isPostgresUrl } from 'shared';
+import { fileURLToPath } from 'url';
+import { assertMigrated, isPostgresUrl, migrationsDirFor, shippedMigrations, type AppliedMigration } from 'shared';
 import { parseRetention, type BackupRetention } from './retention.js';
 import { PortConflictError } from './portPool.js';
+import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
   DeploymentDetail,
@@ -34,9 +36,12 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   TeamMemberRecord,
   TeamMemberView,
   TeamRecord,
+  TeamServerView,
   UpdateServerScheduleInput,
   UpsertNodeInput,
   UserRecord,
+  NodeSampleRecord,
+  ServerSampleRecord,
 } from './types.js';
 
 // Prisma-backed Repository (SQLite). The mapping helpers below convert between
@@ -59,6 +64,43 @@ export function getPrisma(): PrismaClient {
     prisma = new Client() as PrismaClient;
   }
   return prisma;
+}
+
+/**
+ * Puts a SQLite database in write-ahead-log mode; does nothing for PostgreSQL.
+ *
+ * SQLite's default rollback journal writes every changed page twice — once to
+ * the journal, once to the database — and creates and deletes the journal file
+ * on every commit. WAL appends each change once to `<db>-wal` and folds it back
+ * into the database at checkpoints: fewer writes and fsyncs, and reads no longer
+ * wait on a write. The mode is stored in the database file, so this only has to
+ * succeed once; it is asked at every start because asking is free. Two extra
+ * files (`-wal`, `-shm`) live next to the database in the same volume — a file
+ * copy of the database has to take all three, or stop the orchestrator first.
+ * Returns the journal mode the database is now in, or null for PostgreSQL.
+ */
+export async function useWriteAheadLog(
+  client: Pick<PrismaClient, '$queryRawUnsafe'> = getPrisma(),
+  url: string | undefined = process.env.DATABASE_URL
+): Promise<string | null> {
+  if (isPostgresUrl(url)) return null;
+  const rows = await client.$queryRawUnsafe<{ journal_mode: string }[]>('PRAGMA journal_mode = WAL');
+  return rows[0]?.journal_mode ?? null;
+}
+
+/**
+ * Exits unless the database has every migration this image ships (#192). The
+ * runtime image no longer migrates; its `migrate` image does, and a stack put
+ * together by hand can leave that step out. Reads `_prisma_migrations` only.
+ */
+export async function assertDatabaseMigrated(): Promise<void> {
+  const serviceDir = fileURLToPath(new URL('..', import.meta.url));
+  await assertMigrated({
+    service: 'orchestrator',
+    shipped: shippedMigrations(migrationsDirFor(serviceDir)),
+    readApplied: () =>
+      getPrisma().$queryRawUnsafe<AppliedMigration[]>('SELECT migration_name, finished_at, rolled_back_at FROM "_prisma_migrations"'),
+  });
 }
 
 type PrismaTeam = Awaited<ReturnType<PrismaClient['team']['findFirstOrThrow']>>;
@@ -155,12 +197,30 @@ function toApiTokenRecord(t: {
   };
 }
 
+/** A node's stored LAN ranges; anything unreadable counts as unset, which is the private ranges. */
+function parseLanRanges(raw: string | null): string[] | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as unknown;
+    return Array.isArray(value) && value.every((v) => typeof v === 'string') ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
+  return { id: r.id, deploymentId: r.deploymentId, domain: r.domain, containerPort: r.containerPort, lanOnly: r.lanOnly, createdBy: r.createdBy, createdAt: r.createdAt.toISOString() };
+}
+
 function toNodeRecord(n: PrismaNode): NodeRecord {
   return {
     maintenance: n.maintenance,
     portRangeStart: n.portRangeStart ?? null,
     portRangeEnd: n.portRangeEnd ?? null,
     connection: n.connection === 'outbound' ? 'outbound' : 'direct',
+    proxyRole: n.proxyRole === 'entry' || n.proxyRole === 'internal' ? n.proxyRole : 'off',
+    proxyAddress: n.proxyAddress ?? null,
+    proxyLanRanges: parseLanRanges(n.proxyLanRanges),
     cpuCores: n.cpuCores,
     id: n.id,
     name: n.name,
@@ -250,6 +310,8 @@ function toDatabaseRecord(d: PrismaDatabase): ServerDatabaseRecord {
     password: d.password,
     host: d.host,
     port: d.port,
+    lanHost: d.lanHost,
+    lanPort: d.lanPort,
     containerId: d.containerId,
     status: d.status,
     createdAt: d.createdAt.toISOString(),
@@ -276,6 +338,7 @@ function toScheduleRecord(s: PrismaSchedule): ServerScheduleRecord {
     deploymentId: s.deploymentId,
     name: s.name,
     cron: s.cron,
+    timezone: s.timezone,
     action: s.action,
     enabled: s.enabled,
     lastRunAt: iso(s.lastRunAt),
@@ -361,6 +424,21 @@ export class PrismaRepository implements Repository {
       orderBy: { createdAt: 'asc' },
     });
     return rows.map(toTeamRecord);
+  }
+
+  async renameTeam(id: string, name: string): Promise<TeamRecord | null> {
+    // updateMany, not update: a missing row is an answer here, not an exception.
+    const { count } = await this.client.team.updateMany({ where: { id }, data: { name } });
+    return count ? this.getTeam(id) : null;
+  }
+
+  async listTeamServers(teamId: string): Promise<TeamServerView[]> {
+    const rows = await this.client.deployment.findMany({
+      where: { serverConfig: { teamId } },
+      include: { serverConfig: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map((d) => ({ id: d.id, name: d.serverConfig.name, status: d.status, ownerId: d.serverConfig.userId }));
   }
 
   async deleteTeam(id: string): Promise<void> {
@@ -613,6 +691,9 @@ export class PrismaRepository implements Repository {
         portRangeStart: input.portRange?.start ?? null,
         portRangeEnd: input.portRange?.end ?? null,
         connection: input.connection ?? 'direct',
+        proxyRole: input.proxyRole ?? 'off',
+        proxyAddress: input.proxyAddress ?? null,
+        proxyLanRanges: input.proxyLanRanges ? JSON.stringify(input.proxyLanRanges) : null,
         // Registered-but-unseen → epoch so it reads offline until its agent beats.
         lastHeartbeat: new Date(0),
       },
@@ -622,6 +703,9 @@ export class PrismaRepository implements Repository {
         ...(input.agentUrl !== undefined ? { agentUrl: input.agentUrl } : {}),
         ...(input.maintenance !== undefined ? { maintenance: input.maintenance } : {}),
         ...(input.connection !== undefined ? { connection: input.connection } : {}),
+        ...(input.proxyRole !== undefined ? { proxyRole: input.proxyRole } : {}),
+        ...(input.proxyAddress !== undefined ? { proxyAddress: input.proxyAddress } : {}),
+        ...(input.proxyLanRanges !== undefined ? { proxyLanRanges: input.proxyLanRanges ? JSON.stringify(input.proxyLanRanges) : null } : {}),
         ...(input.portRange !== undefined
           ? { portRangeStart: input.portRange?.start ?? null, portRangeEnd: input.portRange?.end ?? null }
           : {}),
@@ -635,7 +719,50 @@ export class PrismaRepository implements Repository {
     await this.client.deployment.updateMany({ where: { nodeId: id }, data: { nodeId: null } });
     // Ports on a machine that is gone are held by nothing (#233).
     await this.client.portAllocation.deleteMany({ where: { nodeId: id } });
+    await this.client.nodeSample.deleteMany({ where: { nodeId: id } });
     await this.client.node.delete({ where: { id } });
+  }
+
+  // One minute's rows for a whole fleet are a few dozen at most: upserts in one
+  // transaction (SQLite has no createMany skipDuplicates), so a minute reported
+  // twice replaces itself instead of failing the batch.
+  async addNodeSamples(rows: NodeSampleRecord[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.client.$transaction(
+      rows.map((r) => {
+        const data = { ...r, at: new Date(r.at) };
+        return this.client.nodeSample.upsert({ where: { nodeId_at: { nodeId: r.nodeId, at: data.at } }, create: data, update: data });
+      })
+    );
+  }
+
+  async addServerSamples(rows: ServerSampleRecord[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.client.$transaction(
+      rows.map((r) => {
+        const data = { ...r, at: new Date(r.at) };
+        return this.client.serverSample.upsert({ where: { deploymentId_at: { deploymentId: r.deploymentId, at: data.at } }, create: data, update: data });
+      })
+    );
+  }
+
+  async listNodeSamples(nodeId: string, since: string): Promise<NodeSampleRecord[]> {
+    const rows = await this.client.nodeSample.findMany({ where: { nodeId, at: { gte: new Date(since) } }, orderBy: { at: 'asc' } });
+    return rows.map((r) => ({ ...r, at: r.at.toISOString() }));
+  }
+
+  async listServerSamples(deploymentId: string, since: string): Promise<ServerSampleRecord[]> {
+    const rows = await this.client.serverSample.findMany({ where: { deploymentId, at: { gte: new Date(since) } }, orderBy: { at: 'asc' } });
+    return rows.map((r) => ({ ...r, at: r.at.toISOString() }));
+  }
+
+  async deleteSamplesBefore(cutoff: string): Promise<number> {
+    const at = { lt: new Date(cutoff) };
+    const [nodes, servers] = await this.client.$transaction([
+      this.client.nodeSample.deleteMany({ where: { at } }),
+      this.client.serverSample.deleteMany({ where: { at } }),
+    ]);
+    return nodes.count + servers.count;
   }
 
   async setNodeLinkTokenHash(id: string, hash: string): Promise<void> {
@@ -724,6 +851,8 @@ export class PrismaRepository implements Repository {
           { subusers: { some: { userId: user.id, status: 'active' } } },
           // Plus everything shared with a team they belong to (#177).
           { serverConfig: { team: { members: { some: { userId: user.id } } } } },
+          // …and of teams they own, which holds no membership row for them.
+          { serverConfig: { team: { ownerId: user.id } } },
         ],
       },
       include: { serverConfig: true },
@@ -825,6 +954,8 @@ export class PrismaRepository implements Repository {
       this.client.serverSchedule.deleteMany({ where: { deploymentId: id } }),
       this.client.serverSubuser.deleteMany({ where: { deploymentId: id } }),
       this.client.portAllocation.deleteMany({ where: { deploymentId: id } }),
+      this.client.serverSample.deleteMany({ where: { deploymentId: id } }),
+      this.client.proxyRoute.deleteMany({ where: { deploymentId: id } }),
       this.client.deployment.delete({ where: { id } }),
     ]);
     await this.client.serverConfig.delete({ where: { id: deployment.serverConfigId } }).catch(() => {
@@ -849,6 +980,29 @@ export class PrismaRepository implements Repository {
 
   async deleteDatabase(id: string): Promise<void> {
     await this.client.serverDatabase.delete({ where: { id } });
+  }
+
+  async createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord> {
+    try {
+      return toProxyRouteRecord(await this.client.proxyRoute.create({ data: { id: randomUUID(), ...input } }));
+    } catch (err) {
+      // The unique index on the domain is the real guard: two administrators
+      // adding the same domain at once both pass any check made before this.
+      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain);
+      throw err;
+    }
+  }
+
+  async listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]> {
+    const rows = await this.client.proxyRoute.findMany({
+      where: deploymentId === undefined ? {} : { deploymentId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(toProxyRouteRecord);
+  }
+
+  async deleteProxyRoute(id: string): Promise<void> {
+    await this.client.proxyRoute.deleteMany({ where: { id } });
   }
 
   async createNotificationChannel(input: Omit<NotificationChannelRecord, 'id' | 'lastDeliveryAt' | 'lastError' | 'createdAt'>): Promise<NotificationChannelRecord> {
@@ -1019,6 +1173,7 @@ export class PrismaRepository implements Repository {
       data: {
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.cron !== undefined ? { cron: patch.cron } : {}),
+        ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
         ...(patch.action !== undefined ? { action: patch.action } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
         ...(patch.lastRunAt !== undefined ? { lastRunAt: patch.lastRunAt ? new Date(patch.lastRunAt) : null } : {}),

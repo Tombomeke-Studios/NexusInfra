@@ -26,6 +26,8 @@ export interface NodeView {
   ramTotalMb: number | null;
   diskUsedGb: number | null;
   diskTotalGb: number | null;
+  /** The node's NVIDIA GPUs from its latest heartbeat; absent for a node without one it can see. */
+  gpus?: NodeGpu[];
   health: NodeHealth;
   /** Drained on purpose (#258): still running, but taking nothing new. */
   /** The node's host-port pool (#233); null for none. */
@@ -39,6 +41,16 @@ export interface NodeView {
    * from live usage.
    */
   capacity?: NodeCapacity;
+}
+
+/** One GPU on a node. A figure the driver cannot report is absent, never 0. */
+export interface NodeGpu {
+  index: number;
+  name: string;
+  utilPercent?: number;
+  memUsedMb?: number;
+  memTotalMb?: number;
+  temperatureC?: number;
 }
 
 export interface NodeCapacity {
@@ -164,6 +176,8 @@ export interface Egg {
   variables: EggVariable[];
   /** Which variable is the JVM heap, when this server has one (#271). */
   memoryVariable?: string;
+  /** How its status is asked. `minecraft` is also the one kind of game a domain can reach without a port. */
+  query?: { protocol: 'minecraft' | 'bedrock' | 'a2s'; port: string };
 }
 
 /**
@@ -173,6 +187,61 @@ export interface Egg {
  */
 export function listEggs(): Promise<Egg[]> {
   return request('/eggs');
+}
+
+/** A version the wizard offers for an app, looked up by the orchestrator. */
+export interface AppVersion {
+  version: string;
+  tag: string;
+  /** `security`: past active support, still patched. `unknown`: nobody tracks it. */
+  support: 'active' | 'security' | 'unknown';
+  eol: string | null;
+}
+
+/** One entry of the app catalogue (`GET /apps`): a website kind, an app or a database. */
+export interface AppEntry {
+  id: string;
+  name: string;
+  kind: 'website' | 'app';
+  category: 'web' | 'tools' | 'database' | 'admin';
+  logo: string;
+  description: string;
+  image: string;
+  port: number;
+  database: { engines: DatabaseEngine[]; required: boolean } | null;
+  versions: AppVersion[];
+  defaultTag: string | null;
+}
+
+export function listApps(): Promise<AppEntry[]> {
+  return request('/apps');
+}
+
+/** Who stands behind an image on Docker Hub: Docker, a verified publisher, a sponsored project, or anybody. */
+export type ImageSource = 'official' | 'verified' | 'open-source' | 'community';
+
+/** One Docker Hub search result (`GET /images/search`). `name` is what to pull. */
+export interface HubImage {
+  name: string;
+  description: string;
+  source: ImageSource;
+  stars: number | null;
+  pulls: string | null;
+}
+
+/**
+ * Images on Docker Hub, asked by the orchestrator. Community images only when
+ * asked for. `reachable: false` means Docker Hub could not be asked.
+ */
+export function searchImages(query: string, community: boolean): Promise<{ reachable: boolean; results: HubImage[] }> {
+  const params = new URLSearchParams({ q: query });
+  if (community) params.set('community', 'true');
+  return request(`/images/search?${params}`);
+}
+
+/** A Docker Hub image's tags, newest-updated first, `latest` at the top when it has one. */
+export function imageTags(repo: string): Promise<{ reachable: boolean; tags: string[] }> {
+  return request(`/images/tags?${new URLSearchParams({ repo })}`);
 }
 
 /**
@@ -187,7 +256,19 @@ export type CreateDeploymentInput = CreateDeploymentBase &
     dockerImage?: never;
     /** Import an existing directory on the node as this server's data (#268). */
     dataPath?: string;
-  } | { dockerImage: string; eggId?: never });
+  } | { dockerImage: string; eggId?: never; appId?: never }
+  | {
+    /** From the app catalogue: the entry decides image, port and data directories. */
+    appId: string;
+    /** Any image tag; the offered versions are suggestions. */
+    appVersion?: string;
+    /** A host port, `auto` from the node's range, or `none` for a server reached by a domain only. */
+    hostPort?: number | 'auto' | 'none';
+    /** A database made before the first start; the app's variables name it. */
+    database?: { engine: DatabaseEngine };
+    eggId?: never;
+    dockerImage?: never;
+  });
 
 interface CreateDeploymentBase {
   name: string;
@@ -408,6 +489,12 @@ export interface AppConfig {
   sftpPort?: number | null;
   /** Whether this installation confirms email addresses (#367); a top-up then needs a confirmed one. */
   emailVerification?: boolean;
+  /** Hosted only, when configured (#435, #436): a link to FinVault, and the payee a top-up's QR names. */
+  finvault?: { url: string | null; payee: { name: string; iban: string } | null };
+  /** TEMPORARY (#439): hosted, with BILLING_TEST_TOOLS=true — the Customers page shows its test tools. */
+  billingTestTools?: boolean;
+  /** The release the server runs (#447). */
+  version?: string;
 }
 
 /** One server's disk use (#347); a null is something the node could not measure. */
@@ -449,6 +536,52 @@ export function getNodeDisk(nodeId: string): Promise<{ measuredAt: string; deplo
   return request(`/nodes/${encodeURIComponent(nodeId)}/disk`);
 }
 
+/** One stored history: a point per bucket that had data; a missing bucket is a gap. */
+export interface History<P> {
+  range: '1h' | '3h' | '24h' | '7d';
+  bucketMinutes: number;
+  from: string;
+  to: string;
+  points: P[];
+}
+
+export interface NodeHistoryPoint {
+  at: string;
+  /** Share of the whole machine. */
+  cpuPercent: number;
+  cpuCores: number | null;
+  ramUsedMb: number;
+  ramTotalMb: number | null;
+  diskUsedGb: number | null;
+  diskTotalGb: number | null;
+  /** All of the node's GPUs together: average utilisation, memory added up. Null where it reported none. */
+  gpuPercent: number | null;
+  gpuMemUsedMb: number | null;
+  gpuMemTotalMb: number | null;
+}
+
+export interface ServerHistoryPoint {
+  at: string;
+  /** Per core, as `docker stats`: 150 = one and a half cores. */
+  cpuPercent: number;
+  /** What it was measured against: its CPU cap, or the machine's cores. */
+  cpuCores: number;
+  memUsedMb: number;
+  memLimitMb: number;
+  rxKbps: number;
+  txKbps: number;
+}
+
+/** A node's resource history (administrators). */
+export function getNodeHistory(nodeId: string, range: History<unknown>['range']): Promise<History<NodeHistoryPoint>> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/history?range=${range}`);
+}
+
+/** A server's resource history (anyone who may see the server). */
+export function getServerHistory(deploymentId: string, range: History<unknown>['range']): Promise<History<ServerHistoryPoint>> {
+  return request(`/deployments/${encodeURIComponent(deploymentId)}/history?range=${range}`);
+}
+
 /** Ask for a reset link (#344). The answer is the same whether or not the account exists. */
 export function requestPasswordReset(email: string): Promise<{ status: string; message: string }> {
   return request('/auth/password-reset', { method: 'POST', body: JSON.stringify({ email }) });
@@ -472,6 +605,35 @@ export function requestEmailVerification(): Promise<{ status: 'sent' | 'verified
 /** Public config — read before login to decide whether billing UI renders (#144). */
 export function getConfig(): Promise<AppConfig> {
   return request('/config');
+}
+
+// ── System (#447, platform administrators) ─────────────────────────────────
+export interface SystemComponent {
+  service: string;
+  nodeId?: string;
+  label: string;
+  reachable: boolean;
+  version: string | null;
+  edition: string | null;
+  problem?: string;
+}
+
+export interface SystemFeature {
+  id: string;
+  label: string;
+  state: 'on' | 'off' | 'warning';
+  summary: string;
+  variables: string[];
+}
+
+export interface SystemReport {
+  components: SystemComponent[];
+  versionProblem: string | null;
+  features: SystemFeature[];
+}
+
+export function getSystemReport(): Promise<SystemReport> {
+  return request('/admin/system');
 }
 
 // ── Billing (hosted edition; proxied through the orchestrator, #149) ───────────
@@ -541,6 +703,8 @@ export interface LedgerEntry {
   description: string;
   /** Why a top-up failed, in FinVault's words (#351). */
   failureReason?: string | null;
+  /** The FinVault address a top-up's request went to (#445); null when it is paid by QR alone. */
+  payerEmail?: string | null;
   createdAt: string;
 }
 
@@ -626,6 +790,25 @@ export function adminSetAccountPlan(userId: string, planId: string): Promise<Bil
   return request(`/billing/admin/accounts/${encodeURIComponent(userId)}/plan`, { method: 'PUT', body: JSON.stringify({ planId }) });
 }
 
+/** TEMPORARY test tools (#439): the billing clock, which only moves forward. */
+export interface TestClock {
+  now: string;
+  offsetHours: number;
+}
+
+export function adminTestClock(): Promise<TestClock> {
+  return request('/billing/admin/test/clock');
+}
+
+export function adminAdvanceTestClock(hours: number): Promise<TestClock> {
+  return request('/billing/admin/test/clock', { method: 'POST', body: JSON.stringify({ hours }) });
+}
+
+/** Puts the account on its own test plan with these numbers (anything left out stays as it is). */
+export function adminSetTestPlan(userId: string, change: { pricePerHour?: number; freeHoursPerMonth?: number }): Promise<BillingPlanOption> {
+  return request(`/billing/admin/test/accounts/${encodeURIComponent(userId)}/plan`, { method: 'POST', body: JSON.stringify(change) });
+}
+
 /** A negative amount removes credit. The reason is shown to the customer. */
 export function adminAdjustCredit(userId: string, amount: number, reason: string): Promise<{ wallet: CreditWallet }> {
   return request(`/billing/admin/accounts/${encodeURIComponent(userId)}/credit`, { method: 'POST', body: JSON.stringify({ amount, reason }) });
@@ -655,8 +838,15 @@ export function getLedger(): Promise<LedgerEntry[]> {
 }
 
 /** `payerEmail` is the FinVault account that was asked to pay — where the customer goes to approve it (#351). */
-export function topUp(amount: number): Promise<{ status: string; reference: string; payerEmail?: string }> {
-  return request('/billing/topup', { method: 'POST', body: JSON.stringify({ amount }) });
+/**
+ * How a top-up is paid (#445): a payment request in a FinVault account — the
+ * signed-in one's own address unless `finvaultEmail` names another — or, with
+ * `payWith: 'qr'`, no request in anybody's inbox, only the QR code.
+ */
+export type TopUpPayer = { payWith: 'qr' } | { payWith?: 'email'; finvaultEmail?: string };
+
+export function topUp(amount: number, payer: TopUpPayer = {}): Promise<{ status: string; reference: string; payerEmail?: string | null }> {
+  return request('/billing/topup', { method: 'POST', body: JSON.stringify({ amount, ...payer }) });
 }
 
 /**
@@ -907,6 +1097,111 @@ export function setNodePortRange(nodeId: string, range: { start: number; end: nu
   return request(`/nodes/${nodeId}/ports`, { method: 'PATCH', body: JSON.stringify({ range }) });
 }
 
+// ── The built-in reverse proxy (orchestrator proxyRoutes.ts) — administrators, community edition ──
+
+export interface ProxyRoute {
+  id: string;
+  deploymentId: string;
+  domain: string;
+  containerPort: number;
+  lanOnly: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** How handing the proxies their routes went: every node that was told, and what it said. */
+export interface ProxySyncOutcome {
+  ok: boolean;
+  nodes: Array<{ id: string; name: string } & ({ ok: true } | { ok: false; error: string })>;
+}
+
+export type ProxyRole = 'off' | 'entry' | 'internal';
+
+export interface ProxyAgentStatus {
+  running: boolean;
+  role: ProxyRole;
+  /** What it publishes: an internal node only its forwarding port. */
+  ports: { forward: number; http?: number; https?: number } | null;
+  routes: number | null;
+  configuredPorts: { http: number; https: number; forward: number } | null;
+  problem: string | null;
+}
+
+export interface ProxyEntryNode {
+  id: string;
+  name: string;
+  address: string | null;
+}
+
+export interface NodeProxy {
+  role: ProxyRole;
+  /** The address an administrator typed, which wins; null to use the detected one. */
+  address: string | null;
+  /** The address in use and where it came from: typed, the agent link, or the machine itself. Null when none was found. */
+  effectiveAddress: { address: string; source: 'set' | 'agent-link' | 'machine' } | null;
+  lanRanges: string[];
+  lanRangesAreDefault: boolean;
+  /** `outbound`: behind NAT, so the entry nodes cannot reach its proxy. */
+  connection: 'direct' | 'outbound';
+  routes: Array<ProxyRoute & { serverName: string | null }>;
+  entryNodes: ProxyEntryNode[];
+  agent: { reachable: true; status: ProxyAgentStatus } | { reachable: false; error: string };
+}
+
+export function getNodeProxy(nodeId: string): Promise<NodeProxy> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`);
+}
+
+/** Set a node's role in the proxy, its address (null: clear) and/or its LAN ranges (null: back to the private ranges). */
+export function setNodeProxy(
+  nodeId: string,
+  patch: { role?: ProxyRole; address?: string | null; lanRanges?: string[] | null },
+): Promise<Pick<NodeProxy, 'role' | 'address' | 'lanRanges' | 'lanRangesAreDefault'> & { sync: ProxySyncOutcome }> {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/proxy`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** One node on the Proxy tab: its settings and what its agent says. */
+export type ProxyOverviewNode = Omit<NodeProxy, 'routes' | 'entryNodes'> & { id: string; name: string; /** Why no Minecraft domain can work on this node. */ gameBlocked?: string | null };
+
+/** One domain on the Proxy tab, with where it answers. */
+export interface ProxyOverviewRoute extends ProxyRoute {
+  serverName: string | null;
+  /** A Minecraft server players join by this name, not a website. */
+  game?: boolean;
+  node: { id: string; name: string } | null;
+  /** The entry nodes that answer for it. */
+  entryNodeIds: string[];
+  /** Why not every entry node does; null when they all do. */
+  problem: string | null;
+}
+
+/** The whole cluster's reverse proxy at once — every node and every domain (administrators, community). */
+export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[] }> {
+  return request('/proxy');
+}
+
+/** A server's domains, the node it is on, and which entry nodes answer for them. */
+export interface ServerRoutes {
+  /** `game`: a Minecraft server's own port, so players join by it. `gamePortProblem`: why this domain cannot work. */
+  routes: Array<ProxyRoute & { game?: boolean; gamePortProblem?: string | null }>;
+  node: { id: string; name: string; role: ProxyRole } | null;
+  entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
+  /** Why some or all entry nodes do not answer for them; null when every one does. */
+  problem: string | null;
+}
+
+export function listServerRoutes(id: string): Promise<ServerRoutes> {
+  return request(`/deployments/${id}/routes`);
+}
+
+export function addServerRoute(id: string, route: { domain: string; containerPort: number; lanOnly: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
+}
+
+export function removeServerRoute(id: string, routeId: string): Promise<{ sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'DELETE' });
+}
+
 /** Permanently delete a deployment (stops it first if running). */
 export function deleteDeployment(id: string): Promise<void> {
   return request(`/deployments/${id}`, { method: 'DELETE' });
@@ -914,9 +1209,17 @@ export function deleteDeployment(id: string): Promise<void> {
 
 /** Live per-container resource stats — the dashboard renders these live (#72). */
 export interface ContainerStats {
+  /** Percent of one core, as `docker stats` shows it: 150 = one and a half cores busy. */
   cpuPercent: number;
+  /** The machine's CPUs (Docker reports the host). Absent from an agent older than this field. */
+  onlineCpus?: number;
+  /** The server's CPU cap in cores; null = uncapped. Absent from an older agent. */
+  cpuLimitCores?: number | null;
   memUsedMb: number;
+  /** The server's memory cap — or the node's RAM when `memLimited` is false. */
   memLimitMb: number;
+  /** Whether `memLimitMb` is a cap on this server. Absent from an older agent. */
+  memLimited?: boolean;
   memPercent: number;
   rxKb: number;
   txKb: number;
@@ -1023,8 +1326,12 @@ export interface ServerDatabase {
   name: string;
   username: string;
   password: string;
+  /** How its server reaches it: its name on their private network, and the engine port (#490). */
   host: string;
   port: number;
+  /** Set only when an administrator exposed it on the node's LAN. */
+  lanHost: string | null;
+  lanPort: number | null;
   status: string;
   createdAt: string;
 }
@@ -1033,8 +1340,9 @@ export function listDatabases(id: string): Promise<ServerDatabase[]> {
   return request(`/deployments/${id}/databases`);
 }
 
-export function createDatabase(id: string, engine: DatabaseEngine): Promise<ServerDatabase> {
-  return request(`/deployments/${id}/databases`, { method: 'POST', body: JSON.stringify({ engine }) });
+/** `expose` also publishes it on the node's LAN address — platform administrators only (#490). */
+export function createDatabase(id: string, engine: DatabaseEngine, options: { expose?: boolean } = {}): Promise<ServerDatabase> {
+  return request(`/deployments/${id}/databases`, { method: 'POST', body: JSON.stringify({ engine, ...(options.expose ? { expose: true } : {}) }) });
 }
 
 export function deleteDatabase(id: string, dbId: string): Promise<void> {
@@ -1108,6 +1416,8 @@ export interface ServerSchedule {
   deploymentId: string;
   name: string;
   cron: string;
+  /** IANA time zone the cron is read in; `UTC` for a schedule made before time zones. */
+  timezone?: string;
   action: string;
   enabled: boolean;
   lastRunAt: string | null;
@@ -1118,11 +1428,11 @@ export function listSchedules(id: string): Promise<ServerSchedule[]> {
   return request(`/deployments/${id}/schedules`);
 }
 
-export function createSchedule(id: string, input: { name: string; cron: string; action: ScheduleAction }): Promise<ServerSchedule> {
+export function createSchedule(id: string, input: { name: string; cron: string; action: ScheduleAction; timezone?: string }): Promise<ServerSchedule> {
   return request(`/deployments/${id}/schedules`, { method: 'POST', body: JSON.stringify(input) });
 }
 
-export function updateSchedule(id: string, sid: string, patch: Partial<{ name: string; cron: string; action: ScheduleAction; enabled: boolean }>): Promise<ServerSchedule> {
+export function updateSchedule(id: string, sid: string, patch: Partial<{ name: string; cron: string; action: ScheduleAction; enabled: boolean; timezone: string }>): Promise<ServerSchedule> {
   return request(`/deployments/${id}/schedules/${sid}`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
@@ -1199,6 +1509,16 @@ export interface ExecResult {
   exitCode: number;
 }
 
+/**
+ * Type a line into the server process's own console (its stdin) — `op someone`
+ * on a game server. The answer arrives in the log stream, like on the server's
+ * own terminal. Refused with `code: 'no-stdin'` for a server created before
+ * console input existed; a stop and start fixes that.
+ */
+export function sendConsoleLine(id: string, line: string): Promise<{ sent: true }> {
+  return request(`/deployments/${id}/console`, { method: 'POST', body: JSON.stringify({ line }) });
+}
+
 /** Run a one-shot command in the running container and return its output. */
 export function execCommand(id: string, command: string): Promise<ExecResult> {
   return request(`/deployments/${id}/exec`, { method: 'POST', body: JSON.stringify({ command }) });
@@ -1239,11 +1559,28 @@ export function streamStats(id: string, onStats: (stats: ContainerStats) => void
 }
 
 // ── Teams (#177) ──────────────────────────────────────────────────────────────
+/** Longest team name the API accepts, in characters as a person sees them. */
+export const TEAM_NAME_MAX = 64;
+
 export interface Team {
   id: string;
   name: string;
   ownerId: string;
   createdAt: string;
+  /** People in it besides the owner. Absent on a freshly created team. */
+  memberCount?: number;
+  serverCount?: number;
+  /** `owner`, or the server role the caller's membership gives. */
+  yourRole?: string;
+}
+
+/** A server a team holds. */
+export interface TeamServer {
+  /** The deployment id — what `/servers/:id` is addressed by. */
+  id: string;
+  name: string;
+  status: DeploymentStatus;
+  ownerId: string;
 }
 
 export interface TeamMember {
@@ -1258,6 +1595,7 @@ export interface TeamMember {
 
 export interface TeamDetail extends Team {
   members: TeamMember[];
+  servers: TeamServer[];
 }
 
 /** Teams the caller owns or belongs to. */
@@ -1271,6 +1609,11 @@ export function getTeam(id: string): Promise<TeamDetail> {
 
 export function createTeam(name: string): Promise<Team> {
   return request('/teams', { method: 'POST', body: JSON.stringify({ name }) });
+}
+
+/** Owner only. The API trims it and holds it to {@link TEAM_NAME_MAX}. */
+export function renameTeam(id: string, name: string): Promise<Team> {
+  return request(`/teams/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
 }
 
 export function deleteTeam(id: string): Promise<void> {

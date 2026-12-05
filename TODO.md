@@ -183,7 +183,7 @@ gateway work" above.)_
 - [x] Nest the image names under one `nexusinfra` namespace (#200)
 - [x] Document every image for people who assemble their own stack (#201)
 - [x] All-in-one image per edition — `nexusinfra-community` / `nexusinfra-hosted` (#203)
-- [ ] Slim the service images — Prisma CLI + engine targets (orchestrator is 501 MB) (#192) 📋
+- [x] Slim the service images — Prisma CLI + engine targets (#192) — migrations moved into `orchestrator-migrate` / `billing-bridge-migrate` images that compose runs first; the runtime has no CLI and refuses an unmigrated database. On Node 24, as `docker images` reports: orchestrator 594 → 425 MB, billing-bridge 582 → 416 MB. The engine targets were already only the shipped platform (`native`), so narrowing them saved nothing
 - [x] Gateway test failed intermittently — the token was signed twice (#208) 🐛
 - [x] Slim the all-in-one — build tooling no longer ships to users, 1.07 GB → 915 MB (#204)
 - [x] Document the release installer, and link it from the README (#210)
@@ -259,6 +259,8 @@ scrolling log lines describing events that never happened.
 
 ### 🐛 Bugs / fixes (open)
 
+- [x] Every image ran on Node 18, out of support since April 2025, and CI tested on Node 20 — images, CI and release now all run Node 24 (#432) 🐛
+- [ ] SFTP in the shipped images runs without ssh2's native crypto, ~40x slower — the slim images have no compiler, so the addon is never built (#433) 🐛
 - [x] The Java heap and the RAM limit are two settings for the same memory (#308)
 - [x] A server's memory limit could not be changed after creation, so neither could its Java heap — Settings now has a Resources editor that shows the heap following the limit (#381) 🐛
 - [x] The Overview counted only percentage caps as committed, so servers sized in MB looked free (#383) 🐛
@@ -328,6 +330,13 @@ it". Every item carries the `edition:hosted` label on GitHub.
 - [x] A server stopped for lack of credit looked like any other stopped server (#380) 🐛 — the suspension is recorded with the server and shown as *suspended* in the Servers list, the drawer and the server's page, saying whose credit ran out, until a start that passes the credit check
 - [x] Make the community build's stub aliases actually match their imports (#393) 🐛 — the stubbed modules are listed in `dashboard/editionStubs.ts` and matched on the specifier as written; a test checks every import is caught, and a community build with the `BILLING_INCLUDED` gates forced open still passes `verify-edition.mjs`
 - [x] The hosted `billing-bridge` image contradicts its own edition stamp and cannot start (#292)
+- [x] A top-up says it is waiting in FinVault without saying for which address — name the address the request went to, and link to FinVault (#435) 🐛
+- [x] Temporary admin test tools for hosted billing: move time forward, set an account's free hours and hourly rate (#439) — `BILLING_TEST_TOOLS=true` on the orchestrator and the bridge; remove once billing is tested
+- [x] Top up by scanning an EPC QR code with the FinVault app (#436) — beside the email request, not instead of it: an RF creditor reference in the QR, paid by reference in FinVault (its #112) by whoever scans it; a changed amount is refused. `FINVAULT_MERCHANT_NAME`/`_IBAN` turn it on
+- [x] Let a top-up be paid from a named FinVault address or by QR only (#445) — the form asks *my FinVault account* (an address field, prefilled) or *a QR code*; a QR-only top-up sends FinVault no address (its #117); every request names the account it credits; the ledger records where each went
+- [x] A System page: every part's version, a warning when they disagree, and which optional features are on and why (#447) — plus a reload banner when a browser tab outlives an update
+- [x] Services never reconnect to RabbitMQ after the broker restarts (#448) 🐛 — consumers stopped silently, nodes showed offline and server status froze until each service was restarted; now reconnects with backoff and re-registers every consumer
+- [x] Remove the cursor-following effects from the panel (#449) — aura and trail, card spotlight, magnetic buttons and the background network's reaction to the pointer; the drifting background and click ripples stay
 - [x] `docs/billing.md` is missing from the documentation ownership table (#248)
 
 > **Labels.** Issues now carry `edition:community`, `edition:hosted` or `edition:both` alongside
@@ -347,7 +356,7 @@ it". Every item carries the `edition:hosted` label on GitHub.
 - [x] Control Room: uptime % / history (#165), DLQ monitoring (#243), and alerting — node offline/recovered and crashes are notified by webhook or email (#236)
 - [x] Metrics: Grafana dashboards over the Prometheus metrics, one compose profile away — InfluxDB dropped, #246 made it redundant (#355)
 - [x] Prometheus `/metrics` on every service — the cheap half of the above (#246)
-- [~] Security: service-to-service auth (#169 — **done**, token-guarded agent API) + rate limiting (done in the gateway, #20); secrets-at-rest, token rotation, mTLS/HTTPS still to do
+- [~] Security: service-to-service auth (#169 — **done**, token-guarded agent API) + rate limiting (done in the gateway, #20) + internal-token rotation without downtime (#430, `INTERNAL_API_TOKEN_PREVIOUS`, see [docs/security.md](docs/security.md#rotating-the-internal-token)); secrets-at-rest and mTLS/HTTPS still to do
 - [x] Production docker-compose + deployment docs; migrate SQLite → PostgreSQL via Prisma (#241) — PostgreSQL supported beside SQLite (the default): both clients generated, chosen by `DATABASE_URL`; a `postgres` profile in every compose file; `sqlite-to-postgres.mjs` moves an installation; CI runs the database suite on both and replays the PostgreSQL migrations
 - [x] Integration tests: RabbitMQ / DB-backed end to end — a CI job with a broker service container (#242)
 - [x] Nothing watches the dead-letter queue — surfaces DLQ depth in the panel (#243)
@@ -361,6 +370,61 @@ it". Every item carries the `edition:hosted` label on GitHub.
 - [x] Two file-permission tests could not pass on Windows — the mode is asserted only where modes exist (#368)
 - [x] The PostgreSQL schema guards never ran on Windows — the sync script exited 0 without doing anything, and the migration check could not start Prisma (#361) 🐛
 - [x] The port backfill handed a clashing port to the newer server instead of the one holding it — it walked the list newest first; its test only passed when both servers shared a millisecond (#358) 🐛
+
+
+### 📝 Panel feedback round (2026-12-03) — no issues yet
+
+From a walk through the panel. Each item gets its issue when its group is promoted to a branch.
+
+_Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
+
+**Server settings**
+- [ ] Edit ports row by row in the Network tab (container port → host port, protocol, pool-aware) instead of the JSON textarea in Settings
+- [ ] Edit environment variables as a virtual `.env` file (`KEY=value` lines, comments, bad line pointed at), keeping template-required variables protected
+- [ ] Give a server its own LAN IP — e.g. the in-house `192.168.0.50–59` range instead of the node's `192.168.0.229`. Plan: a Docker **macvlan** network per node, an IP pool in the node's Settings tab (like the port pool), refuse addresses already in use on the LAN (`.50` is Gitea), "automatic (node IP)" stays the default; pick the address in the wizard and the Network tab. Mind that a node cannot reach its own macvlan containers without a shim interface. (Alternative considered: bind published ports to an IP aliased on the node — less code, manual host setup per IP.)
+
+**Accounts (Users page)**
+- [ ] Edit an account (name, email, platform role)
+- [ ] Delete an account — confirm, and say what happens to the servers it owns; the last owner can be neither deleted nor demoted
+- [ ] "Require 2FA" checkbox: the account must set up 2FA (#229) at its next sign-in
+
+**Size presets**
+- [ ] Replace the fixed Small / Medium / Large (`wizard.ts`, browser-only prefs) with presets users create and name themselves, stored server-side; a server references its preset, so editing a preset changes every server using it (the panel says how many); deleting one in use detaches those servers to custom values
+
+**New Deployment wizard — more sources** (an epic: needs an image build step on the node agent)
+- [ ] Upload a `Dockerfile` (with build context) and/or a `compose.yml`
+- [ ] Build from a git link (URL, optional branch and path)
+
+**Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
+- [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
+
+### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
+- [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
+- [ ] Later: several port ranges per node, and administrators may name any free port outside them (#520)
+
+### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round)
+- [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation (#501) 🐛 — `activity.ts`
+- [x] Link each server in the recent activity to its page (#502)
+- [x] Move a node's Deregister out of the header into a danger zone on its Settings tab (#503) — shared `DangerZone` component, used by Teams too
+- [x] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete` (#504)
+
+### `feature/LS/reverse-proxy` — built-in reverse proxy, part A (routes; certificates are part B)
+- [x] Run a Traefik per node from the agent, by role (entry / internal / off); no Docker socket, no API, unprivileged, read-only; routes in a watched file on a volume (#508) — `node-agent/src/proxy.ts`, `proxyRoutes.ts`, `DockerodeRuntime.applyProxy`
+- [x] Cluster-wide: entry nodes answer for every domain and forward to the server's node over its forwarding port (`PROXY_FORWARD_PORT`, entry nodes' addresses only), so a server that moves keeps its domain and DNS (#509)
+- [x] Give each routed server a network it shares with the proxy only, joined on every start (#508)
+- [x] Store routes (domain → server + container port, LAN only by default) and node proxy settings; hand every proxy its whole picture on change, agent start, routed server start and every 5 minutes (#508) — `orchestrator/src/proxyRoutes.ts`, migration `20261203120000_add_reverse_proxy`
+- [x] LAN-only routes by source address at the entry node, with per-node LAN ranges (private ranges by default) (#508)
+- [x] Proxy tab for the whole cluster and a Domains card on a server's Settings tab (admins, community) (#510) — `dashboard/src/pages/Proxy.tsx`, `components/ProxyCards.tsx`
+- [x] Find a node's proxy address itself (#509) — `node-agent/src/hostAddress.ts`
+- [x] Minecraft Java servers by domain, all on one port (#511) — `node-agent/src/gameRouter.ts`
+- [x] New websites, apps and Minecraft servers can be reached by a domain only, with no published port (#512)
+- [x] Publish the proxy on IPv4 only, so LAN only cannot be passed over IPv6 (#513)
+- [x] Reverse proxy row on the System page (#510)
+- [x] Give a game a free port when its standard one is outside the node's port range (#514) — `orchestrator/src/portAllocation.ts`
+- [ ] Next: failover — a shared LAN address between entry nodes (keepalived), moved when an entry node's Traefik stops answering (#516)
+- [ ] Part B: certificates — Let's Encrypt over HTTP-01 and Cloudflare DNS-01, an encrypted store for the Cloudflare token, HTTP → HTTPS redirect (#517)
+- [ ] Later: external routes to any URL (admins), path-based routes, domains for non-admins (custom roles, delegated zones) (#518)
+- [ ] Polish: proxy networks take a subnet each from Docker's default pools (~30 with the database networks) — consider small explicit subnets (#519)
 
 ### Final Work — the MVP for the March showcase
 
@@ -409,6 +473,17 @@ Build in order: the scaffold and the client come first, everything else sits on 
 ---
 
 ## Done
+
+### `feature/LS/wizard-images` — images beyond the catalogue in the New Deployment wizard merged in #500
+- [x] Search Docker Hub when the image picker's catalogue has no match (#498) — `imageSearch.ts`, `GET /images/search` (community images only when asked) + `GET /images/tags`
+- [x] Add an image from another registry in the New Deployment wizard (#499) — public images; registries that need a login come later
+
+### `feature/LS/new-wizard` — New Deployment wizard, websites and apps merged in #497
+- [x] Offer websites and popular apps with their current versions (#492) — `catalogue.ts`, `imageVersions.ts` (Docker Hub ∩ endoflife.date), `GET /apps`, create with `appId` + optional database
+- [x] Turn New Deployment into a step-by-step wizard (#493) — fixed-size card, image picker with bundled logos, size presets in Preferences, hardware preview
+- [x] Refuse a host port another container on the node already publishes (#494) 🐛 — agent `GET /ports/in-use`
+- [x] Stop showing catalogue apps as game servers in the server list (#495) 🐛
+- [x] Let a size in Preferences be cleared and retyped (#496) 🐛
 
 ### `feature/agent-link` — agent links for nodes behind NAT (fleet-support, NexusFleet K11)
 - [x] Agent link: let a node agent connect outbound to the control plane (#416) — `AGENT_LINK_URL`/`AGENT_LINK_TOKEN`, `connection: outbound` nodes, `POST /nodes/:id/link-token`, gateway `/agent-link`, `features: ["agent-link"]`; see [docs/agent-link.md](docs/agent-link.md)

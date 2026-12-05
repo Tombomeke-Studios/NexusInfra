@@ -4,6 +4,7 @@ import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { formatRelative } from '../format';
+import { Loading } from '../components/Loading';
 
 // Users (#222) — the administrator's view of who can sign in, and how somebody
 // new gets an account.
@@ -66,7 +67,9 @@ export function Users() {
       title: `Reset the password for ${user.email}`,
       message: 'They are signed out everywhere and should change it once they are back in. Tell it to them yourself — the panel has no mail server to send it through.',
       label: 'New password',
+      confirmFieldLabel: 'Confirm new password',
       confirmLabel: 'Reset password',
+      secret: true,
       // The API is the real gate; saying so here saves a round trip and tells
       // them which rule they broke while they can still see the field.
       validate: (value) => (value.length >= 8 ? null : 'At least 8 characters'),
@@ -100,7 +103,7 @@ export function Users() {
   };
 
   return (
-    <div style={{ maxWidth: 820, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page page--medium">
       <h1 style={{ fontSize: '1.4rem', marginBottom: 6 }}>Accounts</h1>
       <p className="subtle" style={{ marginBottom: 24, fontSize: '.88rem' }}>
         Everyone who can sign in to this panel. In the community edition this is the only way in — people
@@ -159,7 +162,7 @@ export function Users() {
       <strong style={{ display: 'block', fontSize: '.95rem', marginBottom: 12 }}>{users?.length ?? 0} accounts</strong>
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         {users === null ? (
-          <div className="empty">Loading…</div>
+          <Loading />
         ) : users.length === 0 ? (
           <div className="empty">No accounts to show.</div>
         ) : (

@@ -27,8 +27,55 @@ function parseField(field: string, min: number, max: number): Set<number> {
   return out;
 }
 
-/** True if `expr` (a 5-field cron string) fires at the given date (minute resolution). */
-export function cronMatches(expr: string, date: Date): boolean {
+/** The wall clock in a time zone at `date`: what a cron is matched against. */
+export interface WallClock {
+  minute: number;
+  hour: number;
+  day: number;
+  month: number; // 1-12
+  weekday: number; // 0 = Sunday
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/** `date` as the clock on the wall in `timeZone` (an IANA name such as `Europe/Brussels`). */
+export function wallClock(date: Date, timeZone = 'UTC'): WallClock {
+  let fmt = formatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', weekday: 'short',
+    });
+    formatters.set(timeZone, fmt);
+  }
+  const part = (type: string) => fmt!.formatToParts(date).find((p) => p.type === type)?.value ?? '';
+  return {
+    minute: Number(part('minute')),
+    hour: Number(part('hour')),
+    day: Number(part('day')),
+    month: Number(part('month')),
+    weekday: WEEKDAYS.indexOf(part('weekday')),
+  };
+}
+
+/** Whether `timeZone` is an IANA zone this runtime knows. */
+export function isValidTimeZone(timeZone: unknown): timeZone is string {
+  if (typeof timeZone !== 'string' || !timeZone || timeZone.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True if `expr` (a 5-field cron string) fires at the given date (minute
+ * resolution), read on the wall clock of `timeZone` — so `0 4 * * *` in
+ * `Europe/Brussels` is 04:00 there in winter and in summer. Defaults to UTC,
+ * which every schedule made before time zones keeps.
+ */
+export function cronMatches(expr: string, date: Date, timeZone = 'UTC'): boolean {
   const fields = expr.trim().split(/\s+/);
   if (fields.length !== 5) return false;
 
@@ -38,8 +85,9 @@ export function cronMatches(expr: string, date: Date): boolean {
   const months = parseField(fields[3], 1, 12);
   const dows = parseField(fields[4], 0, 7);
 
-  const dow = date.getUTCDay(); // 0 = Sunday
-  const domMatch = doms.has(date.getUTCDate());
+  const clock = wallClock(date, timeZone);
+  const dow = clock.weekday; // 0 = Sunday
+  const domMatch = doms.has(clock.day);
   // Cron convention: both 0 and 7 mean Sunday.
   const dowMatch = dows.has(dow) || (dow === 0 && dows.has(7));
   // When both day-of-month and day-of-week are restricted, either matching fires.
@@ -47,7 +95,7 @@ export function cronMatches(expr: string, date: Date): boolean {
   const dowRestricted = fields[4] !== '*';
   const dayMatch = domRestricted && dowRestricted ? domMatch || dowMatch : domMatch && dowMatch;
 
-  return minutes.has(date.getUTCMinutes()) && hours.has(date.getUTCHours()) && months.has(date.getUTCMonth() + 1) && dayMatch;
+  return minutes.has(clock.minute) && hours.has(clock.hour) && months.has(clock.month) && dayMatch;
 }
 
 /** Validate a 5-field cron string (used to reject bad input at the API boundary). */

@@ -21,6 +21,11 @@ Everything runs from published images — you do not need a checkout of the sour
 backups (`BACKUP_S3_*`), mandatory 2FA (`REQUIRE_TOTP`) and reverse-proxy trust (`TRUST_PROXY`) — are
 all switched on from `.env`; `.env.example` lists them with what each does.
 
+**GPU monitoring** — with an NVIDIA GPU and the NVIDIA Container Toolkit on this machine, add
+`COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml` to `.env` (the installer does it when it finds
+both) and the panel shows the GPU. Without the toolkit leave it off: Docker would refuse to start the
+Node Agent. See [GPU monitoring](https://github.com/Tombomeke-Studios/NexusInfra/blob/main/docs/deployment.md#gpu-monitoring).
+
 ## What you get
 
 Deploy any Docker image (or a game preset) as a managed server, with CPU/RAM limits, a live console
@@ -67,7 +72,9 @@ NEXUSINFRA_VERSION=0.2.0-community
 docker compose pull && docker compose up -d
 ```
 
-Database migrations are applied automatically when the Orchestrator starts.
+Database migrations are applied automatically: `orchestrator-migrate` runs before the Orchestrator on
+every `up`, applies whatever the new version adds, and exits. If it fails, the Orchestrator does not
+start — `docker compose logs orchestrator-migrate` says why.
 
 ## Security notes
 

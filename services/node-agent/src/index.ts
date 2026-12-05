@@ -2,14 +2,22 @@ import os from 'os';
 import { createServer } from 'http';
 import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
+import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive, SSE_KEEP_ALIVE } from 'shared';
+import { startServerSampler } from './serverSamples.js';
 import { requireInternalToken, upgradeAuthorized } from './internalAuth.js';
 import { DockerodeRuntime } from './runtime.js';
 import { createAgent } from './agent.js';
 import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
+import { createHostPortsRouter } from './hostPorts.js';
+import { createProxyRouter } from './proxyRoutes.js';
+import { createHostAddressWatcher } from './hostAddress.js';
+import Docker from 'dockerode';
+import { proxyPortsFromEnv } from './proxy.js';
+import { parseExposeAddress } from './databases.js';
 import { createBackupRouter } from './bkRoutes.js';
 import { createExecRouter } from './execRoutes.js';
+import { createConsoleRouter } from './consoleRoutes.js';
 import { createImportRouter, importRoot } from './imports.js';
 import { createDataRouter } from './volumes.js';
 import { createDiskUsageCache, createDiskUsageRouter } from './diskUsage.js';
@@ -137,7 +145,13 @@ app.get('/logs/:containerId', (req, res) => {
     'X-Accel-Buffering': 'no',
   });
   const stop = runtime.logs(req.params.containerId, (line) => res.write(`data: ${line.replace(/\n/g, ' ')}\n\n`));
-  req.on('close', () => stop());
+  // A quiet container sends nothing for minutes; the orchestrator's fetch gives up
+  // on a body that stalls for 300 s (shared/src/keepAlive.ts).
+  const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+  req.on('close', () => {
+    stopKeepAlive();
+    stop();
+  });
 });
 
 // ── HTTP: container resource stats stream (SSE) ───────────────────────────────
@@ -151,7 +165,13 @@ app.get('/stats/:containerId', (req, res) => {
     'X-Accel-Buffering': 'no',
   });
   const stop = runtime.stats(req.params.containerId, (stats) => res.write(`data: ${JSON.stringify(stats)}\n\n`));
-  req.on('close', () => stop());
+  // A quiet container sends nothing for minutes; the orchestrator's fetch gives up
+  // on a body that stalls for 300 s (shared/src/keepAlive.ts).
+  const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+  req.on('close', () => {
+    stopKeepAlive();
+    stop();
+  });
 });
 
 // ── HTTP: container file management (#108) ────────────────────────────────────
@@ -159,13 +179,32 @@ app.get('/stats/:containerId', (req, res) => {
 app.use(createFileRouter(runtime));
 
 // ── HTTP: managed database provisioning (#109) ────────────────────────────────
-app.use(createDatabaseRouter(runtime));
+// Databases are reachable from their own server only (#490). Exposing one on the
+// LAN as well needs this node to name the one address it may use.
+const databaseExposeAddress = parseExposeAddress(process.env.DATABASE_EXPOSE_ADDRESS);
+if (process.env.DATABASE_EXPOSE_ADDRESS?.trim() && !databaseExposeAddress) {
+  console.warn('[node-agent] DATABASE_EXPOSE_ADDRESS is not a single IP address (0.0.0.0 and :: are refused) — databases will not be exposed');
+}
+app.use(createDatabaseRouter(runtime, { exposeAddress: databaseExposeAddress }));
+
+// ── HTTP: the built-in reverse proxy — this node's Traefik and its routes ─────
+// Ports from PROXY_HTTP_PORT / PROXY_HTTPS_PORT (80/443). Wrong ones are said
+// here and refused when the proxy is switched on; the agent itself keeps running.
+const proxyPorts = proxyPortsFromEnv(process.env);
+if ('problem' in proxyPorts) console.warn(`[Node Agent ${NODE_ID}] ${proxyPorts.problem} — the reverse proxy cannot be switched on`);
+// The machine's own address, worked out when asked (hostAddress.ts): the entry nodes send to it.
+app.use(createProxyRouter(runtime, { ports: proxyPorts, hostAddress: createHostAddressWatcher(new Docker()) }));
+
+// ── HTTP: host ports other containers on this machine already publish ─────────
+app.use(createHostPortsRouter(() => runtime.hostPortsInUse()));
 
 // ── HTTP: backups (#110) — tar snapshot/restore of a container path ───────────
 app.use(createBackupRouter(runtime));
 
 // ── HTTP: console (#68) — one-shot command exec in a container ────────────────
 app.use(createExecRouter(runtime));
+// Console input — a line to the server process's stdin, like its own terminal.
+app.use(createConsoleRouter(runtime));
 
 // Directory imports (#268) — off unless IMPORT_ROOT is set on this node. The
 // Orchestrator asks here before creating a deployment, because only this process
@@ -188,7 +227,7 @@ app.use(createMigrationRouter(runtime));
 // The host is worked out once: see resolveQueryHost for why it is not loopback.
 const queryHost = resolveQueryHost();
 void queryHost.then((host) => console.log(`[Node Agent ${NODE_ID}] Game status queries go to ${host}`));
-app.use(createQueryRouter({ host: () => queryHost }));
+app.use(createQueryRouter({ host: () => queryHost, throughProxy: (id, port) => runtime.queryThroughProxy(id, port) }));
 
 // ── WebSocket: interactive terminal (#71) ─────────────────────────────────────
 // Internal WS endpoint (reached only via the Orchestrator's WS proxy) that opens
@@ -252,6 +291,8 @@ async function start() {
 
     // 1s liveness pulse; CPU/RAM/disk snapshot every 5s. Control Room monitors it.
     startNodeHeartbeat(NODE_ID, () => runtime.collectResources(), { agentUrl: AGENT_URL, outbound });
+    // Resource history: one averaged summary of every running server per minute.
+    startServerSampler({ nodeId: NODE_ID, sampleServers: () => runtime.sampleServers(), publish: publishRabbitEvent });
     console.log(
       `[Node Agent ${NODE_ID}] Publishing heartbeat on monitoring.heartbeat.node.${NODE_ID} (${outbound ? 'reached over the agent link' : `agent at ${AGENT_URL}`})`
     );

@@ -504,6 +504,14 @@ describe('ServerDetail destructive actions ask first (#299)', () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => vi.unstubAllGlobals());
 
+  it('keeps Delete server in the danger zone at the end of Settings', async () => {
+    renderDetail('owner');
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
+    const zone = await screen.findByRole('region', { name: 'Danger zone' });
+    expect(within(zone).getByRole('button', { name: 'Delete server' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /delete server/i })).toHaveLength(1);
+  });
+
   it('does not delete until the dialog is confirmed, and names the server in it', async () => {
     renderDetail('owner');
     await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
@@ -817,5 +825,112 @@ describe('ServerDetail primary port (#233)', () => {
     renderDetail('viewer', { ports: { '1': '1', '2': '2' }, portAllocations: [{ port: 1, primary: true }, { port: 2, primary: false }] });
     await userEvent.click(await screen.findByRole('button', { name: 'network' }));
     expect(screen.queryByRole('button', { name: /Make .* the primary port/ })).not.toBeInTheDocument();
+  });
+});
+
+// The console's input used to run as `sh -c` in the container, so a game command
+// like `op realyy` answered "sh: 1: op: not found". It now goes to the server's
+// own console (stdin); a shell is the Terminal tab.
+describe('ServerDetail console input', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function renderConsole(consoleReply: { status: number; body: unknown }) {
+    const calls: { url: string; body: unknown }[] = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith('/deployments/dep-1/console')) {
+        calls.push({ url: path, body: JSON.parse(String(init?.body)) });
+        const { status, body } = consoleReply;
+        return Promise.resolve({ ok: status < 400, status, statusText: 'x', json: async () => body } as Response);
+      }
+      const body = path.includes('/deployments/dep-1') && !path.includes('/deployments/dep-1/') ? { ...BASE, role: 'owner' } : [];
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    return calls;
+  }
+
+  it('sends what is typed to the server’s console, not to a shell', async () => {
+    const calls = renderConsole({ status: 200, body: { sent: true } });
+    const input = await screen.findByLabelText('Console command');
+    await userEvent.type(input, 'op realyy{Enter}');
+
+    await waitFor(() => expect(calls).toEqual([{ url: expect.stringContaining('/deployments/dep-1/console'), body: { line: 'op realyy' } }]));
+    expect(screen.getByText('> op realyy')).toBeInTheDocument();
+    expect(input).toHaveValue('');
+  });
+
+  it('says how to enable input on a server created before it existed', async () => {
+    renderConsole({ status: 409, body: { error: 'created before console input', code: 'no-stdin' } });
+    await userEvent.type(await screen.findByLabelText('Console command'), 'list{Enter}');
+    expect(await screen.findByText(/stop and start it once/)).toBeInTheDocument();
+  });
+
+  it('brings back earlier lines with the up arrow', async () => {
+    renderConsole({ status: 200, body: { sent: true } });
+    const input = await screen.findByLabelText('Console command');
+    await userEvent.type(input, 'say one{Enter}');
+    await userEvent.type(input, 'say two{Enter}');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(input).toHaveValue('say two');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(input).toHaveValue('say one');
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+    expect(input).toHaveValue('');
+  });
+});
+
+// Stored resource history: the Stats tab charts what this server used against its own limits.
+describe('ServerDetail Stats tab', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('charts CPU and memory against the server’s limits, and its traffic', async () => {
+    const now = Date.now();
+    const at = new Date(Math.floor((now - 5 * 60_000) / 60_000) * 60_000).toISOString();
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      const path = String(url);
+      let body: unknown = [];
+      if (path.endsWith('/deployments/dep-1')) body = { ...BASE, role: 'viewer' };
+      else if (path.includes('/deployments/dep-1/history'))
+        body = {
+          range: '1h',
+          bucketMinutes: 1,
+          from: new Date(now - 3_600_000).toISOString(),
+          to: new Date(now).toISOString(),
+          points: [{ at, cpuPercent: 150, cpuCores: 2, memUsedMb: 1024, memLimitMb: 4096, rxKbps: 820, txKbps: 1536 }],
+        };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    // A viewer may see it: it needs `server.stats`, as the live stat cards do.
+    await userEvent.click(await screen.findByRole('button', { name: 'stats' }));
+    expect(await screen.findByRole('img', { name: /Network, past hour/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Show as table'));
+    expect(screen.getByText('75% · 1.50 / 2 cores')).toBeInTheDocument();
+    expect(screen.getByText('25% · 1.0 GB / 4.0 GB')).toBeInTheDocument();
+    expect(screen.getByText('820 KB/s', { selector: 'td' })).toBeInTheDocument();
+    expect(screen.getByText('1.5 MB/s', { selector: 'td' })).toBeInTheDocument();
   });
 });

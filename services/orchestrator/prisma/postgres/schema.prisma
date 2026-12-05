@@ -132,6 +132,14 @@ model Node {
   // The digest of this node's agent link token — never the token. Null until an
   // administrator mints one.
   linkTokenHash String?
+  // The built-in reverse proxy: this node's role in it ("off", "entry": takes
+  // the cluster's web traffic, "internal": only serves its own servers to the
+  // entry nodes), the LAN address other proxies reach it on, and what counts
+  // as the LAN for routes marked LAN only (a JSON list of address ranges; null
+  // means the private ranges). Administrator settings: a heartbeat never touches them.
+  proxyRole      String      @default("off")
+  proxyAddress   String?
+  proxyLanRanges String?
   createdAt     DateTime     @default(now())
   deployments   Deployment[]
 }
@@ -187,6 +195,22 @@ model Deployment {
   backups        ServerBackup[]
   schedules      ServerSchedule[]
   subusers       ServerSubuser[]
+  proxyRoutes    ProxyRoute[]
+}
+
+// A domain the node's reverse proxy sends to one of a server's container ports.
+// A domain names one route on the whole platform, whichever node it is on.
+model ProxyRoute {
+  id            String     @id
+  deployment    Deployment @relation(fields: [deploymentId], references: [id])
+  deploymentId  String
+  domain        String     @unique
+  containerPort Int
+  lanOnly       Boolean    @default(true)
+  createdBy     String
+  createdAt     DateTime   @default(now())
+
+  @@index([deploymentId])
 }
 
 // A person granted access to a server, with a role (#112). These are the grants
@@ -218,6 +242,8 @@ model ServerSchedule {
   deploymentId String
   name         String
   cron         String
+  /// The IANA time zone the cron is read in, so 04:00 stays 04:00 across DST.
+  timezone     String     @default("UTC")
   action       String
   enabled      Boolean    @default(true)
   lastRunAt    DateTime?
@@ -242,7 +268,9 @@ model ServerBackup {
 }
 
 // A managed database provisioned for a server: its own engine container with
-// generated credentials, started by the owning node agent (#109).
+// generated credentials, started by the owning node agent (#109). `host`/`port`
+// are how the server reaches it on their private network (#490); `lanHost`/
+// `lanPort` are set only when it is also exposed on the node's LAN address.
 model ServerDatabase {
   id           String     @id
   deployment   Deployment @relation(fields: [deploymentId], references: [id])
@@ -253,6 +281,8 @@ model ServerDatabase {
   password     String
   host         String
   port         Int
+  lanHost      String?
+  lanPort      Int?
   containerId  String?
   status       String     @default("running")
   createdAt    DateTime   @default(now())
@@ -365,4 +395,43 @@ model NotificationDelivery {
 
   @@index([status, nextAttemptAt])
   @@index([channelId])
+}
+
+// Resource history: one row per node per minute, averaged in memory from its
+// heartbeats (resourceHistory.ts). Kept for seven days. No foreign key on
+// purpose: rows arrive in batches, and one for a node deregistered a moment ago
+// must not fail the rest — deleting a node deletes its rows instead.
+model NodeSample {
+  nodeId        String
+  at            DateTime
+  cpuPercent    Float
+  cpuCores      Int?
+  ramUsedMb     Float
+  ramTotalMb    Float?
+  diskUsedGb    Float?
+  diskTotalGb   Float?
+  // The GPUs summed up per minute (nodeGpus.ts); null on a node without one.
+  gpuPercent    Float?
+  gpuMemUsedMb  Float?
+  gpuMemTotalMb Float?
+
+  @@id([nodeId, at])
+  @@index([at])
+}
+
+// One server's resource use over one minute, as its node's agent averaged it.
+// cpuCores and memLimitMb are what it was measured against (its caps, or the
+// machine's). Same rules as NodeSample: seven days, no foreign key.
+model ServerSample {
+  deploymentId String
+  at           DateTime
+  cpuPercent   Float
+  cpuCores     Float
+  memUsedMb    Float
+  memLimitMb   Float
+  rxKb         Float
+  txKb         Float
+
+  @@id([deploymentId, at])
+  @@index([at])
 }

@@ -35,8 +35,10 @@ export interface ServerQuery {
 
 export interface QueryTarget {
   protocol: QueryProtocol;
-  /** The host port the container port is published on. */
+  /** The host port the container port is published on; the container's own with `throughProxy`. */
   hostPort: number;
+  /** A server that publishes no port: its id, for the node to ask over the proxy's network. */
+  throughProxy?: string;
 }
 
 /**

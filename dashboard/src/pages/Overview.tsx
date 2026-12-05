@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { listNodes, listAllDeployments, registerNode, deregisterNode, setNodeMaintenance, getMonitoring, type NodeView, type DeploymentView, type MonitoringSnapshot, type DeadLetterSnapshot } from '../api';
 import { CountUp } from '../components/CountUp';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
-import { formatRelative } from '../format';
+import { formatBytes, formatRelative } from '../format';
+import { recentActivity, type ActivityTone } from '../activity';
+import { nodeCpuCard, nodeMemoryCard, committedCpu, committedRam, fleetUsage, gpuLabel, gpuMeterText, gpuSummaryLabel } from '../statsView';
 
 // Overview — ported from the redesign: stat cards, a fleet-utilization card, a
 // grid of rich node cards (+ an add-node form) and a recent activity feed. The
@@ -20,6 +22,12 @@ const healthStyle = (h: NodeView['health']) =>
     : h === 'degraded'
       ? { color: 'var(--color-warning)', soft: 'var(--color-warning-soft)' }
       : { color: 'var(--color-danger)', soft: 'var(--color-danger-soft)' };
+
+const TONE_COLOR: Record<ActivityTone, string> = {
+  success: 'var(--color-success)',
+  danger: 'var(--color-danger)',
+  neutral: 'var(--color-neutral)',
+};
 
 export function Overview() {
   const [nodes, setNodes] = useState<NodeView[] | null>(null);
@@ -122,23 +130,12 @@ export function Overview() {
 
   const cpuOf = (n: NodeView) => Math.round(n.cpuPercent ?? 0);
   const ramOf = (n: NodeView) => (n.ramUsedMb != null && n.ramTotalMb ? Math.round((n.ramUsedMb / n.ramTotalMb) * 100) : 0);
-  const avgCpu = ns.length ? Math.round(ns.reduce((a, n) => a + cpuOf(n), 0) / ns.length) : 0;
-  const avgRam = ns.length ? Math.round(ns.reduce((a, n) => a + ramOf(n), 0) / ns.length) : 0;
+  const fleet = fleetUsage(ns);
 
-  const activity = ds
-    .slice(0, 5)
-    .map((d) => {
-      const color =
-        d.status === 'running'
-          ? 'var(--color-success)'
-          : d.status === 'crashed' || d.status === 'failed'
-            ? 'var(--color-danger)'
-            : 'var(--color-neutral)';
-      return { id: d.id, color, text: `${d.name} is ${d.status}`, rel: formatRelative(d.createdAt) };
-    });
+  const activity = recentActivity(ds);
 
   return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
         <h1 style={{ fontSize: '1.4rem' }}>Overview</h1>
       </div>
@@ -157,8 +154,8 @@ export function Overview() {
           : stats.map((s, i) => (
               <div
                 key={s.label}
-                className="card spotlight card--lift"
-                data-spotlight
+                className="card card--lift"
+               
                 style={{ ['--i']: i, flex: 1, minWidth: 168, padding: '18px 22px' } as CSSProperties}
               >
                 <div className="tnum" style={{ fontSize: '2rem', fontWeight: 700, letterSpacing: '-.02em' }}>
@@ -176,17 +173,20 @@ export function Overview() {
       <div className="card" style={{ padding: '20px 22px', marginBottom: 30 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 16 }}>
           <strong style={{ fontSize: '.98rem' }}>Fleet utilization</strong>
-          <span style={{ fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>averaged across {ns.length} nodes</span>
+          <span style={{ fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>all {ns.length} nodes together</span>
         </div>
         <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
           {[
-            { label: 'CPU', pct: avgCpu },
-            { label: 'RAM', pct: avgRam },
+            { label: 'CPU', ...fleet.cpu },
+            { label: 'RAM', ...fleet.ram },
           ].map((m) => (
             <div key={m.label} style={{ flex: 1, minWidth: 220 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
                 <span style={{ fontSize: '.82rem', color: 'var(--color-text-muted)' }}>{m.label}</span>
-                <span className="tnum" style={{ fontSize: '.82rem', fontWeight: 600 }}>{m.pct}%</span>
+                <span className="tnum" style={{ fontSize: '.82rem', fontWeight: 600 }}>
+                  {m.value}
+                  {m.note && <span style={{ fontWeight: 400, color: 'var(--color-text-subtle)' }}> · {m.note}</span>}
+                </span>
               </div>
               <div className="meter">
                 <div className="meter__fill" style={{ width: `${m.pct}%`, background: meterColor(m.pct), transition: 'width 900ms var(--ease-out)' }} />
@@ -207,7 +207,6 @@ export function Overview() {
           const ram = ramOf(n);
           const here = ds.filter((d) => d.nodeId === n.id);
           const svCount = here.length;
-          const memGB = n.ramTotalMb ? Math.round(n.ramTotalMb / 1024) : 0;
           // Real numbers only (#261). The core count used to be inferred from RAM,
           // and "committed" from the server count times an arbitrary constant.
           // Committed is now the sum of the caps those servers were actually given;
@@ -219,7 +218,7 @@ export function Overview() {
           // here counted a server sized in MB as nothing. The sum stays only for
           // a response without `capacity`.
           const cap = n.capacity;
-          const committedCpu = Math.min(
+          const committedCpuPct = Math.min(
             100,
             Math.round(
               cap?.cpuCoresTotal
@@ -227,7 +226,7 @@ export function Overview() {
                 : here.reduce((a, d) => a + (d.resourceLimits?.cpuPercent ?? 0), 0)
             )
           );
-          const committedRam = Math.min(
+          const committedRamPct = Math.min(
             100,
             Math.round(
               cap?.ramTotalMb
@@ -236,7 +235,21 @@ export function Overview() {
             )
           );
           return (
-            <article key={n.id} className="card node-card spotlight" data-spotlight style={{ ['--i']: i } as CSSProperties}>
+            <article
+              key={n.id}
+              className="card node-card node-card--link"
+              style={{ ['--i']: i } as CSSProperties}
+              // The whole card opens the node, not only its name. The card's own
+              // controls (remove, maintenance) keep their action: a click on any
+              // of them is left to that control. Keyboard and screen-reader
+              // users reach the node through the name button, so the card does
+              // not become one big nested button.
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('button, a, input, select, textarea, label')) return;
+                if (window.getSelection()?.toString()) return; // selecting text, not navigating
+                navigate(`/nodes/${n.id}`);
+              }}
+            >
               <div style={{ padding: 20 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18, gap: 8 }}>
                   <button className="name-btn" data-ripple onClick={() => navigate(`/nodes/${n.id}`)} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700, fontSize: '1rem' }}>{n.name}</button>
@@ -263,7 +276,7 @@ export function Overview() {
                     <button
                       className="icon-btn"
                       data-ripple
-                      aria-label="Remove node"
+                      aria-label={`Remove node ${n.name}`}
                       onClick={() => removeNode(n.id, n.name)}
                       style={{ width: 26, height: 26 }}
                     >
@@ -271,23 +284,34 @@ export function Overview() {
                     </button>
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: 12, fontSize: '.76rem', color: 'var(--color-text-subtle)', fontFamily: 'var(--font-mono)', marginBottom: 14, flexWrap: 'wrap' }}>
-                  {n.cpuCores != null && (<><span>{n.cpuCores} vCPU</span><span>·</span></>)}
-                  {memGB > 0 && (<><span>{memGB} GB</span><span>·</span></>)}
-                  <span>{svCount} servers</span>
-                  {n.location && (<><span>·</span><span>📍 {n.location}</span></>)}
+                {/* One line of text, not a box per item: it fits a narrow card, and
+                    when it does wrap (a long location) it breaks before a "·",
+                    never leaving one at the end of a line. */}
+                <div style={{ fontSize: '.76rem', color: 'var(--color-text-subtle)', fontFamily: 'var(--font-mono)', marginBottom: 14, overflowWrap: 'anywhere' }}>
+                  {[
+                    n.cpuCores != null ? `${n.cpuCores} vCPU` : null,
+                    // The same figure as the meters (7.7 GB), not rounded to a whole 8.
+                    n.ramTotalMb ? formatBytes(n.ramTotalMb * 1024 * 1024) : null,
+                    gpuSummaryLabel(n.gpus),
+                    `${svCount} servers`,
+                    n.location ? `📍 ${n.location}` : null,
+                  ]
+                    .filter((x): x is string => x != null)
+                    .map((x) => x.replace(/ /g, '\u00a0'))
+                    .join(' ·\u00a0')}
                 </div>
-                <NodeMeter label="Live CPU" pct={cpu} />
-                <NodeMeter label="Live RAM" pct={ram} />
+                <NodeMeter label="Live CPU" pct={cpu} text={nodeCpuCard(n.cpuPercent, n.cpuCores).value} />
+                <NodeMeter label="Live RAM" pct={ram} text={nodeMemoryCard(n.ramUsedMb, n.ramTotalMb).value} />
+                {/* Only a node whose agent can see a GPU has any; one meter per card. */}
+                {n.gpus?.map((g) => (
+                  <NodeMeter key={g.index} label={`Live ${gpuLabel(g, n.gpus!.length)}`} pct={Math.round(g.utilPercent ?? 0)} text={gpuMeterText(g)} />
+                ))}
+                {/* One row per resource, like the live meters above: the amounts
+                    did not fit side by side on a narrow card. */}
                 <div style={{ paddingTop: 12, borderTop: '1px solid var(--color-border)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
-                    <span style={{ fontSize: '.72rem', textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--color-text-subtle)' }}>Committed</span>
-                    <span className="tnum mono" style={{ fontSize: '.76rem', color: 'var(--color-text-subtle)' }}>cpu {committedCpu}% · ram {committedRam}%</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <div className="meter" style={{ flex: 1, height: 5 }}><div className="meter__fill" style={{ width: `${committedCpu}%` }} /></div>
-                    <div className="meter" style={{ flex: 1, height: 5 }}><div className="meter__fill" style={{ width: `${committedRam}%`, background: 'oklch(0.72 0.13 180)' }} /></div>
-                  </div>
+                  <div style={{ fontSize: '.72rem', textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--color-text-subtle)', marginBottom: 8 }}>Committed</div>
+                  <NodeMeter label="CPU" pct={committedCpuPct} text={(cap && committedCpu(cap)) || `${committedCpuPct}%`} fill="var(--color-primary)" thin />
+                  <NodeMeter label="RAM" pct={committedRamPct} text={(cap && committedRam(cap)) || `${committedRamPct}%`} fill="oklch(0.72 0.13 180)" thin />
                 </div>
                 <button className="btn btn--secondary btn--sm" data-ripple style={{ marginTop: 14, width: '100%' }} onClick={() => void toggleMaint(n.id, n.name, !inMaint)}>
                   {inMaint ? 'Exit maintenance' : 'Enter maintenance'}
@@ -315,9 +339,11 @@ export function Overview() {
         ) : (
           activity.map((a) => (
             <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 18px', borderBottom: '1px solid var(--color-border)' }}>
-              <span style={{ flex: 'none', width: 8, height: 8, borderRadius: '50%', background: a.color, boxShadow: `0 0 0 4px color-mix(in srgb, ${a.color} 18%, transparent)` }} />
-              <span style={{ flex: 1, minWidth: 0, fontSize: '.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.text}</span>
-              <span className="tnum" style={{ flex: 'none', fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>{a.rel}</span>
+              <span style={{ flex: 'none', width: 8, height: 8, borderRadius: '50%', background: TONE_COLOR[a.tone], boxShadow: `0 0 0 4px color-mix(in srgb, ${TONE_COLOR[a.tone]} 18%, transparent)` }} />
+              <span style={{ flex: 1, minWidth: 0, fontSize: '.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <Link to={`/servers/${a.id}`} className="activity__link">{a.name}</Link> {a.verb}
+              </span>
+              <span className="tnum" style={{ flex: 'none', fontSize: '.8rem', color: 'var(--color-text-subtle)' }}>{formatRelative(a.at)}</span>
             </div>
           ))
         )}
@@ -412,15 +438,16 @@ function DeadLetters({ snapshot }: { snapshot?: DeadLetterSnapshot }) {
   );
 }
 
-function NodeMeter({ label, pct }: { label: string; pct: number }) {
+// The bar is the share; the label beside it says what that share is of (an amount).
+function NodeMeter({ label, pct, text, fill, thin }: { label: string; pct: number; text: string; fill?: string; thin?: boolean }) {
   return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
+    <div style={{ marginBottom: thin ? 8 : 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 5 }}>
         <span style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }}>{label}</span>
-        <span className="tnum" style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }}>{pct}%</span>
+        <span className="tnum" style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }} title={`${pct}%`}>{text}</span>
       </div>
-      <div className="meter" style={{ height: 6 }}>
-        <div className="meter__fill" style={{ width: `${pct}%`, background: meterColor(pct), transition: 'width 900ms var(--ease-out)' }} />
+      <div className="meter" style={{ height: thin ? 5 : 6 }}>
+        <div className="meter__fill" style={{ width: `${pct}%`, background: fill ?? meterColor(pct), transition: 'width 900ms var(--ease-out)' }} />
       </div>
     </div>
   );

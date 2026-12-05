@@ -10,6 +10,7 @@ import { principalOf } from './auth.js';
 import {
   can,
   canOnTeam,
+  TEAM_OWNER_SERVER_ROLE,
   resolveRole,
   resolveTeamRelation,
   type Permission,
@@ -76,12 +77,32 @@ export async function resolveAccess(
   const share = caller ? await repo.getSubuserFor(deployment.id, caller.email) : null;
   const grant = share?.status === 'active' && share.userId === principal.id ? share : null;
 
-  // A server may also be shared with a team (#177); membership of it grants the
-  // member's team role. Where both apply, access.ts takes the stronger.
-  const membership = deployment.teamId ? await repo.getTeamMember(deployment.teamId, principal.id) : null;
+  // A server may also be shared with a team (#177); standing in it grants a
+  // role too. Where both apply, access.ts takes the stronger.
+  const membership = await teamStandingOn(repo, deployment.teamId, principal.id);
 
   const role = resolveRole({ principal, ownerId: deployment.userId, teamId: deployment.teamId, grant, membership });
   return role ? { role, deployment } : null;
+}
+
+/**
+ * What a person's place in a server's team gives them on that server, in the
+ * shape `resolveRole` takes as `membership`: their membership role, or
+ * {@link TEAM_OWNER_SERVER_ROLE} for the team's owner. Null outside the team.
+ *
+ * The one place this is worked out — the guard, the server list and the
+ * terminal all ask here, so the owner rule cannot apply in one and not another.
+ */
+export async function teamStandingOn(
+  repo: Repository,
+  teamId: string | null | undefined,
+  userId: string,
+): Promise<{ role: string } | null> {
+  if (!teamId) return null;
+  const membership = await repo.getTeamMember(teamId, userId);
+  if (membership) return membership;
+  const team = await repo.getTeam(teamId);
+  return team?.ownerId === userId ? { role: TEAM_OWNER_SERVER_ROLE } : null;
 }
 
 /**

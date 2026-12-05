@@ -7,7 +7,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
-import { PrismaRepository } from './db.js';
+import { PrismaRepository, useWriteAheadLog } from './db.js';
 import { PortConflictError } from './portPool.js';
 
 // The Prisma repository against a real database (#242). The in-memory repository
@@ -111,11 +111,64 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.listPortAllocations({ deploymentId: id })).find((p) => p.primary)?.port).toBe(30002);
   });
 
+  it('renames a team and lists only the servers shared with it', async () => {
+    const team = await repo.createTeam({ id: randomUUID(), name: 'Before', ownerId: 'u1' });
+    const shared = await server('in-team');
+    await server('not-in-team');
+    const config = await repo.getDeploymentConfig(shared);
+    await repo.setServerTeam(config!.id, team.id);
+
+    expect(await repo.renameTeam(team.id, 'After')).toMatchObject({ id: team.id, name: 'After' });
+    expect(await repo.renameTeam('no-such-team', 'x')).toBeNull();
+    expect(await repo.listTeamServers(team.id)).toEqual([{ id: shared, name: 'in-team', status: expect.any(String), ownerId: 'u1' }]);
+  });
+
+  it('lists servers shared with a team for its owner, who holds no membership row', async () => {
+    const owner = { id: `owner-${randomUUID()}`, email: `${randomUUID()}@example.com` };
+    const team = await repo.createTeam({ id: randomUUID(), name: 'Owned', ownerId: owner.id });
+    const shared = await server('owner-sees-this');
+    await repo.setServerTeam((await repo.getDeploymentConfig(shared))!.id, team.id);
+    await server('owner-does-not-see-this');
+
+    expect((await repo.listDeploymentsForUser(owner)).map((d) => d.id)).toEqual([shared]);
+  });
+
   it('lets exactly one of several drains claim a notification', async () => {
     const channel = await repo.createNotificationChannel({ userId: 'u1', kind: 'webhook', target: 'https://x.test', format: 'json', events: ['server.crashed'], secret: 's', allowPrivate: false, enabled: true });
     const [delivery] = await repo.enqueueDeliveries([{ channelId: channel.id, event: 'server.crashed', payload: '{}' }]);
     const claims = await Promise.all(Array.from({ length: 5 }, () => repo.claimDelivery(delivery.id, 0)));
     expect(claims.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('keeps a schedule\'s time zone, and reads older ones as UTC', async () => {
+    const id = await server('tz');
+    const old = await repo.createSchedule({ deploymentId: id, name: 'old', cron: '0 4 * * *', action: 'backup' });
+    expect(old.timezone).toBe('UTC');
+    const local = await repo.createSchedule({ deploymentId: id, name: 'local', cron: '0 4 * * *', action: 'backup', timezone: 'Europe/Brussels' });
+    expect((await repo.getSchedule(local.id))?.timezone).toBe('Europe/Brussels');
+    expect((await repo.updateSchedule(local.id, { timezone: 'Asia/Tokyo' }))?.timezone).toBe('Asia/Tokyo');
+  });
+
+  it('stores resource history per minute, replaces a minute reported twice, and sweeps by age', async () => {
+    const id = await server('charted');
+    const at = '2026-12-01T12:00:00.000Z';
+    const later = '2026-12-01T12:01:00.000Z';
+    const row = { deploymentId: id, cpuPercent: 50, cpuCores: 2, memUsedMb: 1000, memLimitMb: 4000, rxKb: 600, txKb: 60 };
+    await repo.addServerSamples([{ ...row, at }, { ...row, at: later }]);
+    await repo.addServerSamples([{ ...row, at, cpuPercent: 75 }]);
+    const rows = await repo.listServerSamples(id, at);
+    expect(rows.map((r) => [r.at, r.cpuPercent])).toEqual([[at, 75], [later, 50]]);
+
+    const node = { nodeId: 'node-a', cpuPercent: 10, cpuCores: 4, ramUsedMb: 1, ramTotalMb: 8, diskUsedGb: null, diskTotalGb: null, gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null };
+    await repo.addNodeSamples([{ ...node, at }, { ...node, at: later }]);
+    expect(await repo.deleteSamplesBefore(later)).toBe(2);
+    expect((await repo.listNodeSamples('node-a', at)).map((r) => r.at)).toEqual([later]);
+    const gpuAt = '2026-12-01T12:02:00.000Z';
+    await repo.addNodeSamples([{ ...node, at: gpuAt, gpuPercent: 12.5, gpuMemUsedMb: 379, gpuMemTotalMb: 2048 }]);
+    expect((await repo.listNodeSamples('node-a', gpuAt))[0]).toMatchObject({ gpuPercent: 12.5, gpuMemUsedMb: 379, gpuMemTotalMb: 2048 });
+
+    await repo.deleteDeployment(id);
+    expect(await repo.listServerSamples(id, at)).toEqual([]);
   });
 
   it('deletes a server and every child row in one go', async () => {
@@ -155,5 +208,21 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
 
     await repo.createPasswordReset({ userId: 'u-reset', tokenHash: 'expired-hash', expiresAt: now });
     expect(await repo.consumePasswordReset('expired-hash', new Date(Date.now() + 1000).toISOString())).toBeNull();
+  });
+});
+
+// Fewer disk writes: SQLite's rollback journal writes each page twice per commit.
+describe('SQLite journal mode', () => {
+  it('switches a fresh database to WAL, and the mode stays with the file', async () => {
+    const { client, teardown } = targets[0].setup();
+    try {
+      expect(await useWriteAheadLog(client, 'file:/irrelevant.db')).toBe('wal');
+      const [row] = await client.$queryRawUnsafe<{ journal_mode: string }[]>('PRAGMA journal_mode');
+      expect(row.journal_mode).toBe('wal');
+      // Asked again at the next start: harmless.
+      expect(await useWriteAheadLog(client, 'file:/irrelevant.db')).toBe('wal');
+    } finally {
+      await teardown();
+    }
   });
 });

@@ -1,0 +1,22 @@
+# GPU monitoring: lets the Node Agent see this machine's NVIDIA GPUs, so the
+# panel shows each card's utilisation, memory and temperature.
+#
+# Opt-in, because it needs the NVIDIA driver and the NVIDIA Container Toolkit
+# on the host: without them Docker refuses to start the agent at all. The
+# installer adds it when it finds both. To add it by hand, put this in .env
+# (the separator is ";" on Windows):
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+#
+# then `docker compose up -d`. Only the `utility` capability is asked for —
+# what nvidia-smi needs to read the cards. The agent runs no GPU workloads,
+# and servers get no GPU from this.
+services:
+  node-agent:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [utility]

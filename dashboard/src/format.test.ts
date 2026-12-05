@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatBytes, formatLimits, isGameServer, parsePathList } from './format';
+import { formatBytes, formatLimits, isGameServer, parsePathList, serverKind } from './format';
 
 describe('formatLimits (#318)', () => {
   it('renders the percentages a server was given', () => {
@@ -19,6 +19,15 @@ describe('formatLimits (#318)', () => {
 
   it('shows only the half that is capped', () => {
     expect(formatLimits({ ramMb: 512 })).toBe('ram 512 MB');
+  });
+});
+
+describe('serverKind', () => {
+  it('calls a catalogue app an app and a catalogue website a website, never a game', () => {
+    expect(isGameServer({ type: 'app:wordpress', dockerImage: 'wordpress:7.1-apache' })).toBe(false);
+    expect(serverKind({ type: 'app:wordpress', dockerImage: 'wordpress:7.1-apache' })).toBe('app');
+    expect(serverKind({ type: 'app:php-site', dockerImage: 'webdevops/php-nginx:8.6-alpine' })).toBe('website');
+    expect(serverKind({ type: 'minecraft-java', dockerImage: 'itzg/minecraft-server' })).toBe('game');
   });
 });
 

@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { getCurrentUser, logoutSession, type CurrentUser } from '../api';
 import { logout } from '../session';
 import { useEdition } from '../edition';
+import { APP_VERSION, isStaleBundle } from '../appVersion';
 import { BILLING_INCLUDED } from '../buildEdition';
 import { hasSeenIntro, markIntroSeen } from '../prefs';
 import { ThemeToggle } from './ThemeToggle';
@@ -16,7 +17,8 @@ import { nextNavFit, type NavFitState } from '../navFit';
 export function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { isHosted } = useEdition();
+  const { isHosted, serverVersion } = useEdition();
+  const stale = isStaleBundle(APP_VERSION, serverVersion);
   const [introOpen, setIntroOpen] = useState(() => !hasSeenIntro());
   const [user, setUser] = useState<CurrentUser | null>(null);
   // When the bar does not fit, the nav and its actions fold behind a Menu button
@@ -87,10 +89,12 @@ export function Layout() {
   return (
     <div>
       <header ref={headerRef} className={`appbar${fit.compact ? ' appbar--compact' : ''}`}>
-        <span className="appbar__brand">
+        {/* The brand goes home, as it does on most sites — a real link, so the
+            keyboard, middle-click and "open in new tab" all work. */}
+        <Link to="/" className="appbar__brand" title="Go to Overview">
           <IconHexagon size={20} />
           NexusInfra
-        </span>
+        </Link>
         <button
           type="button"
           className="btn btn--ghost btn--sm appbar__menu-toggle"
@@ -111,6 +115,12 @@ export function Layout() {
           <NavLink to="/servers" className="navlink" data-ripple>
             Servers
           </NavLink>
+          {/* The cluster's reverse proxy: administrators, community — as its API. */}
+          {isPlatformAdmin && !isHosted && (
+            <NavLink to="/proxy" className="navlink" data-ripple>
+              Proxy
+            </NavLink>
+          )}
           <NavLink to="/teams" className="navlink" data-ripple>
             Teams
           </NavLink>
@@ -122,6 +132,11 @@ export function Layout() {
           {isPlatformAdmin && (
             <NavLink to="/users" className="navlink" data-ripple>
               Accounts
+            </NavLink>
+          )}
+          {isPlatformAdmin && (
+            <NavLink to="/system" className="navlink" data-ripple>
+              System
             </NavLink>
           )}
           {/* The provider's view of accounts and plans (#369): hosted, administrators. */}
@@ -137,27 +152,44 @@ export function Layout() {
             </NavLink>
           )}
         </nav>
-        <ThemeToggle />
-        <button className="btn btn--ghost btn--sm" onClick={() => setIntroOpen(true)} data-ripple aria-label="Open the intro tour" title="Intro & help">
-          Help
-        </button>
-        {user && (
-          <NavLink
-            to="/account"
-            className="navlink"
-            data-ripple
-            style={{ fontSize: '0.82rem', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-            title={`${user.email} · ${user.platformRole} — open your account`}
-          >
-            {user.displayName}
-          </NavLink>
-        )}
-        <button className="btn btn--ghost btn--sm" onClick={signOut} data-ripple>
-          <IconLogout size={16} />
-          Sign out
-        </button>
+        {/* The bar's own actions. In the full bar this group is not a box (it
+            lays out as before); in the phone menu it is a second, divided list. */}
+        <div className="appbar__account">
+          <ThemeToggle />
+          <button className="btn btn--ghost btn--sm" onClick={() => setIntroOpen(true)} data-ripple aria-label="Open the intro tour" title="Intro & help">
+            Help
+          </button>
+          {user && (
+            <NavLink
+              to="/account"
+              className="navlink appbar__user"
+              data-ripple
+              title={`${user.email} · ${user.platformRole} — open your account`}
+            >
+              <span className="appbar__user-name">{user.displayName}</span>
+              {/* Only shown in the phone menu, where a bare name does not read as a link. */}
+              <span className="appbar__user-email">{user.email}</span>
+            </NavLink>
+          )}
+          <button className="btn btn--ghost btn--sm appbar__signout" onClick={signOut} data-ripple>
+            <IconLogout size={16} />
+            Sign out
+          </button>
+        </div>
         </div>
       </header>
+      {stale && (
+        // The tab outlived an update (#447): the server runs a newer release than
+        // this page. Saying so beats buttons that call routes that changed.
+        <div role="status" className="alert alert--warning" style={{ margin: '12px auto 0', maxWidth: 960, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>
+            NexusInfra was updated to <strong>{serverVersion}</strong>; this page is still {APP_VERSION}. Reload to use the new version.
+          </span>
+          <button className="btn btn--primary btn--sm" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      )}
       <main>
         <div key={location.pathname} className="route-view">
           <Outlet />

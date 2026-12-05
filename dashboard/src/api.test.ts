@@ -114,6 +114,12 @@ describe('api client', () => {
     expect(JSON.parse(options.body as string)).toEqual({ engine: 'postgres' });
   });
 
+  it('asks to expose a database on the LAN only when told to (#490)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 'db1', engine: 'mysql' }, 201));
+    await createDatabase('d1', 'mysql', { expose: true });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({ engine: 'mysql', expose: true });
+  });
+
   it('creates a backup with a POST to the deployment', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ id: 'bk1', name: 'backup-x', sizeBytes: 2048 }, 201));
     await createBackup('d1');

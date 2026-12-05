@@ -114,6 +114,26 @@ describe('the release bundles', () => {
     expect(script).toContain(write);
   });
 
+  // Docker's default json-file log has no size limit, so a chatty service fills
+  // the disk and rewrites it for as long as it runs. One capped anchor, used by
+  // every service — a service added later without it fails here.
+  it.each(COMPOSE_FILES)('caps every service’s log: %s', (file) => {
+    const compose = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const anchor = compose.match(/^x-logging: &logging\n((?: {2}.*\n)+)/m)?.[1];
+    expect(anchor, 'no x-logging anchor').toBeTruthy();
+    expect(anchor).toMatch(/^ {2}driver: json-file$/m);
+    expect(anchor).toMatch(/^ {4}max-size: '10m'$/m);
+    expect(anchor).toMatch(/^ {4}max-file: '3'$/m);
+
+    const services = compose.match(/^services:\n([\s\S]*?)(?=^\S)/m)?.[1] ?? '';
+    const names = [...services.matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((m) => m[1]);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) {
+      const block = compose.match(new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\n)+)`, 'm'))?.[1] ?? '';
+      expect(block, `${name} has no capped log`).toMatch(/^ {4}logging: \*logging$/m);
+    }
+  });
+
   it('ships a billing-bridge in the hosted bundle and not in the community one', () => {
     const hosted = readFileSync(join(DEPLOY, 'hosted', 'docker-compose.yml'), 'utf8');
     const community = readFileSync(join(DEPLOY, 'community', 'docker-compose.yml'), 'utf8');
@@ -177,6 +197,39 @@ describe('service images', () => {
     expect(service).toContain('host.docker.internal:host-gateway');
   });
 
+  // #192: the services with a database no longer migrate at start — their
+  // runtime image leaves the Prisma CLI out — and refuse to run until the
+  // database is migrated. So every compose file has to run the `migrate` image
+  // first, against the same database and the same volume, or the stack never
+  // comes up. And the runtime must not quietly start migrating again, which
+  // would need the CLI back in it.
+  const DATABASE_SERVICES = ['orchestrator', 'billing-bridge'];
+
+  it.each(COMPOSE_FILES)('migrates each database before its service starts: %s', (file) => {
+    const compose = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const block = (service: string) => compose.match(new RegExp(`^ {2}${service}:\\n((?: {4}.*\\n|\\n)+)`, 'm'))?.[1];
+    for (const service of DATABASE_SERVICES) {
+      const runtime = block(service);
+      if (!runtime) continue; // the community bundle has no billing bridge
+      const migrate = block(`${service}-migrate`);
+      expect(migrate, `${service} has no ${service}-migrate service`).toBeTruthy();
+      expect(runtime).toMatch(new RegExp(`^ {6}${service}-migrate:\\n {8}condition: service_completed_successfully$`, 'm'));
+      const setting = (text: string, pattern: RegExp) => text.match(pattern)?.[1];
+      const url = /^\s*- DATABASE_URL=(\S+)$/m;
+      const volume = /^\s*- ([a-z_]+):\/data$/m;
+      expect(setting(migrate!, url), `${service}-migrate migrates a different database`).toBe(setting(runtime, url));
+      expect(setting(migrate!, volume), `${service}-migrate mounts a different volume`).toBe(setting(runtime, volume));
+    }
+  });
+
+  it.each(DATABASE_SERVICES)('ships a migrate target and a runtime that does not migrate: %s', (service) => {
+    const dockerfile = readFileSync(join(ROOT, 'services', service, 'Dockerfile'), 'utf8');
+    expect(dockerfile).toMatch(/^FROM \S+ AS migrate$/m);
+    const runtime = runtimeStage(join(ROOT, 'services', service, 'Dockerfile'));
+    expect(runtime).toContain('COPY --from=pruned');
+    expect(runtime).not.toMatch(/db:deploy|migrate deploy/);
+  });
+
   it.each(dockerfiles)('stamps its edition instead of baking NEXUS_EDITION in: %s', (file) => {
     // #292: billing-bridge set `ENV NEXUS_EDITION=community` in its runtime
     // stage. In the hosted image that contradicted the stamp, so the guard in
@@ -227,5 +280,23 @@ describe('the panel’s nginx', () => {
     expect(conf).toMatch(/^\s*resolver 127\.0\.0\.11\b/m);
     expect(conf).toMatch(/^\s*proxy_pass \$orchestrator;/m);
     expect(conf).toMatch(/^\s*rewrite \^\/api\(\/\.\*\)\$ \$1 break;/m);
+  });
+
+  // GPU monitoring is opt-in: the device request makes Docker refuse to start
+  // the agent on a machine without the NVIDIA toolkit, so it lives in an
+  // override that .env switches on — and asks only for what nvidia-smi needs.
+  const GPU_LINE = 'COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml';
+  it.each(['community', 'hosted'])('ships the GPU override, for the node agent only and read-only: %s', (edition) => {
+    const gpu = readFileSync(join(DEPLOY, edition, 'docker-compose.gpu.yml'), 'utf8').replace(/\r\n/g, '\n');
+    const services = [...gpu.matchAll(/^ {2}(\S+):$/gm)].map((m) => m[1]);
+    expect(services).toEqual(['node-agent']);
+    expect(gpu).toMatch(/^ +- driver: nvidia$/m);
+    expect(gpu).toMatch(/^ +capabilities: \[utility\]$/m);
+    expect(readFileSync(join(DEPLOY, edition, 'docker-compose.yml'), 'utf8')).not.toMatch(/nvidia/);
+    expect(readFileSync(join(DEPLOY, edition, '.env.example'), 'utf8')).toContain(`# ${GPU_LINE}`);
+  });
+
+  it('has the installer switch the GPU override on with the same line', () => {
+    expect(readFileSync(join(DEPLOY, 'install.sh'), 'utf8')).toContain(`GPU_LINE="${GPU_LINE}"`);
   });
 });

@@ -57,6 +57,38 @@ describe('NodeDetail', () => {
     expect(screen.queryByText('elsewhere')).toBeNull();
   });
 
+  it('shows memory and disk as amounts, not only percentages', async () => {
+    renderAt('node-1');
+    expect(await screen.findByText('2 GB / 4 GB')).toBeInTheDocument();
+    expect(screen.getByText('20 GB / 100 GB')).toBeInTheDocument();
+    // No core count reported: the CPU figure stays a share of the machine.
+    expect(screen.getByText('of the machine')).toBeInTheDocument();
+  });
+
+  it('shows a GPU box only for a node that has a GPU', async () => {
+    renderAt('node-1');
+    expect(await screen.findByRole('heading', { name: 'Home box' })).toBeInTheDocument();
+    expect(screen.queryByText('GPU')).toBeNull();
+  });
+
+  it('shows each card of a node with GPUs', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () =>
+          String(url).includes('/nodes')
+            ? [{ ...node, gpus: [{ index: 0, name: 'NVIDIA GeForce GTX 1050', utilPercent: 7, memUsedMb: 379, memTotalMb: 2048, temperatureC: 38 }] }]
+            : { items: deployments, total: deployments.length, limit: 200, offset: 0 },
+      } as Response)
+    );
+    renderAt('node-1');
+    expect(await screen.findByText('GPU')).toBeInTheDocument();
+    expect(screen.getByText('7%')).toBeInTheDocument();
+    expect(screen.getByText('GTX 1050 · 379 MB / 2 GB memory · 38 °C')).toBeInTheDocument();
+    expect(screen.getByTitle('NVIDIA GeForce GTX 1050')).toBeInTheDocument();
+  });
+
   it('renders a not-found state for an unknown node', async () => {
     renderAt('ghost');
     expect(await screen.findByText('Node not found.')).toBeInTheDocument();
@@ -82,8 +114,10 @@ describe('NodeDetail host ports (#233)', () => {
     return fetchMock;
   }
 
-  it('shows the pool and who holds what to an administrator', async () => {
+  it('shows the pool and who holds what to an administrator, on the Settings tab', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
     stub('admin');
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
     expect(await screen.findByText('my-nginx', { selector: 'td' })).toBeInTheDocument();
     expect(screen.getByLabelText('Port range start')).toHaveValue(30000);
   });
@@ -117,6 +151,7 @@ describe('NodeDetail host ports (#233)', () => {
         </ToastProvider>
       </MemoryRouter>
     );
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
     await userEvent.type(await screen.findByLabelText('Port range start'), '30000');
     await userEvent.type(screen.getByLabelText('Port range end'), '30100');
     await userEvent.click(screen.getByRole('button', { name: 'Save range' }));
@@ -167,5 +202,114 @@ describe('NodeDetail disk by server (#347)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText('Disk by server')).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/disk'))).toBe(false);
+  });
+});
+
+// Stored resource history: a range dropdown, stats/servers/settings tabs for administrators.
+describe('NodeDetail resource history', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const now = Date.now();
+  const minute = (m: number) => new Date(Math.floor((now - m * 60_000) / 60_000) * 60_000).toISOString();
+
+  function stub(platformRole: string, gpu = false) {
+    const g = (gpuPercent: number, gpuMemUsedMb: number) => (gpu ? { gpuPercent, gpuMemUsedMb, gpuMemTotalMb: 2048 } : { gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null });
+    const fetchMock = vi.fn((url: string) => {
+      const path = String(url);
+      let body: unknown = [];
+      if (path.endsWith('/nodes')) body = [node];
+      else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+      else if (path.includes('/nodes/node-1/history'))
+        body = {
+          range: path.split('range=')[1],
+          bucketMinutes: 1,
+          from: new Date(now - 3_600_000).toISOString(),
+          to: new Date(now).toISOString(),
+          points: [
+            { at: minute(5), cpuPercent: 25, cpuCores: 4, ramUsedMb: 2048, ramTotalMb: 4096, diskUsedGb: null, diskTotalGb: null, ...g(10, 512) },
+            { at: minute(4), cpuPercent: 50, cpuCores: 4, ramUsedMb: 1024, ramTotalMb: 4096, diskUsedGb: null, diskTotalGb: null, ...g(30, 1024) },
+          ],
+        };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('node-1');
+    return fetchMock;
+  }
+
+  it('shows an administrator the stored history and asks again for another range', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const fetchMock = stub('admin');
+    expect(await screen.findByRole('img', { name: /CPU and memory, past hour/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Show as table'));
+    expect(screen.getByText('50% · 2.0 / 4 cores')).toBeInTheDocument();
+    expect(screen.getByText('50% · 2.0 GB / 4.0 GB')).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Range'), '7d');
+    await screen.findByRole('img', { name: /past 7 days/ });
+    expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/nodes/node-1/history?range=7d'))).toBe(true);
+  });
+
+  it('charts the GPUs only for a node that reported one', async () => {
+    stub('admin');
+    await screen.findByRole('img', { name: /CPU and memory, past hour/ });
+    expect(screen.queryByRole('img', { name: /GPU/ })).toBeNull();
+  });
+
+  it('charts the GPUs of a node with one: utilisation and memory', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    stub('admin', true);
+    expect(await screen.findByRole('img', { name: /^GPU, past hour/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Show as table'));
+    expect(screen.getByText('30% (all cards)')).toBeInTheDocument();
+    expect(screen.getByText('50% · 1.0 GB / 2.0 GB')).toBeInTheDocument();
+  });
+
+  it('shows everyone else only the server list, and never asks for the history', async () => {
+    const fetchMock = stub('user');
+    expect(await screen.findByText('my-nginx')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText('Resource history')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'settings' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/history'))).toBe(false);
+  });
+});
+
+describe('NodeDetail deregister', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stub(platformRole: string) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const path = String(url);
+        let body: unknown = [];
+        if (path.endsWith('/nodes')) body = [node];
+        else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
+        else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+        return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+      })
+    );
+    renderAt('node-1');
+  }
+
+  it('keeps Deregister out of the header, in a danger zone on the Settings tab', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const { within } = await import('@testing-library/react');
+    stub('admin');
+    // Not beside the name any more.
+    const settings = await screen.findByRole('button', { name: 'settings' });
+    expect(screen.queryByRole('button', { name: 'Deregister' })).not.toBeInTheDocument();
+
+    await userEvent.click(settings);
+    const zone = await screen.findByRole('region', { name: 'Danger zone' });
+    expect(within(zone).getByRole('button', { name: 'Deregister' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Deregister' })).toHaveLength(1);
+  });
+
+  it('offers it to nobody but an administrator, as the API', async () => {
+    stub('user');
+    await screen.findByText('Home box');
+    expect(screen.queryByRole('button', { name: 'Deregister' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Danger zone' })).not.toBeInTheDocument();
   });
 });

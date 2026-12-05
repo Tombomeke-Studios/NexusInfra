@@ -2,12 +2,18 @@
 // reads/writes the prefs blob (mirrors session.ts for the token). Starts with the
 // first-run intro flag (#123); the customisable form defaults land here too (#124).
 
+import { DEFAULT_SIZES, type SizeId, type SizePreset } from './wizard';
+
 const PREFS_KEY = 'nexusinfra.prefs';
 
 // Customisable defaults for the New Deployment form (#124). Changing these lets a
 // user tailor the panel to how they usually deploy, so the form starts pre-filled.
 export interface DeploymentDefaults {
-  type: 'app' | 'game';
+  type: 'app' | 'game' | 'website';
+  /** The size the wizard starts on; `custom` starts on the limits below. */
+  size: SizeId | 'custom';
+  /** What Small, Medium and Large mean on this panel. */
+  sizes: Record<SizeId, SizePreset>;
   cpu: number;
   ram: number;
   disk: number;
@@ -19,6 +25,8 @@ export interface DeploymentDefaults {
 
 export const DEFAULT_DEPLOYMENT: DeploymentDefaults = {
   type: 'app',
+  size: 'medium',
+  sizes: DEFAULT_SIZES,
   cpu: 50,
   ram: 50,
   disk: 50,
@@ -59,7 +67,9 @@ export function markIntroSeen(): void {
 
 /** The effective deployment defaults: the built-in defaults with the user's overrides applied. */
 export function getDeploymentDefaults(): DeploymentDefaults {
-  return { ...DEFAULT_DEPLOYMENT, ...getPrefs().deploymentDefaults };
+  const saved = getPrefs().deploymentDefaults ?? {};
+  // Sizes merge one by one, so a panel that saved only Large keeps the built-in Small.
+  return { ...DEFAULT_DEPLOYMENT, ...saved, sizes: { ...DEFAULT_SIZES, ...(saved.sizes ?? {}) } };
 }
 
 export function setDeploymentDefaults(patch: Partial<DeploymentDefaults>): void {

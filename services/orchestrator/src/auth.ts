@@ -1,7 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
-import type { ApiTokenRecord, Repository, UserRecord } from './types.js';
+import type { ApiTokenRecord, Repository, SessionRecord, UserRecord } from './types.js';
 import { createLoginLimiter, loginKeys, type LoginLimiter } from './loginLimiter.js';
 import {
   formatScopes,
@@ -138,6 +138,33 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 /** How often a session's last-seen timestamp is written, to avoid a write per request. */
 const TOUCH_INTERVAL_MS = 60_000;
 
+export type SessionTokenCheck =
+  | { ok: true; principal: Principal; session: SessionRecord }
+  | { ok: false; reason: 'invalid' | 'ended' };
+
+/**
+ * A JWT that is validly signed **and** whose session still exists (#227) — the
+ * one check every way in has to make. `invalid`: bad or expired signature, or a
+ * token with no session (it could never be revoked). `ended`: signed out,
+ * revoked, or the account's sessions were cleared.
+ *
+ * Shared by the HTTP middleware and the terminal's WebSocket handshake, which
+ * used to check only the signature — so a signed-out session could still open
+ * a root shell until its token expired.
+ */
+export async function checkSessionToken(repo: Pick<Repository, 'getSession'>, token: string): Promise<SessionTokenCheck> {
+  let principal: Principal;
+  try {
+    principal = verifyToken(token);
+  } catch {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (!principal.sessionId) return { ok: false, reason: 'invalid' };
+  const session = await repo.getSession(principal.sessionId);
+  if (!session || session.userId !== principal.id) return { ok: false, reason: 'ended' };
+  return { ok: true, principal, session };
+}
+
 /**
  * `requireAuth`, plus the check that makes a token revocable (#227).
  *
@@ -174,26 +201,14 @@ export function createRequireAuth(deps: { repo: Repository }) {
       return;
     }
 
-    let principal: Principal;
-    try {
-      principal = verifyToken(token);
-    } catch {
-      res.status(401).json({ error: 'invalid or expired token' });
-      return;
-    }
-
     // A token with no session predates sessions, or was minted by something that
     // does not create them. Either way it cannot be revoked, so it is not honoured.
-    if (!principal.sessionId) {
-      res.status(401).json({ error: 'invalid or expired token' });
+    const check = await checkSessionToken(deps.repo, token);
+    if (!check.ok) {
+      res.status(401).json({ error: check.reason === 'ended' ? 'this session has ended; sign in again' : 'invalid or expired token' });
       return;
     }
-
-    const session = await deps.repo.getSession(principal.sessionId);
-    if (!session || session.userId !== principal.id) {
-      res.status(401).json({ error: 'this session has ended; sign in again' });
-      return;
-    }
+    const { principal, session } = check;
 
     // Written at most once a minute: "last seen" only needs to be good enough to
     // recognise a session in a list, and a write per request is a real cost.

@@ -6,7 +6,7 @@
 # bundle and fails the build if that stops being true — tree-shaking is easy to
 # break by accident, and the only symptom would be a self-hosted panel shipping
 # code it can never run.
-FROM node:18-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 COPY package.json ./
 RUN npm install
@@ -14,6 +14,9 @@ COPY . .
 
 ARG NEXUS_EDITION=community
 ENV NEXUS_EDITION=$NEXUS_EDITION
+# Baked into the bundle too (#447), so the panel can say when the server has moved on.
+ARG APP_VERSION=0.0.0-dev
+ENV APP_VERSION=$APP_VERSION
 RUN npm run build
 RUN node scripts/verify-edition.mjs "$NEXUS_EDITION"
 

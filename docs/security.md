@@ -88,6 +88,19 @@ immediately rather than whenever the holder's token happens to expire.
 | **admin** | The above, plus writing files, databases, backups, schedules, managing access, and editing the server's configuration (#220) |
 | **owner** | The above, plus transferring (#230) and deleting the server |
 
+### How a node is reached is for administrators only
+
+`GET /nodes` is open to every signed-in account, because creating and resizing a server needs the
+nodes' names, health and capacity. It used to return each node's whole record, so any account — a
+hosted customer included — could read the fleet's internal addresses and agent URLs. Now only a
+platform administrator (and, for an API token, one with the `admin` scope) sees a node whole; everyone
+else gets the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection` and
+`linked`. The member view is an **allowlist**: a field added to the node record later stays hidden from
+members until someone adds it there on purpose. A node's `gpus` were added on purpose: the model and how
+busy each card is help choose where a server goes, like CPU and RAM. They come from the agent, which may
+run on a machine of its own, so the orchestrator checks them before anyone sees them (`nodeGpus.ts`):
+a bounded list, plain-text names, figures in range.
+
 ### Ownership can move (#230)
 
 Ownership used to be fixed at creation, which orphaned servers whenever an owner left: `owner` is the
@@ -128,6 +141,11 @@ per authenticated request and buys the ability to answer truthfully: sign out en
 changing a password ends every *other* one, and a person can see where they are signed in and end any
 of it. A token naming no session is refused outright, because an unrevocable token is what this
 replaced.
+
+The check lives in one place, `checkSessionToken` in `services/orchestrator/src/auth.ts`, and every
+way in uses it — the HTTP middleware and the terminal's WebSocket handshake. The handshake used to
+verify only the signature, so a session that had been signed out, ended from another device, or
+cleared by a password change could still open a **root shell** until its token expired.
 
 ### Password reset by email (#344)
 
@@ -246,7 +264,8 @@ Design decisions worth stating explicitly:
 - **Sensitive reads are treated as management, not viewing** — database credentials and the list of
   who else has access are not visible to an operator.
 - **The interactive terminal is authorized, not merely authenticated.** It opens a root shell inside
-  the container, so it requires console access on that specific server.
+  the container, so it requires a live session (not just a validly signed token) and console access
+  on that specific server (`authorizeTerminal` in `services/orchestrator/src/terminalAuth.ts`).
 - **Billing follows the owner.** Usage accrues to whoever owns the server, never to the person who
   pressed Start.
 
@@ -275,6 +294,11 @@ a way to lose control of a server:
   nobody has claimed.
 - **A server can only be attached to a team the caller belongs to**, so a server cannot be pushed onto
   strangers, and attaching it needs owner-level permission rather than day-to-day management rights.
+- **The team's owner gets `admin` on every server in the team** — the owner has no membership row
+  (they cannot join their own team), and used to be the one person in it with no access to servers
+  others shared in. `admin`, never `owner`: sharing a server with a team must not let anyone else
+  delete it or give it away. One helper (`teamStandingOn`) works this out for the guard, the server
+  list and the terminal alike.
 - **A team cannot confer ownership**, exactly as a direct share cannot. Where both a direct share and
   a team membership apply, the stronger of the two wins.
 - A team the caller doesn't belong to reads as **404**, for the same reason a server does — otherwise
@@ -317,8 +341,28 @@ Now:
   not isolation**: don't publish the agent's port in production (the compose mapping is a dev
   convenience) and keep the agent on a private network.
 
-**Remaining gap:** the token is a static shared secret with no rotation, and AMQP/HTTP hops are still
-plaintext on the private network. mTLS and rotation belong with the production hardening (#21).
+**Remaining gap:** AMQP/HTTP hops are still plaintext on the private network; mTLS belongs with the
+production hardening (#21).
+
+### Rotating the internal token
+
+The token can be changed without a window where the control plane and its agents disagree.
+Receivers (the Node Agent, the Billing Bridge) accept **two** tokens while a rotation is under way:
+`INTERNAL_API_TOKEN` and `INTERNAL_API_TOKEN_PREVIOUS`. Senders (the Orchestrator) only ever send the
+current one, so the previous token can never leak out of a service that holds it.
+
+1. Generate the new value (`openssl rand -hex 32`).
+2. On every **agent** and the **billing bridge**: set `INTERNAL_API_TOKEN` to the new value and
+   `INTERNAL_API_TOKEN_PREVIOUS` to the old one, then restart them. The Orchestrator still sends the
+   old token, which they accept.
+3. On the **Orchestrator**: set `INTERNAL_API_TOKEN` to the new value (the previous one is not
+   needed there) and restart it. It now sends the new token.
+4. Remove `INTERNAL_API_TOKEN_PREVIOUS` everywhere and restart the receivers. The old token stops
+   working.
+
+An empty `INTERNAL_API_TOKEN_PREVIOUS` — what the shipped `.env.example` files contain — accepts
+nothing extra, and a previous token equal to the current one is ignored. Agents on a link (#416)
+authenticate with their own per-node link token and are rotated by minting a new one.
 
 ### Agent links (#416)
 
@@ -361,6 +405,22 @@ it can top up.
   which (`emailVerification`), so the panel never asks for something the server cannot do.
 - Confirming says the address reaches the account's owner. It is not a second factor and does not
   replace one.
+
+### Naming another FinVault address for a top-up (#445)
+
+Until #445 a top-up's request went only to the account's own, confirmed address. A customer may now
+type the FinVault address to ask instead, because the two need not match — and a typed address may be
+anybody's. What stands between that and a stranger paying somebody else's credit:
+
+- The request is only a request: nothing moves until the FinVault account holder approves it.
+- Its description names the NexusInfra account the credit is for, so the person asked can see it is
+  not theirs.
+- Only a confirmed account may send one (the gate above), and open requests are capped on both sides:
+  three waiting top-ups per NexusInfra account, five open requests per FinVault address.
+- FinVault does not say whether an address has an account there, so the field is no way to find out
+  who banks at FinVault.
+- A **QR-only** top-up sends no address at all, so it is not held to the confirmation: there is no
+  inbox to protect. Whoever scans it pays it, from their own FinVault account, for the account named.
 
 ### The Billing Bridge (#372)
 
@@ -420,9 +480,73 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
 
 - A database is provisioned as its **own engine container** with credentials the Orchestrator
   generates; the agent’s database endpoint is internal (token-guarded, #169) and engine-whitelisted.
+- **Reachable from its own server only (#490).** It joins a private Docker network it shares with its
+  server (`nexusinfra-srv-<id>`) and publishes no port. It used to publish one on every interface of
+  the host, so the whole LAN — and the internet wherever the port was forwarded — could reach it.
+  Exposing it on a port as well is for platform administrators (`canExposeDatabases`), and only on
+  the one address the node names (`DATABASE_EXPOSE_ADDRESS`); a node without one refuses.
+- **The app's login is not root.** MySQL/MariaDB get a random root password from the image
+  (`*_RANDOM_ROOT_PASSWORD`) that nobody is given; it used to be the app's password.
+- Its container and volume are named after the server's id as well as the database: the name came
+  from the server's name alone, and starting a container removes whatever holds its name, so a second
+  server with the same name replaced the first one's database. The agent's delete removes database
+  containers only — it used to stop any container id it was given.
+- Databases made before #490 keep running as they were; the panel flags them.
 - **Known gap:** the generated database password is currently stored in plaintext in the Orchestrator's
   database. It should be encrypted at rest (the `FINVAULT_MESSAGE_KEY` primitives already exist) or
   vaulted before production — tracked with the auth/secrets hardening (#21).
+
+## The built-in reverse proxy
+
+- **One Traefik per node, run by the agent, with as little as Traefik can have.** No Docker socket,
+  no API or dashboard, no Docker provider; it runs as `nobody` with every capability dropped,
+  `no-new-privileges` and a read-only filesystem, on unprivileged ports inside the container. The
+  agent writes its routes into a file on a named volume — the only way to change what it does. It
+  never talks to the orchestrator, so no node holds a credential for the control plane. (A hand-built
+  Traefik with `api.insecure` and the socket mounted is an open dashboard on the LAN and root on the host.)
+- **Cluster-wide, with the entry nodes as the only way in.** An entry node sends a domain whose server
+  runs elsewhere to that node's proxy, on its forwarding port, over the LAN, in plain HTTP. That port
+  answers **only the entry nodes' addresses** (an `ipAllowList` on the connection's source address), and
+  only for the domains of servers on its own node — so it is no way around an entry node's LAN-only
+  check, which happens there. `X-Forwarded-For` is trusted on the forwarding port from the entry nodes
+  only, so a server sees its visitor's address and nobody else can set it. The traffic between nodes is
+  not encrypted: the same as the agents' own traffic, a LAN you control is assumed. A node's address is
+  never taken from a heartbeat: it is an administrator's override, else the IP in the agent URL the
+  administrator gave, else what the node's agent reports over the authenticated internal API (checked
+  as a plain address; loopback and link-local refused). Two nodes cannot share a typed address. A
+  detected address is never stored — it is asked again on every sync, so a stale one cannot linger.
+- **Finding the machine's address:** the agent in a container on a bridge network sees only its
+  container's address, so it starts a helper from **its own image** (nothing pulled) on the host's
+  network: user `nobody`, no capabilities, `no-new-privileges`, read-only, no mounts, 64 MiB, labelled
+  `nexusinfra.probe`, removed after. It only opens a UDP socket towards a documentation address
+  (`192.0.2.1`), which sends nothing, and prints the source address the route picks. Only on demand —
+  a node without a proxy never starts one — and kept for 4 minutes.
+- **Minecraft by domain** runs in a container of its own (`nexusinfra-games`) from the agent's image, with
+  none of its environment, no Docker socket, user `nobody`, no capabilities and a read-only root. It reads the
+  first packet only (2 KiB and 5 s at most) and passes bytes along after that. LAN only is checked on the
+  connection's own address. Between nodes a PROXY line says the entry node checked it; that line is believed
+  from the entry nodes' addresses only, and such a connection is never forwarded again.
+- **A routed server shares a network with Traefik and nothing else** (`nexusinfra-proxy-<id>`): not
+  the server's database network, where Traefik would reach the database, and not one network for every
+  routed server, where they would reach each other (checked against real Docker).
+- **Who may add a domain:** platform administrators only, for now — a domain is a name on the
+  internet, and delegating zones belongs to custom roles later. A domain is unique on the platform.
+  It is checked strictly (lower-case ASCII labels, no wildcard, no address) by the orchestrator and
+  again by the agent, because it is written into a Traefik rule between backticks: a looser check
+  is a way to write a rule of one's own. A lookalike Unicode name has to be entered as `xn--`.
+- **LAN only is by the connection's source address at the entry node**, never `X-Forwarded-For`. It relies on Docker
+  keeping the client's address on a published port, which it does with its default iptables NAT.
+  With `userland-proxy` forced or rootless Docker every client arrives as the Docker gateway — an
+  address inside the private ranges — and LAN only would let everyone through. IPv6 visitors always arrive
+  that way, so the proxy's ports are published on IPv4 only. New routes are LAN only
+  unless an administrator unticks it.
+- **Headers that alias Traefik's** (`X_Forwarded_For` for `X-Forwarded-For`) are dropped
+  (`aliasHeadersStrategy=delete`): PHP, nginx and CGI read them as the real one, so a client could
+  spoof what Traefik sets.
+- Traefik waits 10 s to reach a server and 600 s for its headers; by default it waited forever, and a
+  request to a server whose network had just gone never ended.
+- **Known gap:** HTTPS answers with Traefik's self-signed certificate. Certificates (Let's Encrypt over
+  HTTP and over Cloudflare DNS) are the next step.
 
 ## Backups (#110)
 

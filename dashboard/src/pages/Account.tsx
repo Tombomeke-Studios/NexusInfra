@@ -25,6 +25,7 @@ import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { NotificationsCard } from '../components/NotificationsCard';
+import { Loading } from '../components/Loading';
 
 // Account (#221) — who you are signed in as, and the one thing you can change
 // about yourself. `GET /me` and `POST /me/password` had existed since accounts
@@ -92,7 +93,7 @@ export function Account() {
   };
 
   return (
-    <div style={{ maxWidth: 640, margin: '0 auto', padding: '32px 24px', animation: 'rise 320ms var(--ease-out) both' }}>
+    <div className="page page--narrow">
       <h1 style={{ fontSize: '1.4rem', marginBottom: 6 }}>Account</h1>
       <p className="subtle" style={{ marginBottom: 24, fontSize: '.88rem' }}>
         The account you are signed in as, and your password.
@@ -115,7 +116,7 @@ export function Account() {
             <dd style={{ margin: 0, textTransform: 'capitalize' }}>{user.platformRole}</dd>
           </dl>
         ) : (
-          !loadError && <div className="empty">Loading…</div>
+          !loadError && <Loading />
         )}
       </div>
 
@@ -265,7 +266,7 @@ function TwoFactorCard() {
       {error && <p role="alert" className="alert alert--error" style={{ marginBottom: 14 }}>{error}</p>}
 
       {status === null ? (
-        <div className="empty">Loading…</div>
+        <Loading />
       ) : status.enabled ? (
         <>
           <p className="subtle" style={{ margin: '0 0 14px', fontSize: '.84rem' }}>
@@ -416,7 +417,7 @@ function TokensCard() {
       )}
 
       {tokens === null ? (
-        <div className="empty">Loading…</div>
+        <Loading />
       ) : tokens.length === 0 ? (
         <div className="empty">No tokens yet.</div>
       ) : (
@@ -519,7 +520,7 @@ function SessionsCard({ sessions, onChanged }: { sessions: SessionView[] | null;
       </p>
 
       {sessions === null ? (
-        <div className="empty">Loading…</div>
+        <Loading />
       ) : (
         <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
           {sessions.map((s) => (

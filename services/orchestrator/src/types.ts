@@ -2,7 +2,7 @@
 // Prisma so the logic modules (node selection, registry, lifecycle, API) depend on
 // an interface, not a concrete database — enabling an in-memory fake in tests.
 
-import type { ResourceLimits } from 'shared';
+import type { NodeGpu, ResourceLimits } from 'shared';
 import type { BackupRetention } from './retention.js';
 
 // Re-exported so the rest of the Orchestrator imports it from one place; the
@@ -46,6 +46,9 @@ export type NodeHealth = 'healthy' | 'degraded' | 'offline';
  */
 export type NodeConnection = 'direct' | 'outbound';
 
+/** A node's part in the built-in reverse proxy: none, the cluster's way in, or serving its own servers to the ways in. */
+export type ProxyRole = 'off' | 'entry' | 'internal';
+
 export interface NodeRecord {
   id: string;
   name: string;
@@ -62,6 +65,13 @@ export interface NodeRecord {
   diskUsedGb: number | null;
   diskTotalGb: number | null;
   /**
+   * The node's GPUs from its latest heartbeat, checked (nodeGpus.ts). Live only:
+   * kept in memory by `LiveNodes`, never written to the node row, so it is
+   * absent until the node's first beat after a restart — and absent for a node
+   * without a GPU it can see.
+   */
+  gpus?: NodeGpu[];
+  /**
    * Drained on purpose (#258): the node stays healthy and keeps running what it
    * has, but takes nothing new. Set by an administrator, never by a heartbeat.
    */
@@ -71,6 +81,12 @@ export interface NodeRecord {
   portRangeEnd: number | null;
   /** How the control plane reaches this node's agent (#416). */
   connection: NodeConnection;
+  /** This node's part in the built-in reverse proxy (proxyRoutes.ts). An administrator's setting. */
+  proxyRole: ProxyRole;
+  /** The LAN address the other nodes' proxies reach this one on; null until an administrator sets it. */
+  proxyAddress: string | null;
+  /** What counts as the LAN for its LAN-only routes; null means the private ranges. */
+  proxyLanRanges: string[] | null;
 }
 
 /** One host port held by one server on one node (#233). */
@@ -141,6 +157,39 @@ export interface ServerConfigRecord {
   createdAt: string;
 }
 
+/** One node's resources over one minute (resource history). */
+export interface NodeSampleRecord {
+  nodeId: string;
+  /** The start of the minute, ISO-8601. */
+  at: string;
+  cpuPercent: number;
+  cpuCores: number | null;
+  ramUsedMb: number;
+  ramTotalMb: number | null;
+  diskUsedGb: number | null;
+  diskTotalGb: number | null;
+  /** The GPUs' average utilisation over the minute; null without a GPU (nodeGpus.ts `gpuSummary`). */
+  gpuPercent: number | null;
+  /** GPU memory over all cards: used averaged over the minute, total as last seen. */
+  gpuMemUsedMb: number | null;
+  gpuMemTotalMb: number | null;
+}
+
+/** One server's resources over one minute, as its node's agent averaged them. */
+export interface ServerSampleRecord {
+  deploymentId: string;
+  at: string;
+  /** Per core, as `docker stats`. */
+  cpuPercent: number;
+  /** What it was measured against: its CPU cap, or the machine's cores. */
+  cpuCores: number;
+  memUsedMb: number;
+  memLimitMb: number;
+  /** Traffic in that minute. */
+  rxKb: number;
+  txKb: number;
+}
+
 export interface DeploymentRecord {
   id: string;
   serverConfigId: string;
@@ -182,6 +231,20 @@ export interface DeploymentView extends DeploymentRecord {
 
 export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgres';
 
+/** A domain the node's reverse proxy sends to one of a server's container ports (proxyRoutes.ts). */
+export interface ProxyRouteRecord {
+  id: string;
+  deploymentId: string;
+  /** Lower case, unique across the platform. */
+  domain: string;
+  containerPort: number;
+  /** Answered only for addresses in the node's LAN ranges. */
+  lanOnly: boolean;
+  /** The administrator who made it. */
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface ServerDatabaseRecord {
   id: string;
   deploymentId: string;
@@ -189,8 +252,12 @@ export interface ServerDatabaseRecord {
   name: string;
   username: string;
   password: string;
+  /** How its server reaches it: its name on their private network, and the engine's port (#490). */
   host: string;
   port: number;
+  /** Where it is also reachable on the node's LAN, when an administrator exposed it; null otherwise. */
+  lanHost: string | null;
+  lanPort: number | null;
   containerId: string | null;
   status: string;
   createdAt: string;
@@ -204,6 +271,8 @@ export interface CreateServerDatabaseInput {
   password: string;
   host: string;
   port: number;
+  lanHost: string | null;
+  lanPort: number | null;
   containerId: string | null;
 }
 
@@ -247,6 +316,24 @@ export interface TeamMemberRecord {
   createdAt: string;
 }
 
+/** A server a team holds — what the Teams page lists under it. */
+export interface TeamServerView {
+  /** The deployment id, which is what the server's page is addressed by. */
+  id: string;
+  name: string;
+  status: string;
+  /** The account that owns it; only they (or a platform admin) may detach it. */
+  ownerId: string;
+}
+
+/** A team with the figures the Teams list shows beside its name. */
+export interface TeamSummary extends TeamRecord {
+  memberCount: number;
+  serverCount: number;
+  /** The caller's standing: `owner`, or the server role their membership gives. */
+  yourRole: string;
+}
+
 /** A member joined with the account behind it — what the Teams page renders. */
 export interface TeamMemberView extends TeamMemberRecord {
   email: string;
@@ -281,6 +368,8 @@ export interface ServerScheduleRecord {
   deploymentId: string;
   name: string;
   cron: string;
+  /** IANA time zone the cron is read in (`Europe/Brussels`); `UTC` for schedules made before it existed. */
+  timezone: string;
   action: string;
   enabled: boolean;
   lastRunAt: string | null;
@@ -291,6 +380,7 @@ export interface CreateServerScheduleInput {
   deploymentId: string;
   name: string;
   cron: string;
+  timezone?: string;
   action: string;
   enabled?: boolean;
 }
@@ -298,6 +388,7 @@ export interface CreateServerScheduleInput {
 export interface UpdateServerScheduleInput {
   name?: string;
   cron?: string;
+  timezone?: string;
   action?: string;
   enabled?: boolean;
   lastRunAt?: string | null;
@@ -461,6 +552,12 @@ export interface RegisterNodeInput {
   portRange?: { start: number; end: number } | null;
   /** How the control plane reaches the node's agent (#416); a new node defaults to `direct`. */
   connection?: NodeConnection;
+  /** The node's part in the reverse proxy. */
+  proxyRole?: ProxyRole;
+  /** Set (or with null, clear) the LAN address other proxies reach this node on. */
+  proxyAddress?: string | null;
+  /** Set (or with null, reset to the private ranges) what counts as the node's LAN. */
+  proxyLanRanges?: string[] | null;
 }
 
 export interface Repository {
@@ -477,7 +574,11 @@ export interface Repository {
   getTeam(id: string): Promise<TeamRecord | null>;
   /** Teams this person owns or belongs to. */
   listTeamsForUser(userId: string): Promise<TeamRecord[]>;
+  /** Give a team a new name; null when there is no such team. */
+  renameTeam(id: string, name: string): Promise<TeamRecord | null>;
   deleteTeam(id: string): Promise<void>;
+  /** The servers shared with a team, newest first. */
+  listTeamServers(teamId: string): Promise<TeamServerView[]>;
   addTeamMember(input: { teamId: string; userId: string; role: string }): Promise<TeamMemberRecord>;
   listTeamMembers(teamId: string): Promise<TeamMemberView[]>;
   /** This person's standing in one team, if they belong to it — the authorization lookup. */
@@ -546,6 +647,15 @@ export interface Repository {
   setNodeLinkTokenHash(id: string, hash: string): Promise<void>;
   getNodeLinkTokenHash(id: string): Promise<string | null>;
 
+  // Resource history — per-minute samples. Adding a row that exists replaces it.
+  addNodeSamples(rows: NodeSampleRecord[]): Promise<void>;
+  addServerSamples(rows: ServerSampleRecord[]): Promise<void>;
+  /** A node's samples from `since` (inclusive), oldest first. */
+  listNodeSamples(nodeId: string, since: string): Promise<NodeSampleRecord[]>;
+  listServerSamples(deploymentId: string, since: string): Promise<ServerSampleRecord[]>;
+  /** Drop every sample older than `cutoff`; returns how many went. */
+  deleteSamplesBefore(cutoff: string): Promise<number>;
+
   createServerConfig(input: CreateServerConfigInput): Promise<ServerConfigRecord>;
   createDeployment(serverConfigId: string, nodeId: string | null): Promise<DeploymentRecord>;
   updateDeploymentStatus(id: string, patch: DeploymentStatusPatch): Promise<DeploymentRecord | null>;
@@ -607,6 +717,13 @@ export interface Repository {
   getDatabase(id: string): Promise<ServerDatabaseRecord | null>;
   deleteDatabase(id: string): Promise<void>;
 
+  // The built-in reverse proxy's routes (proxyRoutes.ts). A taken domain is a
+  // `ProxyDomainTakenError` from create, whatever the storage underneath.
+  createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord>;
+  /** One server's routes, or every route when no server is named. Oldest first. */
+  listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]>;
+  deleteProxyRoute(id: string): Promise<void>;
+
   // Backups (#110).
   createBackup(input: CreateServerBackupInput): Promise<ServerBackupRecord>;
   listBackups(deploymentId: string): Promise<ServerBackupRecord[]>;
@@ -635,4 +752,11 @@ export interface Repository {
   claimSubuserInvites(userId: string, email: string): Promise<number>;
   updateSubuserRole(id: string, role: string): Promise<ServerSubuserRecord | null>;
   deleteSubuser(id: string): Promise<void>;
+}
+
+/** A route's domain is already routed somewhere on this platform. */
+export class ProxyDomainTakenError extends Error {
+  constructor(domain: string) {
+    super(`${domain} is already routed`);
+  }
 }

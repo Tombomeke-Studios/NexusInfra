@@ -186,7 +186,7 @@ describe('InMemoryRepository', () => {
     const config = await repo.createServerConfig({ userId: 'u', name: 'svc', dockerImage: 'nginx' });
     const deployment = await repo.createDeployment(config.id, 'node-1');
     await repo.appendDeploymentEvent(deployment.id, 'created', 'deployment created');
-    await repo.createDatabase({ deploymentId: deployment.id, engine: 'postgres', name: 'db', username: 'u', password: 'p', host: 'h', port: 5432, containerId: 'c' });
+    await repo.createDatabase({ deploymentId: deployment.id, engine: 'postgres', name: 'db', username: 'u', password: 'p', host: 'h', port: 5432, lanHost: null, lanPort: null, containerId: 'c' });
     await repo.createBackup({ deploymentId: deployment.id, name: 'b', path: '/data', ref: 'r', sizeBytes: 1 });
     await repo.createSchedule({ deploymentId: deployment.id, name: 's', cron: '0 0 * * *', action: 'backup', enabled: true });
     await repo.createSubuser({ deploymentId: deployment.id, email: 'a@b.com', role: 'viewer' });
@@ -213,8 +213,10 @@ describe('InMemoryRepository', () => {
       name: 'app_db1',
       username: 'u_app',
       password: 'secret',
-      host: 'localhost',
-      port: 33060,
+      host: 'app_db1',
+      port: 3306,
+      lanHost: null,
+      lanPort: null,
       containerId: 'db-c1',
     });
     // Scoped to the deployment; a different deployment sees none.
