@@ -369,6 +369,28 @@ It registers via heartbeats and becomes a placement target. `AGENT_URL` must be 
 orchestrator can actually reach, and that path should not cross an untrusted network — see
 [security.md](security.md).
 
+### Installing it from the panel with NexusFleet
+
+Optional, and a prototype (#522). [NexusFleet](https://github.com/Tombomeke-Studios/NexusFleet) does all of
+the above for you over SSH — Docker, the agent with this control plane's secrets, the three options that
+fail quietly, and waiting until the node is healthy — and the panel's **New node** button can start it.
+Design and the runner's contract:
+[panel-integration.md](https://github.com/Tombomeke-Studios/NexusFleet/blob/feature/panel-add-node/docs/panel-integration.md).
+
+1. Do the control-plane step above (the broker reachable, a broker user of your own).
+2. In `.env`, set `FLEET_RUNNER_URL=http://nexusfleet-runner:9500`, and `NEXUSFLEET_BROKER_HOST` to the
+   address new nodes reach the broker on when `BROKER_BIND` is `127.0.0.1` or `0.0.0.0`.
+3. `docker compose --profile fleet up -d` — this starts `nexusfleet-runner` beside the panel (never
+   published) and restarts the orchestrator with the feature on; the System page shows it.
+4. On the new machine, a fresh Ubuntu host with a user that may `sudo`: open **New node** in the panel and
+   run the line it shows, as that user — it adds the runner's public key to `~/.ssh/authorized_keys`.
+5. Fill in the address, the SSH user and port, optionally a name and location, and press **Install**.
+   The form follows the job until the node is healthy, or shows NexusFleet's error with its `Fix:` sentence.
+
+The job acts with a 20-minute API token of the administrator who pressed the button, revoked when it is
+done ([security.md](security.md#installing-a-node-through-nexusfleet-522)). Without `FLEET_RUNNER_URL`
+the form only registers a record, as before.
+
 ### A machine behind NAT
 
 A host nobody can call — a laptop on someone else's network, a home server, a 4G line — becomes
