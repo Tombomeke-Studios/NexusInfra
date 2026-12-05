@@ -415,10 +415,11 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down*
 - [x] Change an existing domain's container port and LAN only, instead of removing and adding it again — `PATCH /deployments/:id/routes/:routeId`, *Change* on the Domains card
 - [x] Domains card on a phone: the table wrapped a domain every few letters and pushed the delete button out of the card — now a list that folds onto two lines 🐛 — `components/ProxyCards.tsx`
+- [x] Administrators may use a port outside a node's range: the refusal says which ports (`code: port_outside_range`), and *Continue anyway* in the wizard, Settings and Move sends it again with `allowPortsOutsideRange`; logged per server, taken ports still refused (part of #520) — `portPool.ts`, `components/PortRangeOverride.ts`
 
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
 - [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
-- [ ] Later: several port ranges per node, and administrators may name any free port outside them (#520)
+- [ ] Later: several port ranges per node (#520; administrators naming a port outside the range is done on `feature/LS/env-editor`)
 
 ### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round)
 - [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation (#501) 🐛 — `activity.ts`

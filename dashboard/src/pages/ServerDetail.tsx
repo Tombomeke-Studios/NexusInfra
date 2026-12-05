@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useOutsideRangeOverride } from '../components/PortRangeOverride';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   getDeployment,
@@ -1684,6 +1685,7 @@ function EnvironmentSection({
  */
 function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; onSaved: () => Promise<void> | void }) {
   const { toast } = useToast();
+  const outsideRange = useOutsideRangeOverride();
   const [name, setName] = useState(deployment.name);
   const [image, setImage] = useState(deployment.dockerImage);
   const [ports, setPorts] = useState(() => JSON.stringify(deployment.ports ?? {}, null, 2));
@@ -1725,7 +1727,7 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
     return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
   };
 
-  const save = async () => {
+  const save = async (allowPortsOutsideRange = false): Promise<void> => {
     setError(null);
     let parsedPorts: Record<string, string>;
     try {
@@ -1756,11 +1758,14 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
         autoRestart,
         persistPaths: parsePathList(persist),
         stopTimeoutSec,
+        ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}),
       });
       toast('Configuration saved — it applies the next time this server starts', 'success', 'Settings');
       await onSaved();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save the configuration');
+      const answer = await outsideRange(e);
+      if (answer.retry) return save(true);
+      setError(answer.message ?? 'Could not save the configuration');
     } finally {
       setBusy(false);
     }
@@ -1875,6 +1880,7 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
 function MigrateCard({ deployment, onMoved }: { deployment: DeploymentDetail; onMoved: () => Promise<void> | void }) {
   const { toast } = useToast();
   const { confirm } = useDialog();
+  const outsideRange = useOutsideRangeOverride();
   const [admin, setAdmin] = useState(false);
   const [nodes, setNodes] = useState<NodeView[]>([]);
   const [target, setTarget] = useState('');
@@ -1901,12 +1907,22 @@ function MigrateCard({ deployment, onMoved }: { deployment: DeploymentDetail; on
     });
     if (!ok) return;
     setBusy(true);
-    try {
-      await migrateDeployment(deployment.id, target);
+    const start = async (allowPortsOutsideRange: boolean) => {
+      await migrateDeployment(deployment.id, target, allowPortsOutsideRange);
       toast(`Moving ${deployment.name} to ${target} — follow it in Activity`, 'success', 'Migration');
       await onMoved();
+    };
+    try {
+      await start(false);
     } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not start the move', 'error', 'Migration');
+      // Its ports outside the target's range: only administrators get here, so they may continue (#520).
+      const answer = await outsideRange(e);
+      try {
+        if (answer.retry) await start(true);
+        else toast(answer.message ?? 'Could not start the move', 'error', 'Migration');
+      } catch (again) {
+        toast(again instanceof Error ? again.message : 'Could not start the move', 'error', 'Migration');
+      }
     } finally {
       setBusy(false);
     }

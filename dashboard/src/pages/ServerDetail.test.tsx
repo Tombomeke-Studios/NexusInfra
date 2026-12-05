@@ -302,6 +302,74 @@ describe('ServerDetail Settings tab', () => {
     expect(JSON.parse(patch![1].body as string).stopTimeoutSec).toBe(130);
   });
 
+  it('saves a port outside the node\'s range only when an administrator continues anyway (#520)', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith('/deployments/dep-1') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        bodies.push(body);
+        return Promise.resolve(
+          body.allowPortsOutsideRange
+            ? ({ ok: true, status: 200, json: async () => ({ ...BASE, role: 'owner', ports: body.ports }) } as Response)
+            : ({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: "port 7881 is outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881] }) } as Response)
+        );
+      }
+      const body = path.endsWith('/me') ? { id: 'u', email: 'a@b.c', platformRole: 'admin' } : path.endsWith('/deployments/dep-1') ? { ...BASE, role: 'owner', name: 'fluxer' } : [];
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
+    const ports = await screen.findByLabelText(/^Ports/);
+    await userEvent.clear(ports);
+    await userEvent.type(ports, '{{"7881": "7881"}');
+    await userEvent.click(screen.getByRole('button', { name: /save configuration/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Use port 7881 anyway?');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue anyway' }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[0].allowPortsOutsideRange).toBeUndefined();
+    expect(bodies[1]).toMatchObject({ ports: { '7881': '7881' }, allowPortsOutsideRange: true });
+  });
+
+  it('tells someone who is not an administrator that only one can allow a port outside the range', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith('/deployments/dep-1') && init?.method === 'PATCH') {
+        return Promise.resolve({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: "port 7881 is outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881] }) } as Response);
+      }
+      const body = path.endsWith('/me') ? { id: 'u', email: 'a@b.c', platformRole: 'user' } : path.endsWith('/deployments/dep-1') ? { ...BASE, role: 'owner' } : [];
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
+    await userEvent.click(await screen.findByRole('button', { name: /save configuration/i }));
+    expect(await screen.findByText(/Only a platform administrator can allow a port outside the range/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('saves which directories survive a restart (#324)', async () => {
     renderDetail('owner', { name: 'web', env: {}, persistPaths: ['/srv'] });
     await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
@@ -852,9 +920,10 @@ describe('ServerDetail moving a server (#234)', () => {
     { id: 'node-c', name: 'Node C', health: 'offline', maintenance: false },
   ];
 
-  function stubAs(platformRole: string, status = 'stopped') {
+  function stubAs(platformRole: string, status = 'stopped', migrate?: () => Response) {
     const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       const path = String(url);
+      if (migrate && path.endsWith('/migrate') && init?.method === 'POST') return Promise.resolve(migrate());
       let body: unknown = [];
       if (path.endsWith('/deployments/dep-1')) body = { ...BASE, status, containerId: null, role: 'owner' };
       else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
@@ -899,6 +968,26 @@ describe('ServerDetail moving a server (#234)', () => {
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/deployments/dep-1/migrate') && o?.method === 'POST');
       expect(JSON.parse(String(call![1].body))).toEqual({ nodeId: 'node-b' });
+    });
+  });
+
+  it('lets an administrator move it anyway when its ports are outside the target\'s range (#520)', async () => {
+    let tries = 0;
+    const fetchMock = stubAs('admin', 'stopped', () =>
+      ++tries === 1
+        ? ({ ok: false, status: 409, statusText: 'Conflict', json: async () => ({ error: "cannot move to node-b: port 25565 is outside this node's port range 8000–8050", code: 'port_outside_range', ports: [25565] }) } as Response)
+        : ({ ok: true, status: 202, json: async () => ({ status: 'migrating', nodeId: 'node-b' }) } as Response)
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
+    await userEvent.selectOptions(await screen.findByLabelText('Node to move to'), 'node-b');
+    await userEvent.click(screen.getByRole('button', { name: 'Move server' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Move server' }));
+    const again = await screen.findByRole('dialog', {}, { timeout: 2000 });
+    await waitFor(() => expect(again).toHaveTextContent('Use port 25565 anyway?'));
+    await userEvent.click(within(again).getByRole('button', { name: 'Continue anyway' }));
+    await waitFor(() => {
+      const bodies = fetchMock.mock.calls.filter(([u, o]) => String(u).endsWith('/migrate') && o?.method === 'POST').map(([, o]) => JSON.parse(String(o.body)));
+      expect(bodies).toEqual([{ nodeId: 'node-b' }, { nodeId: 'node-b', allowPortsOutsideRange: true }]);
     });
   });
 

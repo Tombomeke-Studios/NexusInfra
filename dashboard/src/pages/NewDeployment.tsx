@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useOutsideRangeOverride } from '../components/PortRangeOverride';
 import { useNavigate } from 'react-router-dom';
 import {
   addServerRoute,
@@ -177,6 +178,7 @@ export function NewDeployment() {
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const { toast } = useToast();
+  const outsideRange = useOutsideRangeOverride();
 
   useEffect(() => {
     listNodes()
@@ -232,7 +234,7 @@ export function NewDeployment() {
     setRamMb(p.ramMb);
   };
 
-  const submit = async () => {
+  const submit = async (allowPortsOutsideRange = false): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
@@ -266,6 +268,7 @@ export function NewDeployment() {
         ...source,
         // 'auto' means "you pick"; anything else is a deliberate pin the API honours (#254).
         nodeId: placement === 'auto' ? undefined : placement,
+        ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}),
         autoRestart: restart !== 'no',
         resourceLimits: {
           // Send whichever unit was chosen; the absolute one wins server-side, so
@@ -294,7 +297,10 @@ export function NewDeployment() {
       toast(`Deploying ${name}`, 'success');
       navigate('/servers');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create deployment');
+      // A port outside the node's range: an administrator may continue anyway (#520).
+      const answer = await outsideRange(err);
+      if (answer.retry) return submit(true);
+      setError(answer.message ?? 'Failed to create deployment');
     } finally {
       setBusy(false);
     }

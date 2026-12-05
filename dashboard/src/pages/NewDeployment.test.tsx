@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NewDeployment } from './NewDeployment';
 import { EditionProvider } from '../edition';
+import { DialogProvider } from '../components/Dialog';
 import { resetDeploymentDefaults, setDeploymentDefaults } from '../prefs';
 
 // The catalogue the orchestrator serves (#231). The form renders itself from this,
@@ -170,6 +171,66 @@ describe('NewDeployment — the wizard', () => {
     await next();
     await next();
     expect(await screen.findByRole('alert')).toHaveTextContent('Give it a name.');
+  });
+
+  describe('a port outside the node\'s range (#520)', () => {
+    const refusal = () => ({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: "port 7881 is outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881] }) }) as Response;
+    const as = (role: string) => {
+      let posts = 0;
+      serve(fetchMock, { create: () => (++posts === 1 ? refusal() : ({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response)) });
+      const base = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+        String(url).endsWith('/me') ? Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'u', email: 'a@b.c', platformRole: role }) } as Response) : base(url, init)
+      );
+    };
+    const posted = () => fetchMock.mock.calls.filter(([u, o]) => String(u).includes('/deployments') && (o as RequestInit | undefined)?.method === 'POST').map(([, o]) => JSON.parse((o as RequestInit).body as string));
+    const renderWithDialogs = () =>
+      render(
+        <DialogProvider>
+          <MemoryRouter initialEntries={['/new']}>
+            <Routes>
+              <Route path="/new" element={<NewDeployment />} />
+              <Route path="/servers" element={<div>Servers page</div>} />
+            </Routes>
+          </MemoryRouter>
+        </DialogProvider>
+      );
+
+    it('lets an administrator continue anyway, sending the same server again with the override', async () => {
+      as('admin');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toHaveTextContent('Use port 7881 anyway?');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Continue anyway' }));
+      expect(await screen.findByText('Servers page')).toBeInTheDocument();
+      const [first, second] = posted();
+      expect(first.allowPortsOutsideRange).toBeUndefined();
+      expect(second).toEqual({ ...first, allowPortsOutsideRange: true });
+    });
+
+    it('keeps the ports and the form when an administrator says no', async () => {
+      as('admin');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('outside this node');
+      expect(posted()).toHaveLength(1);
+    });
+
+    it('tells anyone else that only an administrator can allow it, without asking', async () => {
+      as('user');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Only a platform administrator can allow a port outside the range.');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
   });
 
   it('submits an image of your own with its ports, sized Medium, and navigates to servers', async () => {

@@ -284,6 +284,8 @@ export type CreateDeploymentInput = CreateDeploymentBase &
 interface CreateDeploymentBase {
   name: string;
   ports?: Record<string, string>;
+  /** An administrator's "Continue anyway" for ports outside the node's range (#520); refused (403) for anyone else. */
+  allowPortsOutsideRange?: boolean;
   env?: Record<string, string>;
   /** Which of `env` the panel masks; generated passwords are added by the API. */
   secretEnvKeys?: string[];
@@ -994,6 +996,8 @@ export function listDeploymentEvents(id: string, opts: { limit?: number; offset?
 
 export interface UpdateDeploymentInput {
   name?: string;
+  /** An administrator's "Continue anyway" for ports outside the node's range (#520); refused (403) for anyone else. */
+  allowPortsOutsideRange?: boolean;
   /** Edit an egg server through its own variables (#272), validated server-side. */
   eggValues?: Record<string, string>;
   dockerImage?: string;
@@ -1088,8 +1092,8 @@ export function updateImage(id: string): Promise<{ status: string; recreate: boo
  * Platform administrators only. Answers once the move is accepted; progress is
  * in the server's activity.
  */
-export function migrateDeployment(id: string, nodeId: string): Promise<{ status: string; nodeId: string }> {
-  return request(`/deployments/${id}/migrate`, { method: 'POST', body: JSON.stringify({ nodeId }) });
+export function migrateDeployment(id: string, nodeId: string, allowPortsOutsideRange = false): Promise<{ status: string; nodeId: string }> {
+  return request(`/deployments/${id}/migrate`, { method: 'POST', body: JSON.stringify({ nodeId, ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}) }) });
 }
 
 /** Make one of a server's host ports the one shown first (#233). */
