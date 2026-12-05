@@ -922,6 +922,8 @@ export interface FleetJob {
   finishedAt?: string | null;
   results?: unknown[];
   log?: string[];
+  /** The newest log line while the job runs: which step NexusFleet is on. */
+  progress?: { at?: string; step?: string; message?: string } | null;
   error?: string | null;
 }
 

@@ -1,27 +1,64 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiError, getFleetInstallJob, getFleetSshKey, startFleetInstall, type FleetJob } from '../api';
 import { InfoHint } from './InfoHint';
-import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, FLEET_POLL_MS, hostRows, isFinishedState, STATE_LABEL, type FleetFormFields } from '../fleetInstall';
+import {
+  authorizedKeysLine,
+  fleetFormProblem,
+  fleetInstallInput,
+  FLEET_POLL_MS,
+  forgetJob,
+  formatElapsed,
+  hostRows,
+  isFinishedState,
+  outcomeLabel,
+  progressText,
+  rememberJob,
+  rememberedJob,
+  splitFix,
+  splitUserAtHost,
+  STATE_LABEL,
+  type FleetFormFields,
+} from '../fleetInstall';
 
 // The New node form when the control plane has NexusFleet's runner (#522,
 // feature `fleet-install`): asks for the machine, shows the runner's key to
 // trust, starts the install and follows it. NexusFleet does all the work; this
 // only shows what it reports. Errors are shown as NexusFleet words them — they
-// carry a `Fix:` sentence.
+// carry a `Fix:` sentence, which is set apart so it is the first thing read.
+//
+// The job being followed is kept in sessionStorage: hiding the form or reloading
+// the page picks it up again instead of losing a install that is still running.
 
 const EMPTY: FleetFormFields = { address: '', user: '', port: '22', name: '', location: '' };
 
+function ErrorText({ text }: { text: string }) {
+  const { problem, fix } = splitFix(text);
+  return (
+    <div role="alert" style={{ margin: '0 0 10px', fontSize: '.84rem', color: 'var(--color-danger)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+      {problem}
+      {fix && (
+        <div style={{ marginTop: 4, color: 'var(--color-text)' }}>
+          <strong>Fix:</strong> {fix}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => void; onInstalled: () => void }) {
-  const [fields, setFields] = useState<FleetFormFields>(EMPTY);
+  const resumed = useRef(rememberedJob());
+  const [fields, setFields] = useState<FleetFormFields>(() => (resumed.current ? { ...EMPTY, address: resumed.current.address } : EMPTY));
   const [publicKey, setPublicKey] = useState<string | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobId, setJobId] = useState<string | null>(resumed.current?.jobId ?? null);
   const [job, setJob] = useState<FleetJob | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const installed = useRef(false);
 
   useEffect(() => {
@@ -46,6 +83,7 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
         setJob(next);
         setPollError(null);
         if (isFinishedState(next.state)) {
+          forgetJob();
           if (next.state === 'succeeded' && !installed.current) {
             installed.current = true;
             onInstalled();
@@ -56,7 +94,10 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
         if (!active) return;
         setPollError(e instanceof Error ? e.message : 'Could not read the job');
         // A job the runner no longer knows will not come back.
-        if (e instanceof ApiError && e.status === 404) return;
+        if (e instanceof ApiError && e.status === 404) {
+          forgetJob();
+          return;
+        }
       }
       timer = setTimeout(poll, FLEET_POLL_MS);
     };
@@ -67,7 +108,21 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
     };
   }, [jobId, onInstalled]);
 
+  // A clock for "running for m:ss", only while a job runs.
+  const running = Boolean(jobId) && !isFinishedState(job?.state);
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running]);
+
   const set = (key: keyof FleetFormFields) => (e: React.ChangeEvent<HTMLInputElement>) => setFields((f) => ({ ...f, [key]: e.target.value }));
+  // "ubuntu@10.0.0.5" in the address field: the user goes where it belongs.
+  const splitAddress = () =>
+    setFields((f) => {
+      const split = splitUserAtHost(f.address);
+      return split && !f.user.trim() ? { ...f, address: split.address, user: split.user } : f;
+    });
   const formProblem = fleetFormProblem(fields);
   const line = publicKey ? authorizedKeysLine(publicKey) : null;
 
@@ -83,15 +138,22 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
   };
 
   const submit = async () => {
-    if (formProblem) {
-      setSubmitError(formProblem);
+    const split = splitUserAtHost(fields.address);
+    const ready = split && !fields.user.trim() ? { ...fields, address: split.address, user: split.user } : fields;
+    const problem = fleetFormProblem(ready);
+    if (problem) {
+      setSubmitError(problem);
       return;
     }
+    setFields(ready);
     setBusy(true);
     setSubmitError(null);
     setProblems([]);
     try {
-      const { jobId: id } = await startFleetInstall(fleetInstallInput(fields));
+      const { jobId: id } = await startFleetInstall(fleetInstallInput(ready));
+      rememberJob({ jobId: id, address: ready.address.trim() });
+      installed.current = false;
+      setJob(null);
       setJobId(id);
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : 'Could not start the install');
@@ -102,33 +164,63 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
     }
   };
 
+  const startOver = () => {
+    forgetJob();
+    setJobId(null);
+    setJob(null);
+    setPollError(null);
+  };
+
   const shell = { border: '1px solid var(--color-primary)', borderRadius: 'var(--radius-lg)', background: 'var(--color-surface)', boxShadow: 'var(--shadow)', padding: 16, animation: 'pop 220ms var(--ease-out)', minWidth: 0 } as const;
 
   if (jobId) {
     const rows = hostRows(job?.results);
     const finished = isFinishedState(job?.state);
+    const doing = progressText(job);
+    const elapsed = formatElapsed(job?.startedAt, finished && job?.finishedAt ? Date.parse(job.finishedAt) : now);
+    const healthyHost = job?.state === 'succeeded' ? rows.find((r) => r.success)?.host : undefined;
     return (
       <div style={shell} aria-live="polite">
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>Installing {fields.address.trim()}</div>
-        <p style={{ margin: '0 0 10px', fontSize: '.86rem' }}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Installing {fields.address.trim() || job?.address}</div>
+        <p style={{ margin: '0 0 6px', fontSize: '.86rem' }}>
           <strong>{job ? STATE_LABEL[job.state] ?? job.state : 'Starting'}</strong>
-          {!finished && <span className="subtle"> — this takes a few minutes</span>}
+          {elapsed && <span className="subtle"> · {finished ? 'took' : 'running for'} {elapsed}</span>}
+          {!finished && !elapsed && <span className="subtle"> — this takes a few minutes</span>}
         </p>
-        {job?.state === 'failed' && job.error && (
-          <p role="alert" style={{ margin: '0 0 10px', fontSize: '.84rem', color: 'var(--color-danger)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{job.error}</p>
+        {!finished && (
+          <p className="subtle" style={{ margin: '0 0 10px', fontSize: '.8rem', overflowWrap: 'anywhere' }}>
+            {doing ? (
+              <>
+                Now: <span className="mono">{doing}</span>
+              </>
+            ) : job?.state === 'queued' ? (
+              'Another install is running first; this one starts right after it.'
+            ) : (
+              'Connecting to the machine…'
+            )}
+          </p>
         )}
+        {job?.state === 'succeeded' && (
+          <p style={{ margin: '0 0 10px', fontSize: '.84rem' }}>
+            The node is healthy and takes servers now.{' '}
+            {healthyHost && <Link to={`/nodes/${encodeURIComponent(healthyHost)}`}>Open {healthyHost}</Link>}
+          </p>
+        )}
+        {job?.state === 'failed' && job.error && <ErrorText text={job.error} />}
         {pollError && <p role="alert" style={{ margin: '0 0 10px', fontSize: '.84rem', color: 'var(--color-danger)' }}>{pollError}</p>}
         {rows.map((r) => (
           <div key={r.host} style={{ marginBottom: 10, fontSize: '.82rem' }}>
             <div style={{ fontWeight: 600 }}>
               {r.host} — {r.success === true ? (r.changed === false ? 'already a node, nothing changed' : 'done') : r.success === false ? `failed${r.step ? ` at ${r.step}` : ''}` : 'in progress'}
             </div>
-            {r.error && <div style={{ color: 'var(--color-danger)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.error}</div>}
+            {r.error && r.error !== job?.error && <ErrorText text={r.error} />}
             {r.steps.length > 0 && (
               <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                 {r.steps.map((s, i) => (
                   <li key={`${s.name}-${i}`}>
-                    <span className="mono">{s.name}</span>{s.outcome ? `: ${s.outcome}` : ''}{s.detail ? <span className="subtle"> — {s.detail}</span> : null}
+                    <span className="mono">{s.name}</span>
+                    {s.outcome ? `: ${outcomeLabel(s.outcome)}` : ''}
+                    {s.detail ? <span className="subtle"> — {s.detail}</span> : null}
                   </li>
                 ))}
               </ul>
@@ -136,37 +228,51 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
           </div>
         ))}
         {job?.log && job.log.length > 0 && (
-          <details open={!finished}>
+          <details open={job.state === 'failed'}>
             <summary style={{ cursor: 'pointer', fontSize: '.8rem' }}>Log ({job.log.length} lines)</summary>
             <pre className="mono" style={{ maxHeight: 220, overflow: 'auto', fontSize: '.72rem', margin: '6px 0 0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{job.log.join('\n')}</pre>
           </details>
         )}
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-          <button className="btn btn--secondary btn--sm" data-ripple onClick={onCancel}>{finished ? 'Close' : 'Hide'}</button>
+          <button className="btn btn--secondary btn--sm" data-ripple onClick={finished ? () => { startOver(); onCancel(); } : onCancel}>
+            {finished ? 'Close' : 'Hide'}
+          </button>
           {job?.state === 'failed' && (
-            <button className="btn btn--primary btn--sm" data-ripple onClick={() => { setJobId(null); setJob(null); setPollError(null); }}>Try again</button>
+            <button className="btn btn--primary btn--sm" data-ripple onClick={startOver}>Try again</button>
+          )}
+          {job?.state === 'succeeded' && (
+            <button className="btn btn--ghost btn--sm" data-ripple onClick={() => { startOver(); setFields(EMPTY); }}>Install another</button>
           )}
         </div>
+        {!finished && <p className="subtle" style={{ fontSize: '.74rem', margin: '8px 0 0' }}>You can hide this: the install keeps going, and New node shows it again.</p>}
       </div>
     );
   }
 
-  const field = (key: keyof FleetFormFields, label: string, placeholder: string, extra?: { optional?: boolean; inputMode?: 'numeric' }) => (
+  const field = (key: keyof FleetFormFields, label: string, placeholder: string, extra?: { optional?: boolean; inputMode?: 'numeric'; onBlur?: () => void }) => (
     <label style={{ display: 'block', marginBottom: 10 }}>
       <span className="field__label" style={{ fontSize: '.76rem', color: 'var(--color-text-muted)' }}>
         {label} {extra?.optional && <span className="subtle" style={{ fontWeight: 400 }}>(optional)</span>}
       </span>
-      <input className="input" placeholder={placeholder} value={fields[key]} onChange={set(key)} inputMode={extra?.inputMode} autoComplete="off" spellCheck={false} />
+      <input className="input" placeholder={placeholder} value={fields[key]} onChange={set(key)} onBlur={extra?.onBlur} inputMode={extra?.inputMode} autoComplete="off" spellCheck={false} />
     </label>
   );
 
   return (
-    <div style={shell}>
+    <form
+      style={shell}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
       <div style={{ fontWeight: 600, marginBottom: 6 }}>
         Install node
-        <InfoHint text="NexusFleet connects to the machine over SSH, installs Docker and the node agent with this panel's secrets, and waits until the node is healthy. The machine needs a user that may use sudo." label="What does install do?" />
+        <InfoHint text="NexusFleet connects to the machine over SSH, installs Docker and the node agent with this panel's secrets, and waits until the node is healthy. The machine needs Ubuntu and a user that may use sudo." label="What does install do?" />
       </div>
-      <p className="subtle" style={{ fontSize: '.78rem', margin: '0 0 10px' }}>First trust the installer’s key: run this on the new machine, as the SSH user below.</p>
+      <p className="subtle" style={{ fontSize: '.78rem', margin: '0 0 10px' }}>
+        <strong>1.</strong> On the new machine, as the SSH user below, run this once — it lets the installer log in:
+      </p>
       {keyError ? (
         <p role="alert" style={{ fontSize: '.8rem', color: 'var(--color-danger)', margin: '0 0 12px' }}>{keyError}</p>
       ) : line ? (
@@ -177,16 +283,19 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
       ) : (
         <p className="loading" style={{ fontSize: '.8rem', margin: '0 0 12px' }}>Loading the installer’s key…</p>
       )}
-      {field('address', 'Address', '192.168.1.20 or host.example.com')}
+      <p className="subtle" style={{ fontSize: '.78rem', margin: '0 0 10px' }}>
+        <strong>2.</strong> Tell NexusFleet where the machine is:
+      </p>
+      {field('address', 'Address', '192.168.1.20 or host.example.com', { onBlur: splitAddress })}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 8 }}>
         {field('user', 'SSH user', 'ubuntu')}
         {field('port', 'SSH port', '22', { inputMode: 'numeric' })}
       </div>
       {field('name', 'Node name', 'node-<address>', { optional: true })}
       {field('location', 'Location', 'home-server, hetzner-fsn1, …', { optional: true })}
-      {submitError && (
+      {(submitError || (formProblem && fields.address.trim() && fields.user.trim())) && (
         <div role="alert" style={{ fontSize: '.8rem', color: 'var(--color-danger)', margin: '0 0 10px' }}>
-          {submitError}
+          {submitError ?? formProblem}
           {problems.length > 0 && (
             <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
               {problems.map((p) => <li key={p}>{p}</li>)}
@@ -195,9 +304,9 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
         </div>
       )}
       <div style={{ display: 'flex', gap: 8 }}>
-        <button className="btn btn--primary btn--sm" data-ripple style={{ flex: 1 }} disabled={busy} onClick={() => void submit()}>{busy ? 'Starting…' : 'Install'}</button>
-        <button className="btn btn--secondary btn--sm" data-ripple onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn btn--primary btn--sm" data-ripple style={{ flex: 1 }} disabled={busy}>{busy ? 'Starting…' : 'Install'}</button>
+        <button type="button" className="btn btn--secondary btn--sm" data-ripple onClick={onCancel}>Cancel</button>
       </div>
-    </div>
+    </form>
   );
 }

@@ -1,7 +1,7 @@
 // Installing a node through NexusFleet (#522), the pure half: what the New node
 // form says and shows. The component is components/FleetInstallForm.tsx.
 
-import type { FleetInstallInput, FleetJobState } from './api';
+import type { FleetInstallInput, FleetJob, FleetJobState } from './api';
 
 /** How often a running job is asked about. */
 export const FLEET_POLL_MS = 2_000;
@@ -107,3 +107,88 @@ export function hostRows(results: unknown): HostRow[] {
       };
     });
 }
+
+/**
+ * "ubuntu@10.0.0.5" pasted into the address field, as people type it for ssh:
+ * the user and the address apart, or null when there is no user in it.
+ */
+export function splitUserAtHost(address: string): { user: string; address: string } | null {
+  const m = /^\s*([^@\s]+)@([^@\s]+)\s*$/.exec(address);
+  return m ? { user: m[1], address: m[2] } : null;
+}
+
+/** NexusFleet's errors end in "Fix: …"; the two halves apart, so the fix can stand out. */
+export function splitFix(text: string): { problem: string; fix: string | null } {
+  const at = text.indexOf('Fix:');
+  if (at < 0) return { problem: text.trim(), fix: null };
+  return { problem: text.slice(0, at).trim(), fix: text.slice(at + 4).trim() || null };
+}
+
+const OUTCOME_LABEL: Record<string, string> = {
+  Applied: 'done',
+  AlreadyDone: 'already in order',
+  Failed: 'failed',
+  NotRun: 'not reached',
+  WouldApply: 'would change',
+  RolledBack: 'undone',
+};
+
+/** A step's outcome in words; an outcome this panel does not know is shown as NexusFleet named it. */
+export function outcomeLabel(outcome: string): string {
+  return OUTCOME_LABEL[outcome] ?? outcome;
+}
+
+/** How long a job has been going, as m:ss (or h:mm:ss). */
+export function formatElapsed(fromIso: string | null | undefined, nowMs: number): string | null {
+  const from = fromIso ? Date.parse(fromIso) : NaN;
+  if (!Number.isFinite(from)) return null;
+  const total = Math.max(0, Math.floor((nowMs - from) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = String(total % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
+/** What NexusFleet is doing right now: its newest step and message, or null before the first log line. */
+export function progressText(job: FleetJob | null): string | null {
+  const p = job?.progress;
+  if (p && typeof p.step === 'string' && p.step) {
+    return typeof p.message === 'string' && p.message ? `${p.step} — ${p.message}` : p.step;
+  }
+  return null;
+}
+
+/** The job this tab is following, kept so closing the form (or reloading) does not lose it. */
+const RUNNING_JOB_KEY = 'nexusinfra.fleetInstallJob';
+
+export interface RememberedJob {
+  jobId: string;
+  address: string;
+}
+
+export function rememberJob(job: RememberedJob, storage: Storage | undefined = globalThis.sessionStorage): void {
+  try {
+    storage?.setItem(RUNNING_JOB_KEY, JSON.stringify(job));
+  } catch {
+    // No storage (private mode, full): the job just is not resumed.
+  }
+}
+
+export function rememberedJob(storage: Storage | undefined = globalThis.sessionStorage): RememberedJob | null {
+  try {
+    const raw = storage?.getItem(RUNNING_JOB_KEY);
+    const v = raw ? (JSON.parse(raw) as Partial<RememberedJob>) : null;
+    return v && typeof v.jobId === 'string' && typeof v.address === 'string' ? { jobId: v.jobId, address: v.address } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function forgetJob(storage: Storage | undefined = globalThis.sessionStorage): void {
+  try {
+    storage?.removeItem(RUNNING_JOB_KEY);
+  } catch {
+    // Nothing to forget.
+  }
+}
+

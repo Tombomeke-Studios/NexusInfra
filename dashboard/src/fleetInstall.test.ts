@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, hostRows } from './fleetInstall';
+import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, forgetJob, formatElapsed, hostRows, outcomeLabel, progressText, rememberedJob, rememberJob, splitFix, splitUserAtHost } from './fleetInstall';
 
 // The New node form's NexusFleet half (#522), pure.
 
@@ -43,3 +43,46 @@ describe('hostRows', () => {
     expect(hostRows(['x', null, {}])).toEqual([{ host: 'host', success: null, changed: null, step: null, error: null, steps: [] }]);
   });
 });
+
+describe('the words around a job', () => {
+  it('splits "user@address" and leaves a plain address alone', () => {
+    expect(splitUserAtHost(' ubuntu@10.0.0.5 ')).toEqual({ user: 'ubuntu', address: '10.0.0.5' });
+    expect(splitUserAtHost('10.0.0.5')).toBeNull();
+    expect(splitUserAtHost('a@b@c')).toBeNull();
+  });
+  it('sets the Fix apart from the problem', () => {
+    expect(splitFix('SSH refused. Fix: add the key')).toEqual({ problem: 'SSH refused.', fix: 'add the key' });
+    expect(splitFix('Something broke')).toEqual({ problem: 'Something broke', fix: null });
+  });
+  it('says outcomes in words, and an unknown one as NexusFleet named it', () => {
+    expect(outcomeLabel('AlreadyDone')).toBe('already in order');
+    expect(outcomeLabel('Applied')).toBe('done');
+    expect(outcomeLabel('Something')).toBe('Something');
+  });
+  it('counts the time since the start', () => {
+    const start = '2026-12-05T18:00:00.000Z';
+    expect(formatElapsed(start, Date.parse(start) + 65_000)).toBe('1:05');
+    expect(formatElapsed(start, Date.parse(start) + 3_725_000)).toBe('1:02:05');
+    expect(formatElapsed(null, 0)).toBeNull();
+    expect(formatElapsed('not a date', 0)).toBeNull();
+  });
+  it('shows the current step, or nothing before the first log line', () => {
+    expect(progressText({ id: 'j', state: 'running', progress: { step: 'Docker', message: 'applying' } })).toBe('Docker — applying');
+    expect(progressText({ id: 'j', state: 'running', progress: { step: 'Docker' } })).toBe('Docker');
+    expect(progressText({ id: 'j', state: 'running', progress: null })).toBeNull();
+    expect(progressText(null)).toBeNull();
+  });
+});
+
+describe('the remembered job', () => {
+  it('is kept, read back and forgotten; a broken entry reads as none', () => {
+    rememberJob({ jobId: 'abc', address: '10.0.0.5' });
+    expect(rememberedJob()).toEqual({ jobId: 'abc', address: '10.0.0.5' });
+    forgetJob();
+    expect(rememberedJob()).toBeNull();
+    sessionStorage.setItem('nexusinfra.fleetInstallJob', '{not json');
+    expect(rememberedJob()).toBeNull();
+    sessionStorage.clear();
+  });
+});
+

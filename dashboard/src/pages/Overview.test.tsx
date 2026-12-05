@@ -303,6 +303,8 @@ describe('Overview — installing a node through NexusFleet', () => {
   }
 
   beforeEach(() => {
+    // The form remembers the job it follows; a test starts with none.
+    sessionStorage.clear();
     jobAnswers = [{ body: { id: 'job-1', state: 'running', log: ['preflight: ok'], results: [] } }];
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
@@ -351,8 +353,51 @@ describe('Overview — installing a node through NexusFleet', () => {
     await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
     await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
     await userEvent.click(screen.getByRole('button', { name: 'Install' }));
-    expect(await screen.findByText(/Fix: add the key shown above/)).toBeInTheDocument();
+    // The Fix is set apart from the problem, so it is read first.
+    expect(await screen.findByText(/add the key shown above/)).toBeInTheDocument();
+    expect(screen.getByText('SSH authentication failed.')).toBeInTheDocument();
+    expect(screen.getByText('Fix:').tagName).toBe('STRONG');
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it('says which step NexusFleet is on while it runs', async () => {
+    jobAnswers = [{ body: { id: 'job-1', state: 'running', startedAt: new Date().toISOString(), log: ['x'], progress: { step: 'Docker', message: 'applying: Docker Engine installed and running' }, results: [] } }];
+    await openForm();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    expect(await screen.findByText('Docker — applying: Docker Engine installed and running')).toBeInTheDocument();
+    expect(screen.getByText(/running for 0:0\d/)).toBeInTheDocument();
+  });
+
+  it('takes the user out of "user@address", as people type it for ssh', async () => {
+    await openForm();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), 'fleet@10.0.0.5');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    await screen.findByText('Installing');
+    const post = fetchMock.mock.calls.find(([u, i]) => String(u).endsWith('/nodes/install') && i?.method === 'POST');
+    expect(JSON.parse(String(post![1].body))).toEqual({ address: '10.0.0.5', user: 'fleet', port: 22 });
+  });
+
+  it('picks a running install up again after the form was hidden', async () => {
+    await openForm();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    await screen.findByText('Installing');
+    await userEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    await userEvent.click(await screen.findByRole('button', { name: /New node/ }));
+    expect(await screen.findByText('Installing 10.0.0.5')).toBeInTheDocument();
+  });
+
+  it('links to the new node once it is healthy', async () => {
+    jobAnswers = [{ body: { id: 'job-1', state: 'succeeded', results: [{ Host: 'node-10-0-0-5', Success: true, Changed: true, Steps: [{ Step: 'Docker', Outcome: 'Applied' }] }] } }];
+    await openForm();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    expect(await screen.findByRole('link', { name: 'Open node-10-0-0-5' })).toHaveAttribute('href', '/nodes/node-10-0-0-5');
+    expect(screen.getByText(': done')).toBeInTheDocument();
   });
 
   it('lists the problems of a refused form', async () => {
