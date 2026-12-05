@@ -1721,3 +1721,64 @@ a.appbar__brand:focus-visible {
     grid-column: 1 / -1;
   }
 }
+
+/* A server's domains (ProxyCards.tsx): domain, port and reach, actions on one
+   line; on a phone the domain gets a line of its own. */
+.domain-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  font-size: 0.84rem;
+}
+.domain-list__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.domain-list__item:first-child {
+  border-top: 1px solid var(--color-border);
+}
+.domain-list__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.domain-list__meta,
+.domain-list__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.domain-list__edit {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.domain-list__port .input {
+  width: 120px;
+}
+.domain-list__lan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+.domain-list__warn {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.8rem;
+}
+@media (max-width: 560px) {
+  .domain-list__item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .domain-list__name,
+  .domain-list__edit {
+    grid-column: 1 / -1;
+  }
+}

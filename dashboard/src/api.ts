@@ -1215,6 +1215,11 @@ export function addServerRoute(id: string, route: { domain: string; containerPor
   return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
 }
 
+/** Change where an existing domain goes and who may use it; the domain itself stays. */
+export function updateServerRoute(id: string, routeId: string, change: { containerPort?: number; lanOnly?: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', body: JSON.stringify(change) });
+}
+
 export function removeServerRoute(id: string, routeId: string): Promise<{ sync: ProxySyncOutcome }> {
   return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'DELETE' });
 }

@@ -413,6 +413,8 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [x] Environment changes in the activity log (names only)
 - [x] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart* — `components/EnvEditor.tsx`, `envFile.ts`; the JSON textarea left Settings
 - [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down*
+- [x] Change an existing domain's container port and LAN only, instead of removing and adding it again — `PATCH /deployments/:id/routes/:routeId`, *Change* on the Domains card
+- [x] Domains card on a phone: the table wrapped a domain every few letters and pushed the delete button out of the card — now a list that folds onto two lines 🐛 — `components/ProxyCards.tsx`
 
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
 - [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
