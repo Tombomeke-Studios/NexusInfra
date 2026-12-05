@@ -431,6 +431,13 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [ ] Later: external routes to any URL (admins), path-based routes, domains for non-admins (custom roles, delegated zones) (#518)
 - [ ] Polish: proxy networks take a subnet each from Docker's default pools (~30 with the database networks) — consider small explicit subnets (#519)
 
+### `feature/fleet-add-node` — install a node from the panel through NexusFleet (fleet-support, prototype, not merged until Tom decides)
+- [x] Runner client for NexusFleet's `nexusfleet-runner` (#522) — `orchestrator/src/fleetRunner.ts`
+- [ ] Start and follow an install job: `GET /nodes/install/ssh-key`, `POST /nodes/install` (a 20-minute `write admin` token for the caller), `GET /nodes/install/:jobId` (revokes it when done); feature `fleet-install` in `/config` when `FLEET_RUNNER_URL` is set; System page row (#522) — `orchestrator/src/fleetInstall.ts`
+- [ ] `nexusfleet-runner` service in profile `fleet` in both bundles (#522)
+- [ ] The New node form installs through NexusFleet when the feature is on (#522) — `dashboard/src/components/FleetInstallForm.tsx`
+- [ ] Document the optional NexusFleet install in "Adding a machine" (#522) — `docs/images.md`
+
 ### Final Work — the MVP for the March showcase
 
 > The Final Work (EhB, 2026–2027) turns NexusInfra, FinVault and NexusWatch into one ecosystem you
