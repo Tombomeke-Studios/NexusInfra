@@ -347,6 +347,28 @@ describe('Overview — installing a node through NexusFleet', () => {
     expect(JSON.parse(String(post![1].body))).toEqual({ address: '10.0.0.5', user: 'fleet', port: 22 });
   });
 
+  it('installs a freshly installed machine with its user’s password, and forgets the password once sent', async () => {
+    await openForm();
+    await userEvent.click(screen.getByLabelText(/freshly installed machine/));
+    // No key to paste in this way in.
+    expect(screen.queryByText(/echo 'ssh-ed25519/)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'tom');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    // The password is required in this way in.
+    expect(await screen.findByText(/Enter the password of that user/)).toBeInTheDocument();
+
+    const password = screen.getByLabelText(/Password of the SSH user/);
+    expect(password).toHaveAttribute('type', 'password');
+    await userEvent.type(password, 'fresh-pass');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    await screen.findByText('Installing');
+    const post = fetchMock.mock.calls.find(([u, i]) => String(u).endsWith('/nodes/install') && i?.method === 'POST');
+    expect(JSON.parse(String(post![1].body))).toEqual({ address: '10.0.0.5', user: 'tom', port: 22, password: 'fresh-pass' });
+    expect(sessionStorage.getItem('nexusinfra.fleetInstallJob')).not.toContain('fresh-pass');
+  });
+
   it('shows a failed job’s error as NexusFleet words it, Fix included', async () => {
     jobAnswers = [{ body: { id: 'job-1', state: 'failed', error: 'SSH authentication failed. Fix: add the key shown above to ~/.ssh/authorized_keys', results: [] } }];
     await openForm();

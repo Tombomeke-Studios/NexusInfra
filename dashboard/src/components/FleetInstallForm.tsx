@@ -29,8 +29,13 @@ import {
 //
 // The job being followed is kept in sessionStorage: hiding the form or reloading
 // the page picks it up again instead of losing a install that is still running.
+//
+// Two ways in: trust the runner's key by pasting one line on the machine, or —
+// for a freshly installed machine — give its user's password, which NexusFleet
+// uses once to put its key on the machine and set up sudo (NexusFleet K24). The
+// passwords live only in this form's state until they are sent, and are cleared then.
 
-const EMPTY: FleetFormFields = { address: '', user: '', port: '22', name: '', location: '' };
+const EMPTY: FleetFormFields = { address: '', user: '', port: '22', name: '', location: '', password: '', sudoPassword: '' };
 
 function ErrorText({ text }: { text: string }) {
   const { problem, fix } = splitFix(text);
@@ -59,6 +64,7 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
   const [job, setJob] = useState<FleetJob | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [fresh, setFresh] = useState(false);
   const installed = useRef(false);
 
   useEffect(() => {
@@ -123,7 +129,7 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
       const split = splitUserAtHost(f.address);
       return split && !f.user.trim() ? { ...f, address: split.address, user: split.user } : f;
     });
-  const formProblem = fleetFormProblem(fields);
+  const formProblem = fleetFormProblem(fields, fresh);
   const line = publicKey ? authorizedKeysLine(publicKey) : null;
 
   const copy = async () => {
@@ -140,7 +146,7 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
   const submit = async () => {
     const split = splitUserAtHost(fields.address);
     const ready = split && !fields.user.trim() ? { ...fields, address: split.address, user: split.user } : fields;
-    const problem = fleetFormProblem(ready);
+    const problem = fleetFormProblem(ready, fresh);
     if (problem) {
       setSubmitError(problem);
       return;
@@ -150,7 +156,9 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
     setSubmitError(null);
     setProblems([]);
     try {
-      const { jobId: id } = await startFleetInstall(fleetInstallInput(ready));
+      const { jobId: id } = await startFleetInstall(fleetInstallInput(ready, fresh));
+      // The passwords have done their job: nothing keeps them.
+      setFields((f) => ({ ...f, password: '', sudoPassword: '' }));
       rememberJob({ jobId: id, address: ready.address.trim() });
       installed.current = false;
       setJob(null);
@@ -249,12 +257,29 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
     );
   }
 
-  const field = (key: keyof FleetFormFields, label: string, placeholder: string, extra?: { optional?: boolean; inputMode?: 'numeric'; onBlur?: () => void }) => (
+  const field = (key: keyof FleetFormFields, label: string, placeholder: string, extra?: { optional?: boolean; inputMode?: 'numeric'; onBlur?: () => void; secret?: boolean }) => (
     <label style={{ display: 'block', marginBottom: 10 }}>
       <span className="field__label" style={{ fontSize: '.76rem', color: 'var(--color-text-muted)' }}>
         {label} {extra?.optional && <span className="subtle" style={{ fontWeight: 400 }}>(optional)</span>}
       </span>
-      <input className="input" placeholder={placeholder} value={fields[key]} onChange={set(key)} onBlur={extra?.onBlur} inputMode={extra?.inputMode} autoComplete="off" spellCheck={false} />
+      <input
+        className="input"
+        type={extra?.secret ? 'password' : 'text'}
+        placeholder={placeholder}
+        value={fields[key]}
+        onChange={set(key)}
+        onBlur={extra?.onBlur}
+        inputMode={extra?.inputMode}
+        autoComplete={extra?.secret ? 'new-password' : 'off'}
+        spellCheck={false}
+      />
+    </label>
+  );
+
+  const way = (value: boolean, label: string) => (
+    <label style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: '.8rem', marginBottom: 4, cursor: 'pointer' }}>
+      <input type="radio" name="fleet-way-in" checked={fresh === value} onChange={() => setFresh(value)} />
+      {label}
     </label>
   );
 
@@ -268,29 +293,50 @@ export function FleetInstallForm({ onCancel, onInstalled }: { onCancel: () => vo
     >
       <div style={{ fontWeight: 600, marginBottom: 6 }}>
         Install node
-        <InfoHint text="NexusFleet connects to the machine over SSH, installs Docker and the node agent with this panel's secrets, and waits until the node is healthy. The machine needs Ubuntu and a user that may use sudo." label="What does install do?" />
+        <InfoHint text="NexusFleet connects to the machine over SSH, installs Docker and the node agent with this panel's secrets, and waits until the node is healthy. The machine needs Ubuntu with SSH on and a user that may use sudo; a freshly installed one is prepared with that user's password." label="What does install do?" />
       </div>
-      <p className="subtle" style={{ fontSize: '.78rem', margin: '0 0 10px' }}>
-        <strong>1.</strong> On the new machine, as the SSH user below, run this once — it lets the installer log in:
-      </p>
-      {keyError ? (
-        <p role="alert" style={{ fontSize: '.8rem', color: 'var(--color-danger)', margin: '0 0 12px' }}>{keyError}</p>
-      ) : line ? (
-        <div style={{ marginBottom: 12 }}>
-          <pre className="mono" aria-label="Command to trust the installer's key" style={{ fontSize: '.7rem', margin: '0 0 6px', padding: 8, border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{line}</pre>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
-        </div>
+      <fieldset style={{ border: 0, padding: 0, margin: '0 0 10px' }}>
+        <legend className="subtle" style={{ fontSize: '.78rem', padding: 0, marginBottom: 4 }}>How does the installer get in?</legend>
+        {way(false, 'I add its key on the machine (one line to paste)')}
+        {way(true, 'It is a freshly installed machine: use its user’s password once')}
+      </fieldset>
+      {fresh ? (
+        <p className="subtle" style={{ fontSize: '.78rem', margin: '0 0 10px' }}>
+          NexusFleet logs in once with this password, adds its key and lets the user use sudo without a password. After that
+          it only uses the key. The password is not stored or logged. The machine must allow password logins (Ubuntu Server
+          does by default).
+        </p>
       ) : (
-        <p className="loading" style={{ fontSize: '.8rem', margin: '0 0 12px' }}>Loading the installer’s key…</p>
+        <>
+          <p className="subtle" style={{ fontSize: '.78rem', margin: '0 0 10px' }}>
+            <strong>1.</strong> On the new machine, as the SSH user below, run this once — it lets the installer log in:
+          </p>
+          {keyError ? (
+            <p role="alert" style={{ fontSize: '.8rem', color: 'var(--color-danger)', margin: '0 0 12px' }}>{keyError}</p>
+          ) : line ? (
+            <div style={{ marginBottom: 12 }}>
+              <pre className="mono" aria-label="Command to trust the installer's key" style={{ fontSize: '.7rem', margin: '0 0 6px', padding: 8, border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{line}</pre>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+            </div>
+          ) : (
+            <p className="loading" style={{ fontSize: '.8rem', margin: '0 0 12px' }}>Loading the installer’s key…</p>
+          )}
+        </>
       )}
       <p className="subtle" style={{ fontSize: '.78rem', margin: '0 0 10px' }}>
-        <strong>2.</strong> Tell NexusFleet where the machine is:
+        {!fresh && <strong>2. </strong>}Tell NexusFleet where the machine is:
       </p>
       {field('address', 'Address', '192.168.1.20 or host.example.com', { onBlur: splitAddress })}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 8 }}>
         {field('user', 'SSH user', 'ubuntu')}
         {field('port', 'SSH port', '22', { inputMode: 'numeric' })}
       </div>
+      {fresh && (
+        <>
+          {field('password', 'Password of the SSH user', '', { secret: true })}
+          {field('sudoPassword', 'Sudo password', 'only if it differs', { secret: true, optional: true })}
+        </>
+      )}
       {field('name', 'Node name', 'node-<address>', { optional: true })}
       {field('location', 'Location', 'home-server, hetzner-fsn1, …', { optional: true })}
       {(submitError || (formProblem && fields.address.trim() && fields.user.trim())) && (

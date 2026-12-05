@@ -907,6 +907,9 @@ export interface FleetInstallInput {
   port?: number;
   name?: string;
   location?: string;
+  /** A freshly installed machine: the user's login password, and its sudo password when it differs. */
+  password?: string;
+  sudoPassword?: string;
 }
 
 export type FleetJobState = 'queued' | 'running' | 'succeeded' | 'failed';

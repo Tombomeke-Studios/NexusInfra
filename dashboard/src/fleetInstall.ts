@@ -22,10 +22,16 @@ export interface FleetFormFields {
   port: string;
   name: string;
   location: string;
+  /** Only for a freshly installed machine (`fresh`): sent as typed, never trimmed or kept. */
+  password: string;
+  sudoPassword: string;
 }
 
-/** The form as the API takes it: trimmed, blanks left out, the port as a number. */
-export function fleetInstallInput(fields: FleetFormFields): FleetInstallInput {
+/**
+ * The form as the API takes it: trimmed, blanks left out, the port as a number. With `fresh`
+ * (a freshly installed machine, NexusFleet K24) the passwords go along, exactly as typed.
+ */
+export function fleetInstallInput(fields: FleetFormFields, fresh = false): FleetInstallInput {
   const port = Number(fields.port.trim());
   return {
     address: fields.address.trim(),
@@ -33,15 +39,18 @@ export function fleetInstallInput(fields: FleetFormFields): FleetInstallInput {
     ...(fields.port.trim() && Number.isFinite(port) ? { port } : {}),
     ...(fields.name.trim() ? { name: fields.name.trim() } : {}),
     ...(fields.location.trim() ? { location: fields.location.trim() } : {}),
+    ...(fresh && fields.password ? { password: fields.password } : {}),
+    ...(fresh && fields.password && fields.sudoPassword ? { sudoPassword: fields.sudoPassword } : {}),
   };
 }
 
 /** What the form needs before it may be sent; null when it is ready. */
-export function fleetFormProblem(fields: FleetFormFields): string | null {
+export function fleetFormProblem(fields: FleetFormFields, fresh = false): string | null {
   if (!fields.address.trim()) return 'Enter the machine’s IP address or host name.';
-  if (!fields.user.trim()) return 'Enter the SSH user the key was added for.';
+  if (!fields.user.trim()) return fresh ? 'Enter the user you log in with on the machine.' : 'Enter the SSH user the key was added for.';
   const port = fields.port.trim();
   if (port && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) return 'The SSH port is a number from 1 to 65535.';
+  if (fresh && !fields.password) return 'Enter the password of that user: NexusFleet logs in with it once.';
   return null;
 }
 

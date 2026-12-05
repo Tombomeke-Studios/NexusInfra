@@ -3,7 +3,7 @@ import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, forgetJob, for
 
 // The New node form's NexusFleet half (#522), pure.
 
-const fields = { address: ' 10.0.0.5 ', user: ' ubuntu ', port: '22', name: '', location: ' rack 1 ' };
+const fields = { address: ' 10.0.0.5 ', user: ' ubuntu ', port: '22', name: '', location: ' rack 1 ', password: '', sudoPassword: '' };
 
 describe('authorizedKeysLine', () => {
   it('appends the key, single-quoted, and fixes the permissions sshd insists on', () => {
@@ -26,6 +26,17 @@ describe('the form', () => {
     expect(fleetFormProblem({ ...fields, port: '70000' })).toMatch(/1 to 65535/);
     expect(fleetFormProblem({ ...fields, port: '' })).toBeNull();
     expect(fleetFormProblem(fields)).toBeNull();
+  });
+  it('sends the passwords of a fresh machine as typed, and only for a fresh machine (NexusFleet K24)', () => {
+    const typed = { ...fields, password: ' pass word ', sudoPassword: 'sudo-pass' };
+    expect(fleetInstallInput(typed, true)).toEqual({ address: '10.0.0.5', user: 'ubuntu', port: 22, location: 'rack 1', password: ' pass word ', sudoPassword: 'sudo-pass' });
+    expect(fleetInstallInput(typed)).toEqual({ address: '10.0.0.5', user: 'ubuntu', port: 22, location: 'rack 1' });
+    expect(fleetInstallInput({ ...fields, sudoPassword: 'sudo-pass' }, true)).not.toHaveProperty('sudoPassword');
+  });
+  it('asks for the password of a fresh machine', () => {
+    expect(fleetFormProblem(fields, true)).toMatch(/password/);
+    expect(fleetFormProblem({ ...fields, user: '' }, true)).toMatch(/log in with/);
+    expect(fleetFormProblem({ ...fields, password: 'x' }, true)).toBeNull();
   });
 });
 
