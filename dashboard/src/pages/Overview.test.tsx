@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { Overview } from './Overview';
 
 // Overview loads nodes + deployments from the API; the mocked fetch answers by
@@ -63,9 +63,13 @@ describe('Overview', () => {
     );
     render(<Overview />, { wrapper: MemoryRouter });
 
-    expect(await screen.findByText('6 vCPU')).toBeInTheDocument();
+    expect(await screen.findByText(/^6\svCPU\s·/)).toBeInTheDocument();
+    // The same total as the meters, not rounded to a whole GB (8000 MB is 7.8, not 8).
+    expect(screen.getByText(/·\s7\.8\sGB\s·/)).toBeInTheDocument();
     // 30+10 and 25+5 — not 2 servers x 22 / x 18.
-    expect(screen.getByText('cpu 40% · ram 30%')).toBeInTheDocument();
+    // No capacity in this response: the committed rows fall back to percentages.
+    expect(screen.getByText('40%')).toBeInTheDocument();
+    expect(screen.getByText('30%')).toBeInTheDocument();
   });
 
   // A cap set in MB or cores counted as nothing, so a node full of servers sized
@@ -93,13 +97,43 @@ describe('Overview', () => {
     );
     render(<Overview />, { wrapper: MemoryRouter });
 
-    expect(await screen.findByText('cpu 25% · ram 75%')).toBeInTheDocument();
+    // As amounts, not 25% / 75% (part 1 of the server page work).
+    expect(await screen.findByText('2 / 8 cores')).toBeInTheDocument();
+    expect(screen.getByText('6 GB / 8 GB')).toBeInTheDocument();
+    // Live figures as amounts too: 12% of 8 cores, and the fleet adds up to the same one node.
+    expect(screen.getAllByText('1.0 / 8 cores').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('2 GB / 8 GB').length).toBeGreaterThan(0);
   });
 
   it('shows no core count for a node that has not reported one', async () => {
     render(<Overview />, { wrapper: MemoryRouter });
     await screen.findByText('node-local');
     expect(screen.queryByText(/vCPU/)).not.toBeInTheDocument();
+  });
+
+  it('shows a GPU meter per card, and the model on the spec line, only for a node with GPUs', async () => {
+    const gpus = [
+      { index: 0, name: 'NVIDIA GeForce GTX 1050', utilPercent: 7, memUsedMb: 379, memTotalMb: 2048 },
+      { index: 1, name: 'NVIDIA GeForce GTX 1050', utilPercent: 55, memUsedMb: 1024, memTotalMb: 2048 },
+    ];
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => (String(url).includes('/nodes') ? [{ ...(jsonFor(url) as object[])[0], gpus }] : jsonFor(url)),
+      } as Response)
+    );
+    render(<Overview />, { wrapper: MemoryRouter });
+    expect(await screen.findByText(/2×\sGTX\s1050/)).toBeInTheDocument();
+    expect(screen.getByText('Live GPU 0')).toBeInTheDocument();
+    expect(screen.getByText('7% · 379 MB / 2 GB')).toBeInTheDocument();
+    expect(screen.getByText('Live GPU 1')).toBeInTheDocument();
+  });
+
+  it('shows no GPU meter for a node without one', async () => {
+    render(<Overview />, { wrapper: MemoryRouter });
+    await screen.findByText('node-local');
+    expect(screen.queryByText(/Live GPU/)).not.toBeInTheDocument();
   });
 
   // Maintenance used to be a useState in this component: the node was relabelled,
@@ -111,6 +145,45 @@ describe('Overview', () => {
     const call = fetchMock.mock.calls.find(([u, o]) => typeof u === 'string' && u.includes('/nodes/node-local/maintenance') && o?.method === 'PATCH');
     expect(call).toBeDefined();
     expect(JSON.parse(call![1].body as string)).toEqual({ maintenance: true });
+  });
+
+  // Only the name opened a node; the rest of the card looked clickable and was not.
+  describe('node card navigation', () => {
+    const renderWithRoutes = () =>
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route path="/" element={<Overview />} />
+            <Route path="/nodes/:id" element={<p>node detail page</p>} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+    it('opens the node when the card itself is clicked', async () => {
+      renderWithRoutes();
+      await screen.findByText('node-local');
+      await userEvent.click(screen.getAllByText('Live CPU')[0]);
+      expect(await screen.findByText('node detail page')).toBeInTheDocument();
+    });
+
+    it('still opens the node from its name', async () => {
+      renderWithRoutes();
+      await userEvent.click(await screen.findByRole('button', { name: 'node-local' }));
+      expect(await screen.findByText('node detail page')).toBeInTheDocument();
+    });
+
+    it('does not navigate away when a control on the card is used', async () => {
+      renderWithRoutes();
+      await userEvent.click(await screen.findByRole('button', { name: /enter maintenance/i }));
+      expect(screen.queryByText('node detail page')).not.toBeInTheDocument();
+      expect(screen.getByText('node-local')).toBeInTheDocument();
+    });
+  });
+
+  // A screen reader lists every card's ✕ — "Remove node" five times says nothing.
+  it('names the node on its remove button', async () => {
+    render(<Overview />, { wrapper: MemoryRouter });
+    expect(await screen.findByRole('button', { name: 'Remove node node-local' })).toBeInTheDocument();
   });
 
   it('reads the drain state from the API rather than from local state', async () => {
@@ -162,5 +235,49 @@ describe('Overview', () => {
 
     // A healthy queue does not need a line of its own.
     expect(screen.queryByText(/dead-letter queue/)).not.toBeInTheDocument();
+  });
+
+  describe('recent activity', () => {
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+
+    function withServers(items: Record<string, unknown>[]) {
+      fetchMock.mockImplementation((url: string) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => (String(url).includes('/nodes') ? jsonFor(url) : { items, total: items.length, limit: 200, offset: 0 }),
+        } as Response)
+      );
+    }
+
+    it('words what happened, at the time it happened, newest first', async () => {
+      withServers([
+        { id: 'd1', name: 'web', dockerImage: 'nginx', nodeId: 'node-local', containerId: 'c', status: 'running', createdAt: at(60 * 24 * 7), startedAt: at(30), stoppedAt: null },
+        { id: 'd2', name: 'mc', dockerImage: 'mc', nodeId: 'node-local', containerId: null, status: 'crashed', createdAt: at(60 * 24 * 7), startedAt: at(60), stoppedAt: at(2) },
+      ]);
+      render(<Overview />, { wrapper: MemoryRouter });
+
+      const mc = await screen.findByRole('link', { name: 'mc' });
+      // Not "mc is crashed", and not the week-old creation time.
+      expect(mc.parentElement).toHaveTextContent('mc has crashed');
+      expect(mc.parentElement?.nextElementSibling).toHaveTextContent('2m ago');
+      const web = screen.getByRole('link', { name: 'web' });
+      expect(web.parentElement).toHaveTextContent('web is running');
+      expect(mc.compareDocumentPosition(web) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('opens the server from its name', async () => {
+      withServers([{ id: 'd9', name: 'web', dockerImage: 'nginx', nodeId: 'node-local', containerId: null, status: 'stopped', createdAt: at(5), startedAt: null, stoppedAt: at(1) }]);
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route path="/" element={<Overview />} />
+            <Route path="/servers/:id" element={<p>server detail page</p>} />
+          </Routes>
+        </MemoryRouter>
+      );
+      await userEvent.click(await screen.findByRole('link', { name: 'web' }));
+      expect(await screen.findByText('server detail page')).toBeInTheDocument();
+    });
   });
 });

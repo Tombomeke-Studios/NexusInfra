@@ -5,6 +5,8 @@ import { useToast } from '../components/Toast';
 import { PlanChooser } from '../components/PlanChooser';
 import { useEdition } from '../edition';
 import { formatRelative } from '../format';
+import QRCode from 'qrcode';
+import { topUpEpcPayload, type Payee } from '../topUpQr';
 
 // Billing page (#149) — hosted edition only (the route is gated in routes.tsx via
 // useEdition). Shows the credit balance, a top-up form (funded via FinVault), the
@@ -46,9 +48,55 @@ export function statusLabel(status: LedgerEntry['status']): string {
 
 /** Top-ups that were pending in `before` and are confirmed in `after`. */
 /** What to do next after asking for a top-up: the credit only arrives once it is approved in FinVault (#351). */
-export function approvalHint(amount: string, payerEmail?: string): string {
+export function approvalHint(amount: string, payerEmail?: string | null): string {
+  if (payerEmail === null) return `Scan the QR code below with the FinVault app to pay ${amount}. The credit is added here as soon as you approve it.`;
   const where = payerEmail ? `the FinVault account of ${payerEmail}` : 'your FinVault account';
   return `A payment request for ${amount} is waiting in ${where}. Approve it there and the credit is added here.`;
+}
+
+/**
+ * What a waiting top-up asks of the customer (#435). It names the address: the
+ * request only appears in a FinVault account with exactly that one, and
+ * "waiting for you" with nothing waiting was the whole bug. With a QR (#436) the
+ * address stops mattering — whoever scans it pays it.
+ */
+export function pendingTopUpNote(payerEmail: string | null | undefined, canScan: boolean): string {
+  // Scan-only (#445): nothing waits in any inbox, so there is no address to name.
+  if (payerEmail === null) return 'Open the FinVault app, scan this QR code and approve the payment to add the credit.';
+  const where = payerEmail ? `the FinVault account of ${payerEmail}` : 'your FinVault account';
+  const first = `A top-up is waiting in ${where}, under Invoices → Payment Requests. Pay it there to add the credit, or decline it to cancel.`;
+  if (canScan) return `${first} No FinVault account with that address? Scan the QR code with the FinVault app instead — it pays the same request.`;
+  return `${first} It appears only in a FinVault account with exactly that address.`;
+}
+
+/** The EPC QR for one waiting top-up (#436), or nothing when it cannot be paid by scanning. */
+function TopUpQrCode({ entry, payee }: { entry: LedgerEntry; payee: Payee | null }) {
+  const payload = topUpEpcPayload(payee, entry.amount, entry.reference);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!payload) return;
+    let live = true;
+    QRCode.toDataURL(payload, { errorCorrectionLevel: 'M', margin: 2, width: 176 })
+      .then((url) => live && setSrc(url))
+      .catch(() => undefined); // no QR beats a broken one; the request is still payable in FinVault
+    return () => {
+      live = false;
+    };
+  }, [payload]);
+  if (!payload) return null;
+  return (
+    <figure style={{ margin: '12px 0 0', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+      {src ? (
+        <img src={src} width={176} height={176} alt={`QR code: pay ${money(entry.amount, entry.currency)} with the FinVault app`} style={{ borderRadius: 8, background: '#fff' }} />
+      ) : (
+        <div style={{ width: 176, height: 176 }} aria-hidden="true" />
+      )}
+      <figcaption style={{ fontSize: '.85rem', maxWidth: 280 }}>
+        Scan with the FinVault app to pay <strong>{money(entry.amount, entry.currency)}</strong>. Reference{' '}
+        <code style={{ wordBreak: 'break-all' }}>{entry.reference}</code>
+      </figcaption>
+    </figure>
+  );
 }
 
 /** The line under "Left to spend": where the figure comes from. */
@@ -104,7 +152,7 @@ export function Billing() {
   const [charging, setCharging] = useState<ChargingModel | null>(null);
   // A top-up's payment request goes to the FinVault account with this address,
   // so it has to be confirmed first — where the installation can confirm at all (#367).
-  const { emailVerification } = useEdition();
+  const { emailVerification, finvault } = useEdition();
   const [me, setMe] = useState<{ email: string; emailVerified?: boolean } | null>(null);
   const [linkState, setLinkState] = useState<'idle' | 'sending' | 'sent'>('idle');
   useEffect(() => {
@@ -149,6 +197,11 @@ export function Billing() {
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [amount, setAmount] = useState(10);
+  // How this top-up is paid (#445). The address a FinVault account is under
+  // need not be the one this panel knows, so it can be typed — or left out
+  // altogether by paying with the QR code.
+  const [payWith, setPayWith] = useState<'email' | 'qr'>('email');
+  const [finvaultEmail, setFinvaultEmail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // When the figures on screen were read, and whether the latest attempt to read
   // them again failed. A refresh that fails silently looks exactly like a stable
@@ -219,11 +272,22 @@ export function Billing() {
 
   const currency = wallet?.currency ?? usage?.plan.currency ?? 'EUR';
 
+  const canScan = Boolean(finvault?.payee);
+  // Prefilled with the address the last top-up went to, else the account's own.
+  const lastPayer = ledger.find((e) => e.type === 'topup' && e.payerEmail)?.payerEmail ?? null;
+  const payerField = finvaultEmail ?? lastPayer ?? me?.email ?? '';
+  const payerValid = payerField.trim() === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerField.trim());
+  const byQr = payWith === 'qr' && canScan;
+  // The confirmation (#367) guards an address sent to FinVault; a QR sends none.
+  const blocked = !byQr && (mustConfirm || !payerValid);
+
   const onTopUp = async () => {
-    if (!(amount > 0)) return;
+    if (!(amount > 0) || blocked) return;
     setBusy(true);
     try {
-      const { payerEmail } = await topUp(amount);
+      const typed = payerField.trim().toLowerCase();
+      const payer = byQr ? ({ payWith: 'qr' } as const) : typed && typed !== me?.email?.toLowerCase() ? { finvaultEmail: typed } : {};
+      const { payerEmail } = await topUp(amount, payer);
       toast(approvalHint(money(amount, currency), payerEmail), 'success', 'Top-up requested');
       await refresh();
     } catch (e) {
@@ -236,7 +300,7 @@ export function Billing() {
   if (error) return <div className="page"><p role="alert" className="alert alert--error">{error}</p></div>;
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto', padding: '24px 24px 48px', animation: 'rise 300ms var(--ease-out) both' }}>
+    <div className="page page--wide">
       <h1 style={{ marginBottom: 6 }}>Billing</h1>
       <p className="subtle" style={{ marginTop: 0, marginBottom: 12 }}>
         Prepaid credit funds your usage. Top up via FinVault; usage is charged at the end of each monthly cycle, and
@@ -332,10 +396,44 @@ export function Billing() {
       {/* Top up */}
       <div className="card" style={{ padding: '20px 22px', marginBottom: 22 }}>
         <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 10 }}>Top up credit</strong>
-        {mustConfirm && (
+        <fieldset style={{ border: 0, padding: 0, margin: '0 0 12px' }}>
+          <legend className="subtle" style={{ fontSize: '.82rem', marginBottom: 6 }}>Pay with</legend>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+            <input type="radio" name="payWith" value="email" checked={!byQr} onChange={() => setPayWith('email')} />
+            A payment request in my FinVault account
+          </label>
+          {!byQr && (
+            <div style={{ margin: '0 0 8px 26px' }}>
+              <label htmlFor="finvault-email" style={{ display: 'block', fontSize: '.8rem', marginBottom: 4 }}>
+                The email address you sign in to FinVault with
+              </label>
+              <input
+                id="finvault-email"
+                type="email"
+                autoComplete="email"
+                value={payerField}
+                onChange={(e) => setFinvaultEmail(e.target.value)}
+                aria-invalid={!payerValid}
+                style={{ width: 'min(100%, 320px)' }}
+              />
+              {!payerValid && (
+                <span role="alert" className="field__hint" style={{ display: 'block', marginTop: 4, color: 'var(--color-danger)' }}>
+                  That is not an email address.
+                </span>
+              )}
+            </div>
+          )}
+          {canScan && (
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input type="radio" name="payWith" value="qr" checked={byQr} onChange={() => setPayWith('qr')} />
+              A QR code I scan with the FinVault app
+            </label>
+          )}
+        </fieldset>
+        {mustConfirm && !byQr && (
           <div role="status" className="alert alert--warning" style={{ marginBottom: 12 }}>
-            <strong>Confirm your email address first.</strong> A top-up sends a payment request to the FinVault account with the address{' '}
-            <span className="mono">{me?.email}</span>, so we need to know it is yours. Open the link we mailed you
+            <strong>Confirm your email address first.</strong> A top-up sends a payment request to a FinVault account, so we need to
+            know <span className="mono">{me?.email}</span> is yours{canScan ? ' — or pay with a QR code, which sends no request' : ''}. Open the link we mailed you
             {linkState === 'sent' ? ' — a new one is on its way.' : ', or '}
             {linkState !== 'sent' && (
               <button className="btn btn--secondary btn--sm" onClick={() => void sendLink()} disabled={linkState === 'sending'} style={{ marginLeft: 4 }}>
@@ -358,18 +456,39 @@ export function Billing() {
             aria-label="Top-up amount"
             style={{ width: 100 }}
           />
-          <button className="btn btn--primary btn--sm" data-ripple data-burst onClick={onTopUp} disabled={busy || !(amount > 0) || mustConfirm}>
+          <button className="btn btn--primary btn--sm" data-ripple data-burst onClick={onTopUp} disabled={busy || !(amount > 0) || blocked}>
             {busy ? <span className="spinner" /> : `Top up ${money(amount || 0, currency)}`}
           </button>
         </div>
         <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.8rem' }}>
-          A top-up sends a payment request to the FinVault account with your email address. Approve it there, under
-          Invoices → Payment Requests, and the credit lands here within seconds. Nothing is charged until you do.
+          {byQr ? (
+            <>A QR code appears below. Scan it with the FinVault app and approve — from any FinVault account — and the credit lands here within seconds.</>
+          ) : (
+            <>
+              The request appears in the FinVault account with {payerField.trim() ? <strong>{payerField.trim().toLowerCase()}</strong> : 'your email address'}, under
+              Invoices → Payment Requests. Approve it there and the credit lands here within seconds.
+            </>
+          )}{' '}
+          Nothing is charged until you approve.
+          {finvault?.url && (
+            <>
+              {' '}
+              <a href={finvault.url} target="_blank" rel="noopener noreferrer">Open FinVault</a>
+            </>
+          )}
         </p>
         {ledger.some((e) => e.type === 'topup' && e.status === 'pending') && (
-          <p role="status" className="alert alert--warning" style={{ margin: '12px 0 0' }}>
-            A top-up is waiting for you in FinVault. Pay it there to add the credit, or decline it to cancel.
-          </p>
+          <div role="status" className="alert alert--warning" style={{ margin: '12px 0 0' }}>
+            {ledger
+              .filter((e) => e.type === 'topup' && e.status === 'pending')
+              .map((e, i) => (
+                <div key={e.id} style={{ marginTop: i === 0 ? 0 : 16 }}>
+                  {/* Each top-up says where it went: one may be to an address, the next a QR (#445). */}
+                  <p style={{ margin: 0 }}>{pendingTopUpNote(e.payerEmail === undefined ? me?.email : e.payerEmail, canScan)}</p>
+                  <TopUpQrCode entry={e} payee={finvault?.payee ?? null} />
+                </div>
+              ))}
+          </div>
         )}
       </div>
 

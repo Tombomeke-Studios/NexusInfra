@@ -876,6 +876,30 @@ describe('deployment API', () => {
     expect((await request(app).post('/deployments/nope/exec').send({ command: 'ls' })).status).toBe(404);
   });
 
+  it('gates console input on the deployment being running', async () => {
+    await seedHealthyNode(repo);
+    const created = await request(app).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
+    expect((await request(app).post(`/deployments/${created.body.id}/console`).send({ line: 'list' })).status).toBe(409);
+    expect((await request(app).post('/deployments/nope/console').send({ line: 'list' })).status).toBe(404);
+  });
+
+  it('passes console input to the agent that owns the container', async () => {
+    await seedHealthyNode(repo);
+    const created = await request(app).post('/deployments').send({ name: 'mc', dockerImage: 'itzg/minecraft-server' });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'running', containerId: 'c-mc' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '{"sent":true}' } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const res = await request(app).post(`/deployments/${created.body.id}/console`).send({ line: 'op realyy', extra: 'dropped' });
+      expect(res.status).toBe(200);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/console\/c-mc$/);
+      expect(JSON.parse(String(init.body))).toEqual({ line: 'op realyy' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('gates file management on the deployment being running', async () => {
     await seedHealthyNode(repo);
     const created = await request(app).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
@@ -889,20 +913,21 @@ describe('deployment API', () => {
 
   it('provisions, lists and deletes a managed database', async () => {
     // Wire a fake provisioner/deprovisioner so no node agent is needed.
-    const provisioned: Array<{ engine: string; name: string }> = [];
+    const provisioned: Array<{ engine: string; name: string; deploymentId: string; expose: boolean }> = [];
     const deprovisioned: string[] = [];
     const dbApp = express();
     dbApp.use(express.json());
 
-    dbApp.use(asPrincipal());
+    // A platform administrator: exposing on the LAN is theirs alone (#490).
+    dbApp.use(asPrincipal({ id: OWNER.id, platformRole: 'admin' }));
     dbApp.use(
       createApiRouter({
         repo,
         checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
         publish: async (key, envelope) => (published.push({ key, envelope }), true),
         provisionDatabase: async (req) => {
-          provisioned.push({ engine: req.engine, name: req.name });
-          return { containerId: 'db-c1', port: 33060 };
+          provisioned.push({ engine: req.engine, name: req.name, deploymentId: req.deploymentId, expose: req.expose });
+          return { containerId: `db-c${provisioned.length}`, host: req.name, port: 3306, lan: req.expose ? { host: '192.168.0.229', port: 31000 } : null };
         },
         deprovisionDatabase: async (_agentUrl, id) => void deprovisioned.push(id),
       })
@@ -916,28 +941,76 @@ describe('deployment API', () => {
     expect(make.status).toBe(201);
     expect(make.body.engine).toBe('mysql');
     expect(make.body.name).toBe('my_app_db1');
-    expect(make.body.host).toBe('localhost');
-    expect(make.body.port).toBe(33060);
-    expect(provisioned).toEqual([{ engine: 'mysql', name: 'my_app_db1' }]);
+    // Reached from its server by name, on their private network (#490) — not on a host port.
+    expect(make.body.host).toBe('my_app_db1');
+    expect(make.body.port).toBe(3306);
+    expect(make.body.lanHost).toBeNull();
+    expect(make.body.lanPort).toBeNull();
+    expect(provisioned).toEqual([{ engine: 'mysql', name: 'my_app_db1', deploymentId: created.body.id, expose: false }]);
+
+    // An administrator may also expose it on the node's LAN.
+    const exposed = await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql', expose: true });
+    expect(exposed.status).toBe(201);
+    expect(exposed.body).toMatchObject({ name: 'my_app_db2', lanHost: '192.168.0.229', lanPort: 31000 });
 
     const list = await request(dbApp).get(`/deployments/${created.body.id}/databases`);
-    expect(list.body).toHaveLength(1);
+    expect(list.body).toHaveLength(2);
 
     const del = await request(dbApp).delete(`/deployments/${created.body.id}/databases/${make.body.id}`);
     expect(del.status).toBe(204);
     expect(deprovisioned).toEqual(['db-c1']);
-    expect((await request(dbApp).get(`/deployments/${created.body.id}/databases`)).body).toEqual([]);
+    expect((await request(dbApp).get(`/deployments/${created.body.id}/databases`)).body).toHaveLength(1);
+
+    // The first one is gone, the second remains: the next must not be a second db2 (#490).
+    const again = await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'postgres' });
+    expect(again.body.name).toBe('my_app_db3');
   });
 
-  it('rejects a database on a stopped deployment or with a bad engine', async () => {
+  it('lets only a platform administrator expose a database on the LAN (#490)', async () => {
+    const provisioned: boolean[] = [];
+    const userApp = express();
+    userApp.use(express.json());
+    userApp.use(asPrincipal({ id: 'plain-user', platformRole: 'user' }));
+    userApp.use(
+      createApiRouter({
+        repo,
+        checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
+        publish: async () => true,
+        provisionDatabase: async (req) => (provisioned.push(req.expose), { containerId: 'db-x', host: req.name, port: 5432, lan: null }),
+      })
+    );
     await seedHealthyNode(repo);
-    const created = await request(app).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
-    // Not running → 409.
-    expect((await request(app).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql' })).status).toBe(409);
-
+    const created = await request(userApp).post('/deployments').send({ name: 'mine', dockerImage: 'nginx' });
     await repo.updateDeploymentStatus(created.body.id, { status: 'running', containerId: 'abc', nodeId: 'node-local' });
-    // Running but unknown engine → 400.
-    expect((await request(app).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mongo' })).status).toBe(400);
+
+    const refused = await request(userApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'postgres', expose: true });
+    expect(refused.status).toBe(403);
+    expect(provisioned).toEqual([]);
+
+    // Their own server's database, reachable from that server, is still theirs to make.
+    expect((await request(userApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'postgres' })).status).toBe(201);
+    expect(provisioned).toEqual([false]);
+  });
+
+  it('adds a database to a stopped server, but not to one on no node, nor with a bad engine', async () => {
+    const dbApp = express();
+    dbApp.use(express.json());
+    dbApp.use(asPrincipal());
+    dbApp.use(
+      createApiRouter({
+        repo, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding, publish: async () => true,
+        provisionDatabase: async (req) => ({ containerId: 'db-1', host: req.name, port: 3306, lan: null }),
+      })
+    );
+    await seedHealthyNode(repo);
+    const created = await request(dbApp).post('/deployments').send({ name: 'svc', dockerImage: 'nginx' });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'stopped', containerId: null });
+    // The server joins the database's network on its next start, so it need not be running.
+    expect((await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql' })).status).toBe(201);
+    expect((await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mongo' })).status).toBe(400);
+
+    await repo.updateDeploymentStatus(created.body.id, { nodeId: null });
+    expect((await request(dbApp).post(`/deployments/${created.body.id}/databases`).send({ engine: 'mysql' })).status).toBe(409);
   });
 
   it('creates, lists, restores and deletes a backup', async () => {
@@ -1098,6 +1171,15 @@ describe('deployment API', () => {
     const make = await request(schedApp).post(`/deployments/${created.body.id}/schedules`).send({ name: 'Nightly', cron: '0 4 * * *', action: 'backup' });
     expect(make.status).toBe(201);
     expect(make.body.enabled).toBe(true);
+    expect(make.body.timezone).toBe('UTC'); // no zone given: UTC, as before
+
+    // A schedule in a time zone; an unknown zone is refused.
+    expect((await request(schedApp).post(`/deployments/${created.body.id}/schedules`).send({ name: 'x', cron: '0 4 * * *', action: 'backup', timezone: 'Mars/Olympus' })).status).toBe(400);
+    const local = await request(schedApp).post(`/deployments/${created.body.id}/schedules`).send({ name: 'Local', cron: '0 4 * * *', action: 'backup', timezone: 'Europe/Brussels' });
+    expect(local.body.timezone).toBe('Europe/Brussels');
+    expect((await request(schedApp).patch(`/deployments/${created.body.id}/schedules/${local.body.id}`).send({ timezone: 'America/New_York' })).body.timezone).toBe('America/New_York');
+    expect((await request(schedApp).patch(`/deployments/${created.body.id}/schedules/${local.body.id}`).send({ timezone: 'nope' })).status).toBe(400);
+    await request(schedApp).delete(`/deployments/${created.body.id}/schedules/${local.body.id}`);
 
     // Toggle off via PATCH.
     const patched = await request(schedApp).patch(`/deployments/${created.body.id}/schedules/${make.body.id}`).send({ enabled: false });
@@ -1190,8 +1272,61 @@ describe('disk usage (#347)', () => {
   });
 });
 
+describe('resource history', () => {
+  const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const iso = (t: number) => new Date(t).toISOString();
+
+  function historyApp(repo: InMemoryRepository, principal = OWNER) {
+    return express()
+      .use(express.json())
+      .use(asPrincipal(principal))
+      .use(createApiRouter({ repo, publish: async () => true, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding, now: () => NOW }));
+  }
+
+  async function seed(repo: InMemoryRepository) {
+    await repo.upsertNode({ id: 'node-local', name: 'node-local', lastHeartbeat: new Date().toISOString(), cpuPercent: 5, ramUsedMb: 500, ramTotalMb: 8000 });
+    const created = await request(historyApp(repo)).post('/deployments').send({ name: 'world', dockerImage: 'nginx' });
+    const id = created.body.id as string;
+    await repo.addServerSamples([{ deploymentId: id, at: iso(NOW - 10 * 60_000), cpuPercent: 50, cpuCores: 2, memUsedMb: 1000, memLimitMb: 4000, rxKb: 600, txKb: 60 }]);
+    await repo.addNodeSamples([{ nodeId: 'node-local', at: iso(NOW - 10 * 60_000), cpuPercent: 20, cpuCores: 4, ramUsedMb: 2000, ramTotalMb: 8000, diskUsedGb: null, diskTotalGb: null, gpuPercent: null, gpuMemUsedMb: null, gpuMemTotalMb: null }]);
+    return id;
+  }
+
+  it("answers a server's history to someone who may see it", async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo);
+    const res = await request(historyApp(repo)).get(`/deployments/${id}/history`).query({ range: '3h' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ range: '3h', bucketMinutes: 1, points: [expect.objectContaining({ cpuPercent: 50, rxKbps: 10 })] });
+  });
+
+  it('is not visible to somebody without access to the server', async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo);
+    const stranger = { id: 'user-stranger', email: 's@example.com', platformRole: 'user' as const };
+    expect((await request(historyApp(repo, stranger)).get(`/deployments/${id}/history`)).status).toBe(404);
+  });
+
+  it('refuses a range it does not offer', async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo);
+    expect((await request(historyApp(repo)).get(`/deployments/${id}/history`).query({ range: '30d' })).status).toBe(400);
+    expect((await request(historyApp(repo, PLATFORM_ADMIN)).get('/nodes/node-local/history').query({ range: 'all' })).status).toBe(400);
+  });
+
+  it("answers a node's history to administrators only", async () => {
+    const repo = new InMemoryRepository();
+    await seed(repo);
+    const res = await request(historyApp(repo, PLATFORM_ADMIN)).get('/nodes/node-local/history');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ range: '1h', points: [expect.objectContaining({ cpuPercent: 20, ramUsedMb: 2000 })] });
+    expect((await request(historyApp(repo)).get('/nodes/node-local/history')).status).toBe(403);
+    expect((await request(historyApp(repo, PLATFORM_ADMIN)).get('/nodes/nope/history')).status).toBe(404);
+  });
+});
+
 describe('game status queries (#382)', () => {
-  type Asked = Array<{ agentUrl: string; protocol: string; hostPort: number }>;
+  type Asked = Array<{ agentUrl: string; protocol: string; hostPort: number; throughProxy?: string }>;
 
   function queryApp(repo: InMemoryRepository, opts: { principal?: typeof OWNER; asked?: Asked; answer?: () => Promise<unknown> } = {}) {
     const asked = opts.asked ?? [];
@@ -1205,8 +1340,8 @@ describe('game status queries (#382)', () => {
         checkQuota: allowQuota,
         getEntitlements: noPlan,
         getStanding: noStanding,
-        gameQuery: async (agentUrl, protocol, hostPort) => {
-          asked.push({ agentUrl, protocol, hostPort });
+        gameQuery: async (agentUrl, protocol, hostPort, throughProxy) => {
+          asked.push({ agentUrl, protocol, hostPort, ...(throughProxy ? { throughProxy } : {}) });
           return opts.answer ? opts.answer() : { status: 'online', protocol, players: { online: 3, max: 10 }, version: '0.219', name: 'Viking box', motd: null, map: null, latencyMs: 7 };
         },
       })
@@ -1230,6 +1365,16 @@ describe('game status queries (#382)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'online', protocol: 'a2s', players: { online: 3, max: 10 }, name: 'Viking box', latencyMs: 7 });
     expect(asked).toEqual([{ agentUrl: expect.any(String), protocol: 'a2s', hostPort: 24570 }]);
+  });
+
+  it('asks a Minecraft server that publishes no port over the proxy\'s network, once it has a domain', async () => {
+    const repo = new InMemoryRepository();
+    const id = await seed(repo, { name: 'mc', eggId: 'minecraft-java', hostPort: 'none' });
+    const asked: Asked = [];
+    expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('unsupported');
+    await repo.createProxyRoute({ deploymentId: id, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, createdBy: 'u' });
+    expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('online');
+    expect(asked).toEqual([{ agentUrl: expect.any(String), protocol: 'minecraft', hostPort: 25565, throughProxy: id }]);
   });
 
   it('asks the game at most once per interval, however often the panel polls', async () => {
@@ -1503,7 +1648,7 @@ describe('plan quota enforcement (#148)', () => {
     app.use(express.json());
 
     app.use(asPrincipal());
-    app.use(createApiRouter({ repo, publish: async () => true, checkQuota, getEntitlements: noPlan, getStanding: noStanding, provisionDatabase: async () => ({ containerId: 'db-c', port: 5432 }) }));
+    app.use(createApiRouter({ repo, publish: async () => true, checkQuota, getEntitlements: noPlan, getStanding: noStanding, provisionDatabase: async (req) => ({ containerId: 'db-c', host: req.name, port: 5432, lan: null }) }));
     return app;
   }
 
@@ -1561,7 +1706,7 @@ describe('multi-node agent routing (#171)', () => {
         repo,
         checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
         publish: async () => true,
-        provisionDatabase: async (req) => (calls.push(req.agentUrl), { containerId: 'db-1', port: 5432 }),
+        provisionDatabase: async (req) => (calls.push(req.agentUrl), { containerId: 'db-1', host: req.name, port: 5432, lan: null }),
         snapshotBackup: async (req) => (calls.push(req.agentUrl), { ref: 'bk', sizeBytes: 1, path: '/data' }),
       })
     );
@@ -1678,6 +1823,7 @@ describe('per-server authorization', () => {
     it('cannot read files or run commands', async () => {
       expect((await request(guestApp).get(`/deployments/${deploymentId}/files?path=/`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/exec`).send({ command: 'id' })).status).toBe(403);
+      expect((await request(guestApp).post(`/deployments/${deploymentId}/console`).send({ line: 'op me' })).status).toBe(403);
     });
   });
 
@@ -2787,6 +2933,19 @@ describe('host ports per node (#233)', () => {
     expect(res.body.error).toMatch(/outside this node's port range/);
   });
 
+  it('gives a game free ports from the pool when its standard ones are not allowed or taken, and keeps them together', async () => {
+    const egg = (name: string, eggId: string, ports?: Record<string, string>) => request(app).post('/deployments').send({ name, eggId, ...(ports ? { ports } : {}) });
+    expect((await egg('free', 'minecraft-java').expect(201)).body.ports).toEqual({ '25565': '25565' });
+    await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8004 } }).expect(200);
+    expect((await egg('mc', 'minecraft-java').expect(201)).body.ports).toEqual({ '8000': '25565' });
+    expect((await egg('vikings', 'valheim').expect(201)).body.ports).toEqual({ '8001': '2456/udp', '8002': '2457/udp' });
+    // A port somebody typed is still held to the range.
+    await egg('typed', 'minecraft-java', { '25570': '25565' }).expect(400);
+    await egg('a', 'minecraft-java').expect(201);
+    await egg('b', 'minecraft-java').expect(201);
+    expect((await egg('full', 'minecraft-java').expect(409)).body.error).toMatch(/no free port left/);
+  });
+
   it('checks an edit against the other servers, and moves the claim with it', async () => {
     const first = await create('first', { '8080': '80' });
     const second = await create('second', { '9090': '80' });
@@ -2818,5 +2977,222 @@ describe('host ports per node (#233)', () => {
     const res = await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 30000, end: 30010 } });
     expect(res.body.outsideRange).toBe(1);
     expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port)).toEqual([8080]);
+  });
+
+  it('still saves a server whose kept port lies outside a range set later', async () => {
+    const mc = await create('minecraft', { '25565': '25565' });
+    await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8050 } }).expect(200);
+    // The configuration form sends every port with every save.
+    await request(app).patch(`/deployments/${mc.body.id}`).send({ name: 'Minecraft', ports: { '25565': '25565' } }).expect(200);
+    // A new port outside the range is still refused.
+    const res = await request(app).patch(`/deployments/${mc.body.id}`).send({ ports: { '25565': '25565', '25575': '25575' } });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/25575 is outside this node's port range/);
+  });
+});
+
+describe('the app catalogue (New Deployment wizard)', () => {
+  let repo: InMemoryRepository;
+  let published: string[];
+  let provisioned: Array<{ engine: string; name: string; deploymentId: string; expose: boolean }>;
+  let failProvisioning: boolean;
+
+  const php = [
+    { version: '8.6', tag: '8.6-alpine', support: 'active' as const, eol: '2030-12-31' },
+    { version: '8.5', tag: '8.5-alpine', support: 'active' as const, eol: '2029-12-31' },
+  ];
+
+  function appsApp() {
+    const app = express();
+    app.use(express.json());
+    app.use(asPrincipal());
+    app.use(
+      createApiRouter({
+        repo, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
+        publish: async (key) => (published.push(key), true),
+        appVersions: async (a) => (a.id === 'mysql' ? [{ version: '26.10', tag: '26.10', support: 'security', eol: null }, { version: '9.7', tag: '9.7', support: 'active', eol: null }] : php),
+        provisionDatabase: async ({ engine, name, deploymentId, expose }) => {
+          if (failProvisioning) throw new Error('pull failed');
+          provisioned.push({ engine, name, deploymentId, expose });
+          return { containerId: 'db-1', host: name, port: engine === 'postgres' ? 5432 : 3306, lan: null };
+        },
+        // Held until the test runs it, so it can look at the server in between.
+        runBeforeStart: (run) => void pending.push(run),
+        // Earshot publishes 8000 on this node.
+        hostPortsInUse: async () => new Map([[8000, 'earshot-api-1']]),
+      })
+    );
+    return app;
+  }
+  let pending: Array<() => Promise<void>>;
+  const runPending = () => Promise.all(pending.map((run) => run()));
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    published = [];
+    provisioned = [];
+    pending = [];
+    failProvisioning = false;
+    await seedUser(repo);
+    await seedHealthyNode(repo);
+  });
+
+  it('lists the apps with their versions and the one a new server gets', async () => {
+    const res = await request(appsApp()).get('/apps');
+    expect(res.status).toBe(200);
+    const byId = Object.fromEntries((res.body as Array<{ id: string }>).map((a) => [a.id, a])) as Record<string, any>;
+    expect(byId['php-site']).toMatchObject({ kind: 'website', logo: 'php', port: 80, defaultTag: '8.6-alpine', database: { required: false } });
+    expect(byId.wordpress.database).toEqual({ engines: ['mariadb', 'mysql'], required: true });
+    // The newest MySQL is on security fixes only; a new server gets the newest still in active support.
+    expect(byId.mysql.defaultTag).toBe('9.7');
+    // The recipe stays on the server.
+    expect(byId['php-site'].env).toBeUndefined();
+  });
+
+  it('creates a PHP website from the catalogue and starts it at once without a database', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'php-site', appVersion: '8.5-alpine', hostPort: 8080, dockerImage: 'ignored/image' });
+    expect(res.status).toBe(201);
+    const config = await repo.getDeploymentConfig(res.body.id);
+    expect(config).toMatchObject({ dockerImage: 'webdevops/php-nginx:8.5-alpine', ports: { '8080': '80' }, type: 'app:php-site', persistPaths: ['/app'] });
+    expect(published).toEqual(['infra.deployment.created', 'infra.server.start']);
+  });
+
+  it('publishes no port for a Minecraft server reached by a domain, and refuses that for other games', async () => {
+    const mc = await request(appsApp()).post('/deployments').send({ name: 'mc', eggId: 'minecraft-java', hostPort: 'none' });
+    expect(mc.status).toBe(201);
+    expect(mc.body.ports).toEqual({});
+    expect((await request(appsApp()).post('/deployments').send({ name: 'v', eggId: 'valheim', hostPort: 'none' })).status).toBe(400);
+  });
+
+  it('publishes no port when asked for none, for a server reached by a domain', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'php-site', hostPort: 'none' });
+    expect(res.status).toBe(201);
+    expect(res.body.ports).toEqual({});
+  });
+
+  it('makes the database first, then starts the server with its variables', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'My Site', appId: 'php-site', hostPort: 8080, database: { engine: 'mariadb' } });
+    expect(res.status).toBe(201);
+    expect(published).toEqual(['infra.deployment.created']);
+    await runPending();
+
+    expect(provisioned).toEqual([{ engine: 'mariadb', name: 'my_site_db1', deploymentId: res.body.id, expose: false }]);
+    const [db] = await repo.listDatabases(res.body.id);
+    const config = await repo.getDeploymentConfig(res.body.id);
+    expect(config!.env).toMatchObject({ DB_HOST: 'my_site_db1', DB_PORT: '3306', DB_NAME: 'my_site_db1', DB_USER: db.username, DB_PASSWORD: db.password });
+    expect(published).toEqual(['infra.deployment.created', 'infra.server.start']);
+  });
+
+  it('gives an app that needs a database one without being asked', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'blog', appId: 'wordpress', hostPort: 8081 });
+    expect(res.status).toBe(201);
+    await runPending();
+    expect(provisioned.map((p) => p.engine)).toEqual(['mariadb']);
+  });
+
+  it('marks the server failed, and never starts it, when its database cannot be made', async () => {
+    failProvisioning = true;
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'php-site', hostPort: 8080, database: { engine: 'postgres' } });
+    await runPending();
+    expect((await repo.getDeployment(res.body.id))!.status).toBe('failed');
+    expect(published).not.toContain('infra.server.start');
+  });
+
+  it('refuses a port another stack on the node already publishes, naming it', async () => {
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8000 });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('port 8000 is already used by earshot-api-1 (not managed by NexusInfra) on this node');
+    expect(await repo.listDeployments()).toHaveLength(0);
+  });
+
+  it('steps over a port another stack publishes when picking one automatically', async () => {
+    await repo.registerNode({ id: 'node-local', portRange: { start: 8000, end: 8010 } });
+    const res = await request(appsApp()).post('/deployments').send({ name: 'site', appId: 'static-site' });
+    expect(res.status).toBe(201);
+    expect((await repo.getDeploymentConfig(res.body.id))!.ports).toEqual({ '8001': '80' });
+  });
+
+  it('refuses to start a server whose port another stack has taken since', async () => {
+    let used = new Map<number, string>();
+    const app = express();
+    app.use(express.json());
+    app.use(asPrincipal());
+    app.use(createApiRouter({ repo, checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding, publish: async () => true, hostPortsInUse: async () => used }));
+    const created = await request(app).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8000 });
+    await repo.updateDeploymentStatus(created.body.id, { status: 'stopped', containerId: null });
+    used = new Map([[8000, 'earshot-api-1']]);
+    const start = await request(app).post(`/deployments/${created.body.id}/start`);
+    expect(start.status).toBe(409);
+    expect(start.body.error).toMatch(/port 8000 is already used by earshot-api-1/);
+  });
+
+  it('refuses an unknown app, a bad version, a database without an app, and an engine the app cannot use', async () => {
+    const app = appsApp();
+    expect((await request(app).post('/deployments').send({ name: 'x', appId: 'nope' })).status).toBe(400);
+    expect((await request(app).post('/deployments').send({ name: 'x', appId: 'php-site', appVersion: '8.6; rm -rf /' })).status).toBe(400);
+    expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'nginx', database: { engine: 'mysql' } })).status).toBe(400);
+    expect((await request(app).post('/deployments').send({ name: 'x', appId: 'wordpress', hostPort: 8080, database: { engine: 'postgres' } })).status).toBe(400);
+    expect(await repo.listDeployments()).toHaveLength(0);
+  });
+});
+
+describe('finding an image on Docker Hub (New Deployment wizard)', () => {
+  const found = [
+    { name: 'jellyfin/jellyfin', description: 'Media', source: 'open-source' as const, stars: 1611, pulls: '100M+' },
+    { name: 'someone/jellyfin', description: 'Mine', source: 'community' as const, stars: 1, pulls: '1K+' },
+  ];
+  let asked: string[];
+
+  function hubApp(reachable = true) {
+    const app = express();
+    app.use(express.json());
+    app.use(asPrincipal({ id: 'user-2', platformRole: 'user' }));
+    app.use(
+      createApiRouter({
+        repo: new InMemoryRepository(), checkQuota: allowQuota, getEntitlements: noPlan, getStanding: noStanding,
+        imageSearch: async (q) => (asked.push(q), { reachable, results: reachable ? found : [] }),
+        imageTags: async (repo) => (asked.push(repo), { reachable: true, tags: ['latest', '10.11'] }),
+      })
+    );
+    return app;
+  }
+
+  beforeEach(() => {
+    asked = [];
+  });
+
+  it('hides community images unless they are asked for', async () => {
+    const res = await request(hubApp()).get('/images/search').query({ q: 'Jellyfin' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ reachable: true, results: [found[0]] });
+    expect(asked).toEqual(['jellyfin']);
+
+    const all = await request(hubApp()).get('/images/search').query({ q: 'jellyfin', community: 'true' });
+    expect(all.body.results.map((r: { name: string }) => r.name)).toEqual(['jellyfin/jellyfin', 'someone/jellyfin']);
+  });
+
+  it('says when Docker Hub could not be asked', async () => {
+    expect((await request(hubApp(false)).get('/images/search').query({ q: 'nginx' })).body).toEqual({ reachable: false, results: [] });
+  });
+
+  it('refuses a search that is not one before asking Docker Hub', async () => {
+    for (const q of ['', 'x', 'a&page_size=1000', 'y'.repeat(101)]) {
+      expect((await request(hubApp()).get('/images/search').query({ q })).status).toBe(400);
+    }
+    expect((await request(hubApp()).get('/images/search')).status).toBe(400);
+    expect(asked).toEqual([]);
+  });
+
+  it("lists an image's tags, official images under library/", async () => {
+    const res = await request(hubApp()).get('/images/tags').query({ repo: 'mariadb' });
+    expect(res.body).toEqual({ reachable: true, tags: ['latest', '10.11'] });
+    expect(asked).toEqual(['library/mariadb']);
+  });
+
+  it('refuses tags for anything that is not a Docker Hub repository', async () => {
+    for (const repo of ['ghcr.io/org/app', 'nginx:latest', '../../users', '']) {
+      expect((await request(hubApp()).get('/images/tags').query({ repo })).status).toBe(400);
+    }
+    expect(asked).toEqual([]);
   });
 });

@@ -37,10 +37,18 @@ In order:
    other machines need it; blank keeps the broker on `127.0.0.1`. Only an IPv4 address is accepted, and
    it is written as `BROKER_BIND`. With an address, the installer prints the `RABBITMQ_URL` the agents
    need, naming the password in `.env` rather than showing it.
-6. **Asks for `FINVAULT_MESSAGE_KEY`** in the hosted edition, warning that it must match FinVault's
+6. **Switches on GPU monitoring when the machine can use it.** With an NVIDIA driver that answers
+   (`nvidia-smi -L`) **and** the NVIDIA Container Toolkit (`nvidia-container-runtime-hook`, or an
+   `nvidia` runtime in `docker info`), it adds `COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml`
+   to `.env`, so every `docker compose` in that folder gives the Node Agent the GPUs and the panel shows
+   them. Both are needed: with the driver alone Docker refuses to start the agent, so the installer only
+   says which line to add once the toolkit is installed. A kept `.env` is not edited; it gets the same
+   hint. `install.ps1` only prints the hint (with `;` as the separator): Docker Desktop hands a GPU to a
+   container only on its WSL 2 backend, which the installer cannot tell apart.
+7. **Asks for `FINVAULT_MESSAGE_KEY`** in the hosted edition, warning that it must match FinVault's
    exactly, and lets you fill it in later.
-7. **Writes `.env`** in the chosen edition's directory, `chmod 600`.
-8. **Offers to start the stack**, and prints the panel address and the account to sign in with.
+8. **Writes `.env`** in the chosen edition's directory, `chmod 600`.
+9. **Offers to start the stack**, and prints the panel address and the account to sign in with.
 
 ## Running it more than once
 

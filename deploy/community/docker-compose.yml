@@ -12,8 +12,17 @@
 # do not contain the hosted code. Pin NEXUSINFRA_VERSION to a released version
 # rather than tracking the moving tag if you would like upgrades to be deliberate.
 
+# Every container's log is capped (10 MB × 3 files) — Docker's default json-file
+# log grows without limit, on the same disk as everything else.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
 services:
   rabbitmq:
+    logging: *logging
     image: rabbitmq:3-management-alpine
     container_name: nexusinfra-rabbitmq
     restart: unless-stopped
@@ -30,6 +39,7 @@ services:
       - '${BROKER_BIND:-127.0.0.1}:${BROKER_PORT:-5672}:5672'
 
   control-room:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/control-room:${NEXUSINFRA_VERSION:-community}
     container_name: nexusinfra-control-room
     restart: unless-stopped
@@ -42,6 +52,7 @@ services:
     depends_on: [rabbitmq]
 
   node-agent:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/node-agent:${NEXUSINFRA_VERSION:-community}
     container_name: nexusinfra-node-agent
     restart: unless-stopped
@@ -51,6 +62,7 @@ services:
       - METRICS_TOKEN=${METRICS_TOKEN:-}
       - FINVAULT_MESSAGE_KEY=${FINVAULT_MESSAGE_KEY:-}
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?set a strong random value in .env}
+      - INTERNAL_API_TOKEN_PREVIOUS=${INTERNAL_API_TOKEN_PREVIOUS:-}
       - AGENT_URL=http://node-agent:9100
       # Off-site backups (#232): every backup also copied to an S3-compatible
       # bucket. Off unless the bucket and both keys are set.
@@ -62,6 +74,9 @@ services:
       - BACKUP_S3_PREFIX=${BACKUP_S3_PREFIX:-nexusinfra-backups/}
       - BACKUP_S3_PATH_STYLE=${BACKUP_S3_PATH_STYLE:-}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
+      # Managed databases are reachable from their own server only (#490). Set to
+      # this machine's LAN address to let an administrator also expose one there.
+      - DATABASE_EXPOSE_ADDRESS=${DATABASE_EXPOSE_ADDRESS:-}
     # The agent drives the host's Docker daemon, so it needs the socket. Its port
     # is deliberately NOT published: it is an internal API the Orchestrator calls
     # over this network, and it can start containers.
@@ -75,7 +90,25 @@ services:
       - agent_backups:/var/lib/nexusinfra/backups
     depends_on: [rabbitmq]
 
+  # Applies the orchestrator's database migrations, then exits (#192). Compose runs it
+  # before the orchestrator on every `up`, and the orchestrator refuses to start while any
+  # migration is missing. Same database and volume as the service it serves.
+  orchestrator-migrate:
+    logging: *logging
+    image: ghcr.io/tombomeke-studios/nexusinfra/orchestrator-migrate:${NEXUSINFRA_VERSION:-community}
+    container_name: nexusinfra-orchestrator-migrate
+    environment:
+      - DATABASE_URL=${ORCHESTRATOR_DATABASE_URL:-file:/data/orchestrator.db}
+    volumes:
+      - orchestrator_data:/data
+    depends_on:
+      # Only with the postgres profile on; without it this dependency is skipped.
+      postgres:
+        condition: service_healthy
+        required: false
+
   orchestrator:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/orchestrator:${NEXUSINFRA_VERSION:-community}
     container_name: nexusinfra-orchestrator
     restart: unless-stopped
@@ -96,7 +129,6 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?set a real password in .env}
       - NODE_AGENT_URL=http://node-agent:9100
       - CONTROL_ROOM_URL=http://control-room:9000
-      - DATABASE_PUBLIC_HOST=${DATABASE_PUBLIC_HOST:-localhost}
       - SFTP_PORT=2022
       - SFTP_PUBLIC_PORT=${SFTP_PUBLIC_PORT:-2022}
       - SFTP_HOST_KEY_PATH=/data/sftp_host_ed25519_key
@@ -115,9 +147,14 @@ services:
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
     volumes:
       - orchestrator_data:/data
-    depends_on: [rabbitmq]
+    depends_on:
+      rabbitmq:
+        condition: service_started
+      orchestrator-migrate:
+        condition: service_completed_successfully
 
   gateway:
+    logging: *logging
     image: ghcr.io/tombomeke-studios/nexusinfra/gateway:${NEXUSINFRA_VERSION:-community}
     container_name: nexusinfra-gateway
     restart: unless-stopped
@@ -131,6 +168,7 @@ services:
     depends_on: [orchestrator]
 
   dashboard:
+    logging: *logging
     # Built for this edition (#190): the community bundle does not contain the
     # billing UI at all, rather than hiding it.
     image: ghcr.io/tombomeke-studios/nexusinfra/dashboard:${NEXUSINFRA_VERSION:-community}
@@ -145,6 +183,7 @@ services:
   #   2. docker compose --profile postgres up -d
   # Moving an existing installation's data: docs/deployment.md#postgresql.
   postgres:
+    logging: *logging
     image: postgres:16-alpine
     container_name: nexusinfra-postgres
     restart: unless-stopped
@@ -168,6 +207,7 @@ services:
   #   docker compose --profile monitoring up -d   → http://localhost:${GRAFANA_PORT:-3000}
   # Set METRICS_TOKEN in .env to put /metrics behind a token; Prometheus sends it.
   prometheus:
+    logging: *logging
     image: prom/prometheus:v2.54.1
     container_name: nexusinfra-prometheus
     profiles: [monitoring]
@@ -184,6 +224,7 @@ services:
       - prometheus_data:/prometheus
 
   grafana:
+    logging: *logging
     image: grafana/grafana:11.2.0
     container_name: nexusinfra-grafana
     profiles: [monitoring]

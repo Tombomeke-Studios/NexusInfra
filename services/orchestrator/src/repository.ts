@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { PortConflictError } from './portPool.js';
+import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerBackupInput,
   CreateServerConfigInput,
@@ -29,9 +30,12 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   TeamMemberRecord,
   TeamMemberView,
   TeamRecord,
+  TeamServerView,
   UpdateServerScheduleInput,
   UpsertNodeInput,
   UserRecord,
+  NodeSampleRecord,
+  ServerSampleRecord,
 } from './types.js';
 
 /**
@@ -46,6 +50,8 @@ export class InMemoryRepository implements Repository {
   private teams = new Map<string, TeamRecord>();
   private teamMembers = new Map<string, TeamMemberRecord>();
   private nodes = new Map<string, NodeRecord>();
+  private nodeSamples = new Map<string, NodeSampleRecord>();
+  private serverSamples = new Map<string, ServerSampleRecord>();
   private portAllocations = new Map<string, PortAllocationRecord>();
   private channels = new Map<string, NotificationChannelRecord>();
   private deliveries = new Map<string, NotificationDeliveryRecord>();
@@ -53,6 +59,7 @@ export class InMemoryRepository implements Repository {
   private deployments = new Map<string, DeploymentRecord>();
   private events: DeploymentEventRecord[] = [];
   private databases = new Map<string, ServerDatabaseRecord>();
+  private proxyRoutes = new Map<string, ProxyRouteRecord>();
   private backups = new Map<string, ServerBackupRecord>();
   private schedules = new Map<string, ServerScheduleRecord>();
   private subusers = new Map<string, ServerSubuserRecord>();
@@ -102,6 +109,20 @@ export class InMemoryRepository implements Repository {
   async listTeamsForUser(userId: string): Promise<TeamRecord[]> {
     const memberOf = new Set([...this.teamMembers.values()].filter((m) => m.userId === userId).map((m) => m.teamId));
     return [...this.teams.values()].filter((t) => t.ownerId === userId || memberOf.has(t.id));
+  }
+
+  async renameTeam(id: string, name: string): Promise<TeamRecord | null> {
+    const team = this.teams.get(id);
+    if (!team) return null;
+    const renamed = { ...team, name };
+    this.teams.set(id, renamed);
+    return renamed;
+  }
+
+  async listTeamServers(teamId: string): Promise<TeamServerView[]> {
+    return (await this.listDeployments())
+      .filter((d) => d.teamId === teamId)
+      .map((d) => ({ id: d.id, name: d.name, status: d.status, ownerId: d.userId }));
   }
 
   async deleteTeam(id: string): Promise<void> {
@@ -166,6 +187,9 @@ export class InMemoryRepository implements Repository {
       portRangeStart: existing?.portRangeStart ?? null,
       portRangeEnd: existing?.portRangeEnd ?? null,
       connection: input.connection ?? existing?.connection ?? 'direct',
+      proxyRole: existing?.proxyRole ?? 'off',
+      proxyAddress: existing?.proxyAddress ?? null,
+      proxyLanRanges: existing?.proxyLanRanges ?? null,
     };
     this.nodes.set(node.id, node);
     return node;
@@ -334,6 +358,9 @@ export class InMemoryRepository implements Repository {
           agentUrl: input.agentUrl !== undefined ? input.agentUrl : existing.agentUrl,
           maintenance: input.maintenance !== undefined ? input.maintenance : existing.maintenance,
           connection: input.connection ?? existing.connection,
+          proxyRole: input.proxyRole ?? existing.proxyRole,
+          proxyAddress: input.proxyAddress !== undefined ? input.proxyAddress : existing.proxyAddress,
+          proxyLanRanges: input.proxyLanRanges !== undefined ? input.proxyLanRanges : existing.proxyLanRanges,
           ...(input.portRange !== undefined
             ? { portRangeStart: input.portRange?.start ?? null, portRangeEnd: input.portRange?.end ?? null }
             : {}),
@@ -356,12 +383,46 @@ export class InMemoryRepository implements Repository {
           portRangeStart: input.portRange?.start ?? null,
           portRangeEnd: input.portRange?.end ?? null,
           connection: input.connection ?? 'direct',
+          proxyRole: input.proxyRole ?? 'off',
+          proxyAddress: input.proxyAddress ?? null,
+          proxyLanRanges: input.proxyLanRanges ?? null,
         };
     this.nodes.set(node.id, node);
     return node;
   }
 
+  async addNodeSamples(rows: NodeSampleRecord[]): Promise<void> {
+    for (const r of rows) this.nodeSamples.set(`${r.nodeId}|${r.at}`, { ...r });
+  }
+
+  async addServerSamples(rows: ServerSampleRecord[]): Promise<void> {
+    for (const r of rows) this.serverSamples.set(`${r.deploymentId}|${r.at}`, { ...r });
+  }
+
+  async listNodeSamples(nodeId: string, since: string): Promise<NodeSampleRecord[]> {
+    const from = Date.parse(since);
+    return [...this.nodeSamples.values()].filter((r) => r.nodeId === nodeId && Date.parse(r.at) >= from).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }
+
+  async listServerSamples(deploymentId: string, since: string): Promise<ServerSampleRecord[]> {
+    const from = Date.parse(since);
+    return [...this.serverSamples.values()].filter((r) => r.deploymentId === deploymentId && Date.parse(r.at) >= from).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }
+
+  async deleteSamplesBefore(cutoff: string): Promise<number> {
+    const before = Date.parse(cutoff);
+    let gone = 0;
+    for (const map of [this.nodeSamples, this.serverSamples] as Map<string, { at: string }>[]) {
+      for (const [key, r] of map) if (Date.parse(r.at) < before) {
+        map.delete(key);
+        gone += 1;
+      }
+    }
+    return gone;
+  }
+
   async deleteNode(id: string): Promise<void> {
+    for (const [key, r] of this.nodeSamples) if (r.nodeId === id) this.nodeSamples.delete(key);
     // Detach the node from any deployments so the record can be removed cleanly.
     for (const [depId, d] of this.deployments) {
       if (d.nodeId === id) this.deployments.set(depId, { ...d, nodeId: null });
@@ -461,6 +522,8 @@ export class InMemoryRepository implements Repository {
     );
     // Plus everything shared with a team they belong to (#177).
     const myTeams = new Set([...this.teamMembers.values()].filter((m) => m.userId === user.id).map((m) => m.teamId));
+    // …and of teams they own, which holds no membership row for them.
+    for (const t of this.teams.values()) if (t.ownerId === user.id) myTeams.add(t.id);
     return (await this.listDeployments()).filter(
       (d) => d.userId === user.id || sharedWith.has(d.id) || (d.teamId !== null && myTeams.has(d.teamId))
     );
@@ -491,12 +554,14 @@ export class InMemoryRepository implements Repository {
     const deployment = this.deployments.get(id);
     if (!deployment) return;
     // Drop child records first, then the deployment and its (now-orphan) config.
+    for (const [key, r] of this.serverSamples) if (r.deploymentId === id) this.serverSamples.delete(key);
     this.events = this.events.filter((e) => e.deploymentId !== id);
     for (const [key, d] of this.databases) if (d.deploymentId === id) this.databases.delete(key);
     for (const [key, b] of this.backups) if (b.deploymentId === id) this.backups.delete(key);
     for (const [key, s] of this.schedules) if (s.deploymentId === id) this.schedules.delete(key);
     for (const [key, su] of this.subusers) if (su.deploymentId === id) this.subusers.delete(key);
     for (const [key, a] of this.portAllocations) if (a.deploymentId === id) this.portAllocations.delete(key);
+    for (const [key, r] of this.proxyRoutes) if (r.deploymentId === id) this.proxyRoutes.delete(key);
     this.deployments.delete(id);
     this.configs.delete(deployment.serverConfigId);
   }
@@ -560,6 +625,8 @@ export class InMemoryRepository implements Repository {
       password: input.password,
       host: input.host,
       port: input.port,
+      lanHost: input.lanHost,
+      lanPort: input.lanPort,
       containerId: input.containerId,
       status: 'running',
       createdAt: new Date().toISOString(),
@@ -580,6 +647,25 @@ export class InMemoryRepository implements Repository {
 
   async deleteDatabase(id: string): Promise<void> {
     this.databases.delete(id);
+  }
+
+  async createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord> {
+    // The unique index's job in the real database.
+    if ([...this.proxyRoutes.values()].some((r) => r.domain === input.domain)) throw new ProxyDomainTakenError(input.domain);
+    const route: ProxyRouteRecord = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
+    this.proxyRoutes.set(route.id, route);
+    return { ...route };
+  }
+
+  async listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]> {
+    return [...this.proxyRoutes.values()]
+      .filter((r) => deploymentId === undefined || r.deploymentId === deploymentId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map((r) => ({ ...r }));
+  }
+
+  async deleteProxyRoute(id: string): Promise<void> {
+    this.proxyRoutes.delete(id);
   }
 
   async createNotificationChannel(input: Omit<NotificationChannelRecord, 'id' | 'lastDeliveryAt' | 'lastError' | 'createdAt'>): Promise<NotificationChannelRecord> {
@@ -720,6 +806,7 @@ export class InMemoryRepository implements Repository {
       deploymentId: input.deploymentId,
       name: input.name,
       cron: input.cron,
+      timezone: input.timezone ?? 'UTC',
       action: input.action,
       enabled: input.enabled ?? true,
       lastRunAt: null,
@@ -750,6 +837,7 @@ export class InMemoryRepository implements Repository {
       ...current,
       name: patch.name ?? current.name,
       cron: patch.cron ?? current.cron,
+      timezone: patch.timezone ?? current.timezone,
       action: patch.action ?? current.action,
       enabled: patch.enabled ?? current.enabled,
       lastRunAt: patch.lastRunAt !== undefined ? patch.lastRunAt : current.lastRunAt,

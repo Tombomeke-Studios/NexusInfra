@@ -1,14 +1,16 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, publishRabbitEvent, type EventEnvelope, type NexusInfraEvent } from 'shared';
+import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, publishRabbitEvent, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
-import { generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
-import { isValidCron } from './cron.js';
+import { canExposeDatabases, generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
+import { isValidCron, isValidTimeZone } from './cron.js';
 import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
 import { principalOf, requirePlatformAdmin } from './auth.js';
-import { accessGuard, accessOf, requirePermission, resolveAccess } from './accessGuard.js';
+import { memberNodeView, seesFullNodes } from './nodeView.js';
+import { HISTORY_RANGES, nodeHistory, parseRange, rangeStart, serverHistory } from './resourceHistory.js';
+import { accessGuard, accessOf, requirePermission, resolveAccess, teamStandingOn } from './accessGuard.js';
 import { can, isGrantableRole, resolveRole, type Permission } from './access.js';
 import { createServerTeamRouter } from './teams.js';
 import { EGGS, getEgg, buildEggDeployment, EggValidationError, type Egg } from './eggs.js';
@@ -19,17 +21,20 @@ import { requestImageUpdate } from './imageUpdate.js';
 import { BackupPathMissingError, enforceRetention, takeBackup, type Snapshot } from './backups.js';
 import { parseRetention } from './retention.js';
 import { isMigrating, planMigration, type MigrationTransport } from './migrate.js';
-import { allocatePorts, checkPorts } from './portAllocation.js';
+import { allocatePorts, checkPorts, externalClash, gamePorts, type ExternalPorts } from './portAllocation.js';
 import { parsePortRange } from './portPool.js';
 import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
 import { getMinecraftVersions } from './minecraftVersions.js';
+import { APPS, AppValidationError, buildAppDeployment, getApp, type AppEntry } from './catalogue.js';
+import { defaultVersion, getImageVersions, type OfferedVersion } from './imageVersions.js';
+import { dockerHubTags, isTrusted, parseHubRepo, parseSearchQuery, searchDockerHub, type SearchAnswer, type TagsAnswer } from './imageSearch.js';
 import { fetchEntitlements, ramChangeProblem, ramProblem, usageFor, type Entitlements } from './entitlements.js';
 import { creditProblem, fetchStanding, type Standing } from './credit.js';
 import { bridgeFetch } from './bridge.js';
 import { committedRamMb } from './capacity.js';
-import { createQueryCache, emptyQuery, fromAgentAnswer, queryTargetFor, type QueryProtocol } from './playerQuery.js';
-import type { DeploymentDetail, NodeRecord, Repository, ServerConfigRecord, UpdateServerConfigInput } from './types.js';
+import { createQueryCache, emptyQuery, fromAgentAnswer, queryTargetFor, type QueryProtocol, type QueryTarget } from './playerQuery.js';
+import type { DatabaseEngine, DeploymentDetail, NodeRecord, Repository, ServerConfigRecord, UpdateServerConfigInput } from './types.js';
 import type { ResourceLimits } from 'shared';
 
 const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
@@ -134,8 +139,19 @@ export type SelectNodeFn = (nodes: NodeRecord[], now: number) => NodeRecord | nu
 
 // Each of these talks to a specific node's agent, so they take that node's
 // `agentUrl` — resolved from the owning deployment (#171).
-/** Provisions a database container on the owning Node Agent; returns its id + host port. */
-export type ProvisionDatabaseFn = (req: { agentUrl: string; engine: string; name: string; username: string; password: string }) => Promise<{ containerId: string; port: number }>;
+/**
+ * Provisions a database container on the owning Node Agent (#109, #490). Returns
+ * how its server reaches it (`host`, `port`) and, when exposed, its LAN address.
+ */
+export type ProvisionDatabaseFn = (req: {
+  agentUrl: string;
+  engine: string;
+  name: string;
+  username: string;
+  password: string;
+  deploymentId: string;
+  expose: boolean;
+}) => Promise<{ containerId: string; host: string; port: number; lan: { host: string; port: number } | null }>;
 export type DeprovisionDatabaseFn = (agentUrl: string, containerId: string) => Promise<void>;
 
 /** Snapshot / restore / delete a container backup on the owning Node Agent. */
@@ -179,10 +195,10 @@ const defaultDiskUsage: DiskUsageFn = async (agentUrl, deploymentId) => {
  * the agent's answer as sent — `fromAgentAnswer` decides what it means — and
  * rejects only when the node itself could not be asked.
  */
-export type GameQueryFn = (agentUrl: string, protocol: QueryProtocol, hostPort: number) => Promise<unknown>;
+export type GameQueryFn = (agentUrl: string, protocol: QueryProtocol, hostPort: number, throughProxy?: string) => Promise<unknown>;
 
-const defaultGameQuery: GameQueryFn = async (agentUrl, protocol, hostPort) => {
-  const query = new URLSearchParams({ protocol, port: String(hostPort) });
+const defaultGameQuery: GameQueryFn = async (agentUrl, protocol, hostPort, throughProxy) => {
+  const query = new URLSearchParams({ protocol, port: String(hostPort), ...(throughProxy ? { deployment: throughProxy } : {}) });
   // The agent gives the game a couple of seconds; this only bounds a node that hangs.
   const r = await agentFetch(`${agentUrl}/query?${query}`, { signal: AbortSignal.timeout(8_000) });
   const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -206,13 +222,30 @@ export interface ApiDeps {
   removeBackup?: RemoveBackupFn;
   downloadBackup?: DownloadBackupFn;
   scheduleActions?: ScheduleActions;
+  /** The clock the history routes read (tests pin it). */
+  now?: () => number;
   /**
    * The Minecraft versions to offer (#311). Injected so tests never reach
    * Mojang — the default caches, but a suite that fetches over the network is a
    * suite that fails when the network does.
    */
   minecraftVersions?: () => Promise<string[]>;
+  /** The versions to offer for a catalogue app; injected for the same reason. */
+  appVersions?: (app: AppEntry) => Promise<OfferedVersion[]>;
+  /** Docker Hub search and tag lists (imageSearch.ts); injected for the same reason. */
+  imageSearch?: (query: string) => Promise<SearchAnswer>;
+  imageTags?: (repo: string) => Promise<TagsAnswer>;
+  /**
+   * Runs the work a new server waits on before its first start — its database.
+   * Tests await it; production lets it run after the response, since pulling a
+   * database image can outlast a proxy's patience (Cloudflare gives up at 100 s).
+   */
+  runBeforeStart?: (run: () => Promise<void>) => void;
+  /** Host ports other containers publish on a node (its agent's `/ports/in-use`). */
+  hostPortsInUse?: (agentUrl: string) => Promise<ExternalPorts>;
   checkQuota?: CheckQuotaFn;
+  /** Told after a server is deleted, with the node it was on — the reverse proxies drop its routes (proxyRoutes.ts). */
+  onServerDeleted?: (nodeId: string | null) => void;
   /** The owner's plan entitlements (#297); null where none apply (community, or the bridge is down). */
   getEntitlements?: (userId: string) => Promise<Entitlements | null>;
   /** The owner's credit standing (#365); null where none applies (community, or the bridge is down). */
@@ -244,6 +277,27 @@ const defaultCheckQuota: CheckQuotaFn = async (userId, resource, current) => {
   }
 };
 
+/** The port each engine listens on inside its container — how a server reaches its database. */
+const DATABASE_PORTS: Record<DatabaseEngine, number> = { mysql: 3306, mariadb: 3306, postgres: 5432 };
+
+// Asks the node which host ports its other containers publish. Fails open: a
+// node that cannot answer (or an agent too old to know the route) leaves the
+// check to the panel's own allocations, as before, and Docker has the last word.
+const defaultHostPortsInUse = async (agentUrl: string): Promise<ExternalPorts> => {
+  try {
+    const r = await agentFetch(`${agentUrl}/ports/in-use`, { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) return new Map();
+    const list = (await r.json()) as { port?: unknown; container?: unknown }[];
+    const out: ExternalPorts = new Map();
+    for (const u of Array.isArray(list) ? list : []) {
+      if (typeof u?.port === 'number' && Number.isInteger(u.port)) out.set(u.port, typeof u.container === 'string' ? u.container.slice(0, 128) : 'another container');
+    }
+    return out;
+  } catch {
+    return new Map();
+  }
+};
+
 const noopScheduleActions: ScheduleActions = { restart: async () => {}, backup: async () => {}, update: async () => {} };
 
 // Default provisioning talks to the Node Agent's internal database HTTP.
@@ -254,11 +308,13 @@ const defaultProvisionDatabase: ProvisionDatabaseFn = async ({ agentUrl, ...spec
     body: JSON.stringify(spec),
   });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? 'database provisioning failed');
-  return (await r.json()) as { containerId: string; port: number };
+  return (await r.json()) as { containerId: string; host: string; port: number; lan: { host: string; port: number } | null };
 };
 
 const defaultDeprovisionDatabase: DeprovisionDatabaseFn = async (agentUrl, containerId) => {
-  await agentFetch(`${agentUrl}/databases/${containerId}`, { method: 'DELETE' });
+  const r = await agentFetch(`${agentUrl}/databases/${encodeURIComponent(containerId)}`, { method: 'DELETE' });
+  // Not a database there any more is what the caller wanted; anything else failed.
+  if (!r.ok && r.status !== 404) throw new Error((await r.json().catch(() => ({}))).error ?? `the node refused (${r.status})`);
 };
 
 const defaultPurgeDeploymentData: PurgeDeploymentDataFn = async (agentUrl, deploymentId) => {
@@ -320,8 +376,6 @@ const defaultMigrationTransport: MigrationTransport = {
   },
 };
 
-const DB_PUBLIC_HOST = process.env.DATABASE_PUBLIC_HOST || 'localhost';
-
 const defaultSnapshotBackup: SnapshotBackupFn = async ({ agentUrl, ...spec }) => {
   const r = await agentFetch(`${agentUrl}/backups`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(spec) });
   if (r.status === 404) throw new BackupPathMissingError((await r.json().catch(() => ({}))).error ?? 'nothing to back up at that path');
@@ -377,6 +431,16 @@ export function createApiRouter(deps: ApiDeps): Router {
   const publish = deps.publish ?? publishRabbitEvent;
   const selectNode = deps.selectNode ?? defaultSelectNode;
   const minecraftVersions = deps.minecraftVersions ?? getMinecraftVersions;
+  const appVersions = deps.appVersions ?? ((app: AppEntry) => getImageVersions(app.id, app.versions));
+  const imageSearch = deps.imageSearch ?? ((query: string) => searchDockerHub(query));
+  const imageTags = deps.imageTags ?? ((repo: string) => dockerHubTags(repo));
+  const hostPortsInUse = deps.hostPortsInUse ?? defaultHostPortsInUse;
+  const externalPortsOn = async (nodeId: string) => hostPortsInUse(await agentUrlFor(nodeId));
+  const runBeforeStart =
+    deps.runBeforeStart ??
+    ((run: () => Promise<void>) => {
+      void run().catch((err) => console.error('[orchestrator] preparing a new server crashed:', err));
+    });
   const provisionDatabase = deps.provisionDatabase ?? defaultProvisionDatabase;
   const deprovisionDatabase = deps.deprovisionDatabase ?? defaultDeprovisionDatabase;
   const snapshotBackup = deps.snapshotBackup ?? defaultSnapshotBackup;
@@ -384,6 +448,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   const removeBackup = deps.removeBackup ?? defaultRemoveBackup;
   const downloadBackup = deps.downloadBackup ?? defaultDownloadBackup;
   const scheduleActions = deps.scheduleActions ?? noopScheduleActions;
+  const historyNow = deps.now ?? Date.now;
   const checkQuota = deps.checkQuota ?? defaultCheckQuota;
   const getEntitlements = deps.getEntitlements ?? ((userId: string) => fetchEntitlements(userId));
   const getStanding = deps.getStanding ?? ((userId: string) => fetchStanding(userId));
@@ -408,6 +473,13 @@ export function createApiRouter(deps: ApiDeps): Router {
   const emit = (routingKey: string, event: NexusInfraEvent) =>
     publish(routingKey, buildEnvelope('orchestrator', event));
 
+  // The databases an account has across all of its servers, for its plan's quota.
+  const databaseCountOf = async (userId: string): Promise<number> => {
+    let count = 0;
+    for (const d of await repo.listDeployments()) if (d.userId === userId) count += (await repo.listDatabases(d.id)).length;
+    return count;
+  };
+
   // Which agent owns this deployment (#171). Falls back to NODE_AGENT_URL when the
   // node advertises no URL, so single-node setups are unaffected.
   const agentUrlFor = async (nodeId: string | null): Promise<string> => {
@@ -419,7 +491,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
   router.post('/deployments', async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths } = req.body ?? {};
+    const { name, dockerImage, ports, env, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database } = req.body ?? {};
     if (typeof name !== 'string' || !name) {
       return res.status(400).json({ error: 'name is required' });
     }
@@ -432,13 +504,49 @@ export function createApiRouter(deps: ApiDeps): Router {
     // Kept in scope past the branch: the heap is derived from the memory cap
     // below (#308), and only the egg knows which variable the heap is.
     let egg: Egg | null = null;
-    if (eggId !== undefined) {
+    // A database the new server gets before its first start, from the wizard's
+    // "Add a database" (or because the app needs one).
+    let databaseEngine: DatabaseEngine | null = null;
+    let databaseCreds: ReturnType<typeof generateDatabaseCredentials> | null = null;
+    let appPersist: string[] = [];
+    if (database !== undefined && database !== null) {
+      const engine = (database as { engine?: unknown }).engine;
+      if (!isDatabaseEngine(engine)) return res.status(400).json({ error: 'database.engine must be mysql, mariadb or postgres' });
+      if (appId === undefined) return res.status(400).json({ error: 'a database can be added at creation for a catalogue app only — add one from the Databases tab' });
+      databaseEngine = engine;
+    }
+    if (appId !== undefined) {
+      // From the app catalogue: like an egg, the entry decides the image, port,
+      // data directories and variables; the caller picks a version and a port.
+      if (eggId !== undefined) return res.status(400).json({ error: 'name an egg or an app, not both' });
+      const app = typeof appId === 'string' ? getApp(appId) : null;
+      if (!app) return res.status(400).json({ error: `unknown app ${String(appId)}` });
+      if (app.database?.required && !databaseEngine) databaseEngine = app.database.engines[0];
+      if (databaseEngine) databaseCreds = generateDatabaseCredentials(name, []);
+      try {
+        const built = buildAppDeployment(app, {
+          tag: appVersion,
+          hostPort,
+          database: databaseEngine && databaseCreds
+            ? { engine: databaseEngine, host: databaseCreds.name, port: DATABASE_PORTS[databaseEngine], name: databaseCreds.name, user: databaseCreds.username, password: databaseCreds.password }
+            : null,
+        });
+        spec = { dockerImage: built.dockerImage, ports: built.ports, env: built.env, type: built.type };
+        appPersist = built.persistPaths;
+      } catch (err) {
+        if (err instanceof AppValidationError) return res.status(400).json({ error: err.message });
+        throw err;
+      }
+    } else if (eggId !== undefined) {
       if (typeof eggId !== 'string') return res.status(400).json({ error: 'eggId must be a string' });
       egg = getEgg(eggId);
       if (!egg) return res.status(400).json({ error: `unknown egg ${eggId}` });
       try {
         const built = buildEggDeployment(egg, (eggValues ?? {}) as Record<string, string>, ports as Record<string, string> | undefined);
-        spec = { dockerImage: built.dockerImage, ports: built.ports, env: built.env, type: egg.id, dataPath: built.dataPath };
+        // Reached by a domain, so nothing is published. Only Minecraft can be: no
+        // other game says which name a player typed.
+        if (hostPort === 'none' && egg.query?.protocol !== 'minecraft') return res.status(400).json({ error: `${egg.name} needs a port: it cannot be reached by a domain alone` });
+        spec = { dockerImage: built.dockerImage, ports: hostPort === 'none' ? {} : built.ports, env: built.env, type: egg.id, dataPath: built.dataPath };
       } catch (err) {
         // The egg names the field as the person saw it, so pass the message through.
         if (err instanceof EggValidationError) return res.status(400).json({ error: err.message });
@@ -457,11 +565,11 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
 
     // Directories to keep across restarts beyond the egg's own (#324).
-    let extraPersist: string[] = [];
+    let extraPersist: string[] = appPersist;
     if (persistPaths !== undefined) {
       const parsed = parsePersistPaths(persistPaths);
       if (!parsed.ok) return res.status(400).json({ error: parsed.error });
-      extraPersist = parsed.paths;
+      extraPersist = [...new Set([...appPersist, ...parsed.paths])];
     }
 
     // Enforce the plan's server quota (hosted edition; no-op in community).
@@ -470,6 +578,10 @@ export function createApiRouter(deps: ApiDeps): Router {
     const serverQuota = await checkQuota(userId, 'servers', currentServers);
     if (!serverQuota.allowed) {
       return res.status(409).json({ error: `server quota reached for your plan (max ${serverQuota.limit})` });
+    }
+    if (databaseEngine) {
+      const dbQuota = await checkQuota(userId, 'databases', await databaseCountOf(userId));
+      if (!dbQuota.allowed) return res.status(409).json({ error: `database quota reached for your plan (max ${dbQuota.limit})` });
     }
 
     // Creating a server starts it, and starting needs credit (#365).
@@ -558,7 +670,10 @@ export function createApiRouter(deps: ApiDeps): Router {
     // Host ports on this node (#233): `auto` resolved from its pool, and a port
     // another server here already holds refused by name, instead of a start
     // that fails on the bind.
-    const portPlan = await checkPorts(repo, node, spec.ports);
+    const external = await externalPortsOn(node.id);
+    const portsNamed = Object.keys((ports as Record<string, string> | undefined) ?? {}).length > 0;
+    if (egg && !portsNamed && hostPort !== 'none') spec.ports = await gamePorts(repo, node, spec.ports, external);
+    const portPlan = await checkPorts(repo, node, spec.ports, undefined, external);
     if (!portPlan.ok) return res.status(portPlan.status).json({ error: portPlan.error });
     spec.ports = portPlan.ports;
 
@@ -575,7 +690,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       type: spec.type,
     });
     const deployment = await repo.createDeployment(config.id, node.id);
-    const allocated = await allocatePorts(repo, deployment.id, node, config.ports);
+    const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external);
     if (!allocated.ok) {
       // Lost a race for a port between the check and the write.
       await repo.deleteDeployment(deployment.id);
@@ -584,7 +699,32 @@ export function createApiRouter(deps: ApiDeps): Router {
     await repo.appendDeploymentEvent(deployment.id, 'created', `placed on node ${node.id}`);
 
     await emit('infra.deployment.created', { type: 'deployment.created', payload: { deploymentId: deployment.id, userId: config.userId, resourceLimits: config.resourceLimits } });
-    await emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, deployment.id, node.id) });
+    const start = () => emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, deployment.id, node.id) });
+
+    if (databaseEngine && databaseCreds) {
+      // The database first: the server joins its network when it starts (#490),
+      // and an app that finds no database on its first start may set itself up
+      // without one. The variables already name it, so nothing is stored twice.
+      const engine = databaseEngine;
+      const creds = databaseCreds;
+      const placedOn = node.id;
+      runBeforeStart(async () => {
+        try {
+          const made = await provisionDatabase({ agentUrl: await agentUrlFor(placedOn), engine, ...creds, deploymentId: deployment.id, expose: false });
+          await repo.createDatabase({ deploymentId: deployment.id, engine, ...creds, host: made.host, port: made.port, lanHost: null, lanPort: null, containerId: made.containerId });
+          await repo.appendDeploymentEvent(deployment.id, 'database', `${engine} database ${creds.name} ready`);
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : 'database provisioning failed';
+          await repo.appendDeploymentEvent(deployment.id, 'failed', `its database could not be made: ${reason}`);
+          await repo.updateDeploymentStatus(deployment.id, { status: 'failed' });
+          return;
+        }
+        // Gone while the database was being made: nothing to start.
+        if (await repo.getDeployment(deployment.id)) await start();
+      });
+    } else {
+      await start();
+    }
 
     const detail = await repo.getDeployment(deployment.id);
     return res.status(201).json(detail);
@@ -631,7 +771,7 @@ export function createApiRouter(deps: ApiDeps): Router {
             ownerId: d.userId,
             teamId: d.teamId,
             grant: share?.status === 'active' && share.userId === principal.id ? share : null,
-            membership: d.teamId ? await repo.getTeamMember(d.teamId, principal.id) : null,
+            membership: await teamStandingOn(repo, d.teamId, principal.id),
           }),
         };
       })
@@ -763,7 +903,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     // New ports are claimed on the server's node before they are stored (#233),
     // so a config can never name a port that another server there holds.
     if (patch.ports && node) {
-      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports);
+      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports, await externalPortsOn(node.id));
       if (!allocated.ok) return res.status(allocated.status).json({ error: allocated.error });
       patch.ports = allocated.ports;
     }
@@ -875,9 +1015,15 @@ export function createApiRouter(deps: ApiDeps): Router {
 
       // A first placement claims its ports there (#233); on its own node it
       // already holds them.
+      const external = await externalPortsOn(node.id);
       if (!home) {
-        const allocated = await allocatePorts(repo, detail.id, node, config.ports);
+        const allocated = await allocatePorts(repo, detail.id, node, config.ports, external);
         if (!allocated.ok) return { status: allocated.status, body: { error: allocated.error } };
+      } else {
+        // Its own ports are held, but another stack may have taken one since —
+        // say which, rather than starting into Docker's "already allocated".
+        const clash = externalClash(config.ports, external);
+        if (clash) return { status: 409, body: { error: clash } };
       }
 
       await repo.updateDeploymentStatus(detail.id, {
@@ -991,19 +1137,35 @@ export function createApiRouter(deps: ApiDeps): Router {
   // server may see this: it is what the game tells any client that asks.
   router.get('/deployments/:id/query', requirePermission('server.view'), async (req: Request, res: Response) => {
     const { deployment } = accessOf(req);
-    const target = queryTargetFor(getEgg(deployment.type)?.query, deployment.ports);
+    const query = getEgg(deployment.type)?.query;
+    let target: QueryTarget | null = queryTargetFor(query, deployment.ports);
+    // No published port, but a domain: the node asks over the proxy's network.
+    if (!target && query?.protocol === 'minecraft' && (await repo.listProxyRoutes(deployment.id)).some((r) => r.containerPort === Number(query.port))) {
+      target = { protocol: 'minecraft', hostPort: Number(query.port), throughProxy: deployment.id };
+    }
     if (!target) return res.json(emptyQuery('unsupported'));
     if (!isRunning(deployment)) return res.json(emptyQuery('stopped', { protocol: target.protocol }));
 
-    const key = `${deployment.id}:${deployment.nodeId}:${target.protocol}:${target.hostPort}`;
+    const key = `${deployment.id}:${deployment.nodeId}:${target.protocol}:${target.hostPort}${target.throughProxy ? ':proxy' : ''}`;
     const answer = await gameQueryCache(key, async () => {
       try {
-        return fromAgentAnswer(target.protocol, await gameQuery(await agentUrlFor(deployment.nodeId), target.protocol, target.hostPort));
+        return fromAgentAnswer(target.protocol, await gameQuery(await agentUrlFor(deployment.nodeId), target.protocol, target.hostPort, target.throughProxy));
       } catch (err) {
         return emptyQuery('unknown', { protocol: target.protocol, error: err instanceof Error ? err.message : 'node agent unreachable' });
       }
     });
     return res.json(answer);
+  });
+
+  // Resource history: what this server used, per minute, over a range (7 days at
+  // most). Same permission as the live stats: it is their history.
+  router.get('/deployments/:id/history', requirePermission('server.stats'), async (req: Request, res: Response) => {
+    const range = parseRange(req.query.range);
+    if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
+    const { deployment } = accessOf(req);
+    const at = historyNow();
+    const samples = await repo.listServerSamples(deployment.id, new Date(rangeStart(range, at)).toISOString());
+    return res.json(serverHistory(samples, range, at));
   });
 
   router.get('/deployments/:id/image', requirePermission('server.view'), async (req: Request, res: Response) => {
@@ -1090,6 +1252,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       }
     }
     await repo.deleteDeployment(detail.id);
+    deps.onServerDeleted?.(detail.nodeId);
     return res.status(204).end();
   });
 
@@ -1114,6 +1277,53 @@ export function createApiRouter(deps: ApiDeps): Router {
         ),
       }))
     );
+  });
+
+  /**
+   * The app catalogue (catalogue.ts) for the New Deployment wizard, each entry
+   * with the versions to offer, asked of the registry and endoflife.date
+   * (imageVersions.ts). Readable to any signed-in user, like the eggs.
+   */
+  router.get('/apps', async (_req: Request, res: Response) => {
+    const shown = APPS.filter((a) => !a.hidden);
+    const versions = await Promise.all(shown.map((a) => appVersions(a)));
+    res.json(
+      shown.map((a, i) => ({
+        id: a.id,
+        name: a.name,
+        kind: a.kind,
+        category: a.category,
+        logo: a.logo,
+        description: a.description,
+        image: a.image,
+        port: a.port,
+        database: a.database ? { engines: a.database.engines, required: a.database.required } : null,
+        versions: versions[i],
+        defaultTag: defaultVersion(versions[i])?.tag ?? null,
+      }))
+    );
+  });
+
+  /**
+   * Images on Docker Hub, for when the catalogue has nothing (imageSearch.ts).
+   * Community images — anybody's — only with `community=true`; the rest are
+   * Docker's own, verified publishers' and sponsored open-source projects'.
+   * `reachable: false` means Docker Hub could not be asked, not that nothing
+   * matched. Readable to any signed-in user, like the catalogue.
+   */
+  router.get('/images/search', async (req: Request, res: Response) => {
+    const query = parseSearchQuery(req.query.q);
+    if (!query) return res.status(400).json({ error: 'search for 2 to 100 letters, digits, spaces or . _ - /' });
+    const withCommunity = req.query.community === 'true';
+    const answer = await imageSearch(query);
+    res.json({ reachable: answer.reachable, results: answer.results.filter((r) => withCommunity || isTrusted(r.source)) });
+  });
+
+  /** A Docker Hub image's tags, newest-updated first (`repo` is `nginx` or `org/name`). */
+  router.get('/images/tags', async (req: Request, res: Response) => {
+    const repo = parseHubRepo(req.query.repo);
+    if (!repo) return res.status(400).json({ error: 'repo must be a Docker Hub repository, e.g. nginx or grafana/grafana' });
+    res.json(await imageTags(repo));
   });
 
   // Node health is what the Overview renders, so it stays readable to any
@@ -1150,8 +1360,11 @@ export function createApiRouter(deps: ApiDeps): Router {
     res.json({ nodeId: node?.id ?? null });
   });
 
-  router.get('/nodes', async (_req: Request, res: Response) => {
+  router.get('/nodes', async (req: Request, res: Response) => {
     const now = Date.now();
+    // Only administrators see how a node is reached (its address, agent URL,
+    // connection and link state); everyone else gets the member view.
+    const full = seesFullNodes(principalOf(req));
     const nodes = await repo.listNodes();
     // Each node carries what it has, what it has already promised, and what it is
     // using — three different numbers (#275). "How much can I still give a new
@@ -1161,7 +1374,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     res.json(
       nodes.map((n) => {
         const capacity = nodeCapacity(n, deployments);
-        return {
+        const view = {
           ...n,
           // Whether an outbound node's agent link is up right now (#416) — the
           // difference between "healthy" and "can be controlled" for a node
@@ -1175,6 +1388,7 @@ export function createApiRouter(deps: ApiDeps): Router {
             overCommitted: isOverCommitted(capacity),
           },
         };
+        return full ? view : memberNodeView(view);
       })
     );
   });
@@ -1246,6 +1460,18 @@ export function createApiRouter(deps: ApiDeps): Router {
     });
   });
 
+  // A node's resource history. Administrators only, like the rest of a node's
+  // detail: it is the whole machine, every account's servers included.
+  router.get('/nodes/:id/history', requirePlatformAdmin, async (req: Request, res: Response) => {
+    const range = parseRange(req.query.range);
+    if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
+    const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
+    if (!node) return res.status(404).json({ error: 'node not found' });
+    const at = historyNow();
+    const samples = await repo.listNodeSamples(node.id, new Date(rangeStart(range, at)).toISOString());
+    return res.json(nodeHistory(samples, range, at));
+  });
+
   router.patch('/nodes/:id/ports', requirePlatformAdmin, async (req: Request, res: Response) => {
     const parsed = parsePortRange(req.body?.range === undefined ? undefined : req.body.range);
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
@@ -1309,10 +1535,19 @@ export function createApiRouter(deps: ApiDeps): Router {
     });
 
     const controller = new AbortController();
-    req.on('close', () => controller.abort());
+    // A quiet server logs nothing for minutes; without this a proxy in front
+    // (Cloudflare: 100 s) closes the stream as idle (shared/src/keepAlive.ts).
+    const stopKeepAlive = keepAlive(() => res.write(SSE_KEEP_ALIVE));
+    req.on('close', () => {
+      stopKeepAlive();
+      controller.abort();
+    });
     try {
       const upstream = await agentFetch(`${agentUrl}/${kind}/${target.containerId}`, { signal: controller.signal });
-      if (!upstream.body) return res.end();
+      if (!upstream.body) {
+        stopKeepAlive();
+        return res.end();
+      }
       const reader = upstream.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
@@ -1322,6 +1557,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     } catch {
       // client disconnected or upstream closed
     }
+    stopKeepAlive();
     res.end();
   };
 
@@ -1376,6 +1612,12 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // ── Console (#68) — run a one-shot command in the running container ─────────
   router.post('/deployments/:id/exec', requirePermission('console.exec'), (req, res) => withContainer(req, res, (c, a) => agentFetch(`${a}/exec/${c}`, asJson('POST', req.body))));
+  // A line typed into the server process itself (stdin) — `op someone` on a game
+  // server — where /exec runs a shell. Same permission: whoever may run commands in
+  // the container may type into its console. The agent checks the line.
+  router.post('/deployments/:id/console', requirePermission('console.exec'), (req, res) =>
+    withContainer(req, res, (c, a) => agentFetch(`${a}/console/${c}`, asJson('POST', { line: (req.body ?? {}).line })))
+  );
 
   // ── Managed databases (#109) ────────────────────────────────────────────────
   // A database is its own engine container the owning node starts, with generated
@@ -1389,30 +1631,43 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.post('/deployments/:id/databases', requirePermission('database.manage'), async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
-    if (!detail.nodeId || !detail.containerId) return res.status(409).json({ error: 'deployment is not running' });
+    // Only a node is needed, not a running server: the database joins the
+    // server's network, which the server joins on its next start.
+    if (!detail.nodeId) return res.status(409).json({ error: 'this server is not on a node yet' });
 
     const engine = (req.body ?? {}).engine;
     if (!isDatabaseEngine(engine)) return res.status(400).json({ error: 'engine must be mysql, mariadb or postgres' });
+    // Reachable from its own server only, unless an administrator also exposes it
+    // on the node's LAN (#490). Managing the server's databases is not enough.
+    const expose = (req.body ?? {}).expose === true;
+    if (expose && !canExposeDatabases(principalOf(req))) {
+      return res.status(403).json({ error: 'only a platform administrator may expose a database on the LAN' });
+    }
 
     // Enforce the plan's database quota across all of the user's servers (hosted).
-    const userDeployments = (await repo.listDeployments()).filter((d) => d.userId === detail.userId);
-    let currentDatabases = 0;
-    for (const dep of userDeployments) currentDatabases += (await repo.listDatabases(dep.id)).length;
-    const dbQuota = await checkQuota(detail.userId, 'databases', currentDatabases);
+    const dbQuota = await checkQuota(detail.userId, 'databases', await databaseCountOf(detail.userId));
     if (!dbQuota.allowed) {
       return res.status(409).json({ error: `database quota reached for your plan (max ${dbQuota.limit})` });
     }
 
     const existing = await repo.listDatabases(detail.id);
-    const creds = generateDatabaseCredentials(detail.name, existing.length + 1);
+    const creds = generateDatabaseCredentials(detail.name, existing.map((d) => d.name));
     try {
-      const { containerId, port } = await provisionDatabase({ agentUrl: await agentUrlFor(detail.nodeId), engine, ...creds });
+      const { containerId, host, port, lan } = await provisionDatabase({
+        agentUrl: await agentUrlFor(detail.nodeId),
+        engine,
+        ...creds,
+        deploymentId: detail.id,
+        expose,
+      });
       const db = await repo.createDatabase({
         deploymentId: detail.id,
         engine,
         ...creds,
-        host: DB_PUBLIC_HOST,
+        host,
         port,
+        lanHost: lan?.host ?? null,
+        lanPort: lan?.port ?? null,
         containerId,
       });
       return res.status(201).json(db);
@@ -1541,21 +1796,23 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.post('/deployments/:id/schedules', requirePermission('schedule.manage'), async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
-    const { name, cron, action, enabled } = req.body ?? {};
+    const { name, cron, action, enabled, timezone } = req.body ?? {};
     if (typeof name !== 'string' || !name) return res.status(400).json({ error: 'name is required' });
     if (typeof cron !== 'string' || !isValidCron(cron)) return res.status(400).json({ error: 'a valid 5-field cron expression is required' });
     if (!SCHEDULE_ACTIONS.includes(action)) return res.status(400).json({ error: 'action must be restart, backup or update' });
-    const schedule = await repo.createSchedule({ deploymentId: detail.id, name, cron, action, enabled: enabled !== false });
+    if (timezone !== undefined && !isValidTimeZone(timezone)) return res.status(400).json({ error: 'timezone must be an IANA time zone, like Europe/Brussels' });
+    const schedule = await repo.createSchedule({ deploymentId: detail.id, name, cron, action, enabled: enabled !== false, timezone });
     return res.status(201).json(schedule);
   });
 
   router.patch('/deployments/:id/schedules/:sid', requirePermission('schedule.manage'), async (req: Request, res: Response) => {
     const s = await repo.getSchedule(req.params.sid);
     if (!s || s.deploymentId !== req.params.id) return res.status(404).json({ error: 'schedule not found' });
-    const { name, cron, action, enabled } = req.body ?? {};
+    const { name, cron, action, enabled, timezone } = req.body ?? {};
     if (cron !== undefined && (typeof cron !== 'string' || !isValidCron(cron))) return res.status(400).json({ error: 'invalid cron expression' });
     if (action !== undefined && !SCHEDULE_ACTIONS.includes(action)) return res.status(400).json({ error: 'action must be restart, backup or update' });
-    const updated = await repo.updateSchedule(s.id, { name, cron, action, enabled });
+    if (timezone !== undefined && !isValidTimeZone(timezone)) return res.status(400).json({ error: 'timezone must be an IANA time zone, like Europe/Brussels' });
+    const updated = await repo.updateSchedule(s.id, { name, cron, action, enabled, timezone });
     return res.json(updated);
   });
 

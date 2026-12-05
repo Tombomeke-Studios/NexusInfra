@@ -58,6 +58,12 @@ class FakeRuntime implements ContainerRuntime {
   async purgeDeployment(): Promise<{ containers: number; volumes: number }> {
     return { containers: 0, volumes: 0 };
   }
+  async startDatabase(): Promise<string> {
+    return 'db';
+  }
+  async removeDatabase(): Promise<'removed'> {
+    return 'removed';
+  }
   async restart(containerId: string): Promise<void> {
     this.calls.push(`restart:${containerId}`);
     if (this.failOn === 'restart') throw new Error('restart failed');
@@ -70,6 +76,9 @@ class FakeRuntime implements ContainerRuntime {
   }
   stats(): () => void {
     return () => {};
+  }
+  async sampleServers() {
+    return [];
   }
   async listFiles(): Promise<import('./files.js').FileEntry[]> {
     return [];
@@ -90,6 +99,9 @@ class FakeRuntime implements ContainerRuntime {
   }
   execInteractive() {
     return { write() {}, resize() {}, onData() {}, onExit() {}, close() {} };
+  }
+  async sendInput(): Promise<'sent' | 'no-stdin'> {
+    return 'sent';
   }
 }
 

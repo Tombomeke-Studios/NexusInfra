@@ -53,10 +53,35 @@ The image builds everything itself, so the build context leaves out what a worki
 local build copied the host's build output in — a community image built after `npm run build`
 contained, and started, the billing bridge. A new top-level directory with local state belongs there.
 
+Every image builds on **Node 24**, the current LTS (#432); CI and the release workflow test on the
+same version. They ran Node 18 until it had been out of support for a year and a half. When the LTS
+changes, move the `FROM` lines and the workflows' `node-version` together.
+
 The **Orchestrator** image is based on Debian slim (not Alpine) with `openssl` installed, because
-Prisma's query/schema engines require OpenSSL and do not run on Alpine/musl. It applies
-`prisma migrate deploy` on startup before serving. The **dashboard** builds to static assets served
+Prisma's query/schema engines require OpenSSL and do not run on Alpine/musl. It does **not** migrate
+its own database (#192): each Dockerfile with a database has a second target, `migrate`
+(`docker build --target migrate`), published as `orchestrator-migrate` / `billing-bridge-migrate`.
+It holds the Prisma CLI, applies the migrations and exits; the compose files run it before the
+service on every `up`, and the service refuses to start while a migration is missing. Leaving the CLI,
+its schema engine and the old image's download caches out made each runtime image about 170 MB
+smaller ([images.md](images.md#migrations-run-in-their-own-image-192)). The **dashboard** builds to static assets served
 by nginx, which reverse-proxies `/api` to the Orchestrator.
+
+### Disk writes
+
+The stack runs on someone's own machine, often on an SSD, all day — so it avoids writing what it does
+not need to keep:
+
+- **Container logs are capped** at 10 MB × 3 files. Every compose file defines one `x-logging` anchor
+  and every service uses it (`deploy/bundles.test.ts` fails a service added without it). Game server
+  containers get the same cap from the node agent (`services/node-agent/src/logConfig.ts`), unless the
+  Docker daemon's default log driver is something other than `json-file` — then the operator's choice
+  stands.
+- **Heartbeats stay off disk**: the broker gets them non-persistent with a 10 s expiry, and the
+  Orchestrator writes a node's row once a minute instead of every second
+  ([architecture.md](architecture.md#persistence)).
+- **SQLite runs in WAL mode.** The orchestrator volume holds `orchestrator.db` plus `orchestrator.db-wal`
+  and `orchestrator.db-shm`; to copy the database as a file, stop the orchestrator first or copy all three.
 
 ## Running nodes on other machines (remote / multi-node)
 
@@ -76,7 +101,50 @@ alongside FinVault) while agents run anywhere. Practical caveats for a real mult
 - **Networking & security:** the broker must be reachable from each node, over authenticated, ideally
   TLS-secured AMQP — do **not** expose `guest/guest` beyond localhost. This is Phase 5 hardening.
 - **Published ports are per-node:** a container's published port lives on *that node's* host, so you
-  reach a deployed server at that node's IP:port. A unifying reverse proxy / gateway is a later phase.
+  reach a deployed server at that node's IP:port — or by a domain, through the entry nodes' reverse proxy.
+
+### The built-in reverse proxy
+
+Each node can run a Traefik that its agent manages, set on the panel's **Proxy** tab (administrators), which
+also lists every domain in the cluster and where it answers:
+
+- **Entry node** — takes the web traffic for every domain in the cluster, on ports 80 and 443. Point
+  your domains' DNS (or your router's port forward) here. Usually one node; more than one works, and
+  each answers for every domain.
+- **Internal** — serves only its own servers, to the entry nodes, on its forwarding port (8480).
+- **Off** — no proxy. Its servers' domains are kept, but nothing answers for them.
+
+A node with a proxy is reached at its **LAN address**: the entry nodes send to it there, and an entry
+node's address is the only one the other proxies let in. The panel finds it itself, every few minutes,
+so a machine whose address changes is followed: the address in the node's agent link when that is an
+IP, otherwise the address the machine itself uses on its network (the agent asks a short-lived helper
+container on the host's network). Type one on the Proxy tab only to override that — for a machine with
+several networks whose default route is not the LAN. Give a server a domain on the Proxy tab or in the server's own Settings tab; it is
+reached wherever the server runs, so a server that moves keeps its domain and DNS. The server's port
+does not have to be published; the proxy on its node reaches it over a network the two share. The New
+Deployment wizard therefore asks for a domain instead of a port once a proxy runs, and a server's Domains
+card offers to close a port that still goes around the proxy.
+
+**Minecraft Java by domain.** A Minecraft client says which name it was told to connect to, so servers with
+a domain share one port (`PROXY_GAME_PORT`, default 25565, on every node that has one) and publish none of
+their own. Connecting by bare address is refused. The port is taken only while a domain needs it, and not
+while any server on that node publishes it: close it on that server's Domains card, then stop and start the
+server. Forward the port on your router for players outside the LAN. Two things to know: the server sees the
+proxy's address for every player, so **do not use IP bans** there; and an update that changes the game router
+itself disconnects players once. No other game says which name was typed: those keep a published port, and a
+domain is only a nicer way to write the address (`name:port`).
+
+Ports on the agent: `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` (default 80/443, an entry node only — set
+others while an existing proxy still holds them) and `PROXY_FORWARD_PORT` (default 8480, every node with
+a proxy). The nodes must reach one another's forwarding port over the LAN; a node behind NAT (its agent
+dials in) cannot be reached by the entry nodes, so only it can answer for its own servers, and only as an
+entry node. Routes are LAN only unless unticked; what counts as the LAN is a setting of each entry node
+(the private ranges by default). The proxy answers on IPv4 only, so give its domains an A record and no AAAA. HTTPS uses Traefik's self-signed certificate for now. Community edition
+only, and administrators only. What it does and does not trust: [security.md](security.md).
+
+The agent pulls `traefik:v3.8.0` the first time; a node without access to Docker Hub needs that image
+loaded by hand. Each routed server uses one more Docker network on its node, and so one more subnet from
+the daemon's default pools (about 30 on a stock daemon, shared with the database networks).
 - Multi-node placement is tracked as roadmap item #21.
 
 ## Putting it behind TLS (#245)
@@ -218,6 +286,29 @@ dashboard never shows a service that is always down. `deploy/monitoring.test.ts`
 queries a metric no service registers: a renamed metric would otherwise just leave a panel saying *No
 data*, and people learn to ignore that.
 
+## GPU monitoring
+
+The panel shows a node's NVIDIA GPUs — each card's utilisation, memory and temperature, live and in the
+node's history — when that node's agent can see them. It cannot by default: giving a container a GPU
+needs the NVIDIA driver and the NVIDIA Container Toolkit on the host, and with the request but no
+toolkit Docker refuses to start the agent. So it is an override, `docker-compose.gpu.yml` in both
+bundles, switched on from `.env`:
+
+```bash
+# in .env (the installer adds this when it finds a GPU and the toolkit; ";" instead of ":" on Windows)
+COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+docker compose up -d
+```
+
+`COMPOSE_FILE` is read by every `docker compose` command in the folder, so upgrades and restarts keep
+the GPU without anyone remembering a second `-f`. The override asks only for the `utility` capability —
+what `nvidia-smi` needs to read the cards. The agent runs no GPU work, and servers get no GPU from it.
+In the dev stack, add the community override by hand:
+`docker compose -f docker-compose.yml -f deploy/community/docker-compose.gpu.yml up -d node-agent`.
+A machine added with `docker run` takes `--gpus 'all,capabilities=utility'` instead (see
+[images.md](images.md#adding-a-machine)). On Windows, Docker Desktop passes GPUs through only on its
+WSL 2 backend. AMD and Intel GPUs are not reported yet.
+
 ## PostgreSQL
 
 **SQLite is the default** and the right choice for most installations: a file in the service's
@@ -241,8 +332,8 @@ BILLING_DATABASE_URL=postgresql://nexusinfra:<that value>@postgres:5432/nexusinf
 ```
 
 then `docker compose --profile postgres up -d`. An external server works the same way: point the URLs
-at it and leave the profile off. The services create their tables at start. (On the very first start
-the orchestrator may try before PostgreSQL is ready; it exits and Docker restarts it.)
+at it and leave the profile off. The `-migrate` services create the tables before the services start;
+with the profile on they wait for PostgreSQL to report healthy first.
 
 ### Moving an existing installation
 
@@ -253,10 +344,10 @@ data. With the bundle:
 ```sh
 docker compose stop orchestrator billing-bridge            # nothing may write during the copy
 docker compose --profile postgres up -d postgres
-docker compose run --rm --no-deps orchestrator \
+docker compose run --rm --no-deps orchestrator-migrate \
   node ../../scripts/sqlite-to-postgres.mjs . \
   --from file:/data/orchestrator.db --to "$ORCHESTRATOR_DATABASE_URL"
-# hosted: the same for billing-bridge, from file:/data/billing.db to $BILLING_DATABASE_URL
+# hosted: the same with billing-bridge-migrate, from file:/data/billing.db to $BILLING_DATABASE_URL
 ```
 
 Then set the `*_DATABASE_URL` values in `.env` and `docker compose --profile postgres up -d`. The
@@ -345,6 +436,25 @@ application is about 0.1% of what ships; the weight is the base images and Prism
 
 Services also report their `version` and *resolved* `edition` from `GET /health`, which is the fastest
 way to confirm a running container is what you think it is.
+
+### Updating an installation, and checking it worked (#447)
+
+An update is two things, and missing either one looks the same from the outside — "the new features
+are not there":
+
+1. **New images.** `docker compose pull && docker compose up -d`. A moving tag (`:hosted`) only moves
+   when a release is published; until then a pull fetches the release you already have.
+2. **The new compose file and `.env` settings.** A feature that needs configuration needs its variable
+   passed to the container, and the compose file of an older release does not pass variables that did
+   not exist yet. Copy the new release's `docker-compose.yml`, and compare your `.env` with its
+   `.env.example`.
+
+Then open **System** in the panel (platform administrators). It lists every part with the release it
+runs — the panel in your browser, the orchestrator, the Control Room, the Billing Bridge and every
+node's agent — warns when they disagree, and shows each optional feature as on, off or needing
+attention, with the names of the settings that control it. It never shows a value. A browser tab left
+open across an update says so itself: the panel offers a reload when the server runs a newer release
+than the page.
 
 Per-image configuration — ports, environment, volumes — is in [images.md](images.md), which is the
 reference for building a stack without the installer.

@@ -41,6 +41,15 @@ describe('prefs', () => {
     expect(getDeploymentDefaults().ram).toBe(65);
   });
 
+  it('keeps the built-in sizes a saved preference leaves out', () => {
+    // An older or hand-edited blob with one size only must not lose the others.
+    setPrefs({ deploymentDefaults: { sizes: { large: { cores: 8, ramMb: 16384 } } as never } });
+    const { sizes } = getDeploymentDefaults();
+    expect(sizes.large).toEqual({ cores: 8, ramMb: 16384 });
+    expect(sizes.small).toEqual(DEFAULT_DEPLOYMENT.sizes.small);
+    expect(getDeploymentDefaults().size).toBe('medium');
+  });
+
   it('resets deployment defaults back to the built-ins', () => {
     setDeploymentDefaults({ cpu: 90 });
     resetDeploymentDefaults();

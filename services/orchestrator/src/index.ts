@@ -2,19 +2,20 @@ import { createServer } from 'http';
 import express from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
-import { PrismaRepository } from './db.js';
-import { agentFetch, createApiRouter, resolveContainerTarget } from './api.js';
+import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive } from 'shared';
+import { PrismaRepository, assertDatabaseMigrated, useWriteAheadLog } from './db.js';
+import { agentFetch, createApiRouter } from './api.js';
 import { catchAsync, errorHandler, installProcessGuards } from './errorBoundary.js';
 import { resolveAgentUrl } from './agentUrl.js';
-import { verifyToken } from './auth.js';
-import { can, resolveRole } from './access.js';
+import { authorizeTerminal } from './terminalAuth.js';
 import { pipeSockets, toWsUrl, type DuplexSocket } from './wsProxy.js';
 import { agentLinks, authorizeLink, linkConnection, linkNodeOf } from './agentLink.js';
 import { createBillingProxyRouter } from './billingProxy.js';
 import { createBillingPlansRouter } from './billingPlans.js';
 import { createMonitoringRouter } from './monitoring.js';
-import { createConfigRouter } from './config.js';
+import { createConfigRouter, finvaultFromEnv } from './config.js';
+import { createSystemRouter } from './systemReport.js';
+import { bridgeFetch } from './bridge.js';
 import { createSftpServer, parseSftpPort } from './sftp.js';
 import { createAgentSftpFiles, createSftpAuthenticator, loadOrCreateHostKey } from './sftpBackend.js';
 import { createLoginLimiter } from './loginLimiter.js';
@@ -23,7 +24,10 @@ import { createEmailVerification, topUpProblem } from './emailVerification.js';
 import { createAccountRouter, createAuthRouter, createRequireAuth, createUserAdminRouter, requireTokenScope, requireTotpEnrolment } from './auth.js';
 import { createUserService, isTotpRequired } from './users.js';
 import { createTeamRouter } from './teams.js';
+import { createProxyRouter, createProxySync, logSyncProblems, PROXY_SYNC_EVERY_MS } from './proxyRoutes.js';
 import { createNodeRegistry } from './nodeRegistry.js';
+import { createHistoryRecorder } from './historyRecorder.js';
+import { LiveNodes, withLiveNodes } from './liveNodes.js';
 import { createLifecycle } from './lifecycle.js';
 import { createNotifier, defaultTransports } from './notifier.js';
 import { createNotificationRouter } from './notificationRoutes.js';
@@ -62,7 +66,16 @@ installProcessGuards();
 const PORT = Number(process.env.PORT) || 9200;
 const NODE_AGENT_URL = process.env.NODE_AGENT_URL || 'http://node-agent:9100';
 
-const repo = new PrismaRepository();
+await assertDatabaseMigrated();
+// Fewer disk writes on SQLite (db.ts); a database that refuses keeps working as it was.
+await useWriteAheadLog().then(
+  (mode) => mode && mode !== 'wal' && console.warn(`[orchestrator] SQLite stayed in ${mode} journal mode; WAL was refused`),
+  (err: unknown) => console.warn('[orchestrator] could not switch SQLite to WAL:', err instanceof Error ? err.message : err)
+);
+// Node heartbeats live in memory and reach the database at most once a minute
+// (liveNodes.ts); every reader goes through this wrapper to see the live values.
+const liveNodes = new LiveNodes();
+const repo = withLiveNodes(new PrismaRepository(), liveNodes);
 
 // Prometheus metrics (#246). Created first: the publishers and consumers below
 // count into it.
@@ -100,8 +113,24 @@ async function agentUrlFor(nodeId: string | null): Promise<string> {
 }
 
 const users = createUserService({ repo });
-const registry = createNodeRegistry(repo);
+const registry = createNodeRegistry(repo, liveNodes);
+// Resource history: node minutes written once a minute, samples older than
+// seven days swept hourly.
+const history = createHistoryRecorder(repo);
+setInterval(() => void history.flushNodes().catch((err) => console.error('[Orchestrator] Writing node history failed:', err)), 60_000).unref();
+setInterval(() => void history.sweep().catch(() => undefined), 60 * 60 * 1000).unref();
 const reconcile = createReconcileHandler({ repo, publish: countedPublish });
+// The built-in reverse proxy (proxyRoutes.ts), community only for now: every
+// node's proxy is handed the cluster's routes on a change, when an agent
+// starts, when a routed server starts somewhere, and every few minutes, so a
+// missed sync heals itself.
+const proxySync = createProxySync({ repo, agentUrlFor, agentFetch });
+const proxyOn = !isHosted();
+const syncProxy = () => {
+  if (proxyOn) void proxySync.syncCluster().then(logSyncProblems);
+};
+// Every few minutes the agents are asked again too, so a machine whose address changed is followed.
+if (proxyOn) setInterval(() => void proxySync.syncCluster({ refresh: true }).then(logSyncProblems), PROXY_SYNC_EVERY_MS).unref();
 // Notifications (#236): channels per account, durable deliveries, retried until
 // they land. Email is on when SMTP_URL is set.
 const transports = defaultTransports(process.env.SMTP_URL, process.env.SMTP_FROM || 'NexusInfra <nexusinfra@localhost>');
@@ -209,7 +238,7 @@ const sftpPublicPort = parseSftpPort(process.env.SFTP_PUBLIC_PORT) ?? sftpPort;
 // Confirming an address (#367) needs the same two things; without them it is not
 // offered and nothing waits on it.
 const emailVerification = createEmailVerification({ repo, panelUrl, sendMail: passwordReset.sendMail });
-app.use(catchAsync(createConfigRouter(undefined, { passwordResetByEmail: resetAvailable(passwordReset), sftpPort: sftpPublicPort, emailVerification: emailVerification.available })));
+app.use(catchAsync(createConfigRouter(undefined, { passwordResetByEmail: resetAvailable(passwordReset), sftpPort: sftpPublicPort, emailVerification: emailVerification.available, finvault: finvaultFromEnv(), billingTestTools: isHosted() && process.env.BILLING_TEST_TOOLS === 'true' })));
 app.use(catchAsync(emailVerification.publicRouter()));
 // Public, like login: somebody who forgot their password has no token.
 app.use(catchAsync(createPasswordResetRouter(passwordReset)));
@@ -235,21 +264,42 @@ app.use(catchAsync(emailVerification.accountRouter()));
 app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
-app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish })));
+app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
+// After the deployment router: its access guard answers for /deployments/:id first.
+if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync })));
 // Authenticated billing proxy → Billing Bridge (hosted edition; injects the JWT user id).
 app.use(
   catchAsync(
     createBillingProxyRouter({
       emailOf: async (userId) => (await repo.getUser(userId))?.email ?? null,
       topUpProblem: async (userId) => topUpProblem(await repo.getUser(userId), emailVerification.available),
+      canScan: Boolean(finvaultFromEnv()?.payee),
     })
   )
 );
 // Plans a customer picks from, and the provider's view of accounts (#369). Hosted only:
 // in community there is no bridge to ask, and no reason for the routes to exist.
-if (isHosted()) app.use(catchAsync(createBillingPlansRouter({ repo })));
+// TEMPORARY test tools (#439) for the hosted billing — never on a real installation.
+const billingTestTools = isHosted() && process.env.BILLING_TEST_TOOLS === 'true';
+if (billingTestTools) console.warn('[Orchestrator] TEST TOOLS ARE ON (BILLING_TEST_TOOLS=true): administrators can move billing time forward and change an account\'s rate. Never on a real installation.');
+if (isHosted()) app.use(catchAsync(createBillingPlansRouter({ repo, testTools: billingTestTools })));
 // Surfaces the Control Room's live service/node monitoring to the dashboard (#157).
 app.use(catchAsync(createMonitoringRouter()));
+// The System page (#447): versions side by side, and which optional features are on.
+app.use(
+  catchAsync(
+    createSystemRouter({
+      self: buildInfo(),
+      env: process.env,
+      hosted: isHosted(),
+      listNodes: () => repo.listNodes(),
+      agentUrlFor,
+      agentFetch,
+      bridgeFetch,
+      controlRoomUrl: process.env.CONTROL_ROOM_URL || 'http://control-room:9000',
+    })
+  )
+);
 // Last: turns anything the routes threw into a 500 for that caller only (#294).
 app.use(errorHandler);
 
@@ -305,43 +355,21 @@ server.on('upgrade', async (req, socket, head) => {
   const match = /^\/deployments\/([^/]+)\/terminal$/.exec(url.pathname);
   if (!match) return socket.destroy();
 
-  // Authentication: the JWT rides as a query param (browsers can't set WS
-  // headers on the handshake).
-  //
-  // Only a JWT. An API token (#228) is not accepted here and is not meant to be:
-  // this opens an interactive root shell, the method-based scope rule would read
-  // the upgrade as a safe GET, and a script has `POST /exec` for the thing it
-  // actually needs.
-  const token = url.searchParams.get('token');
-  if (!token) return socket.destroy();
-  let principal;
+  // The JWT rides as a query param (browsers can't set WS headers on the
+  // handshake). Token, live session, second factor and console access on this
+  // server are all checked in terminalAuth.ts; any failure closes the socket
+  // without saying why.
+  let allowed;
   try {
-    principal = verifyToken(token);
+    allowed = await authorizeTerminal({ repo, totpRequired: isTotpRequired }, url.searchParams.get('token'), match[1]);
   } catch {
-    return socket.destroy();
+    allowed = null;
   }
-
-  // A second factor, where the installation requires one (#229). This is the
-  // most dangerous surface in the panel — a root shell — so it is not a place to
-  // honour a token minted before the code was ever asked for.
-  if (isTotpRequired() && principal.mfa !== true) return socket.destroy();
-
-  const detail = await repo.getDeployment(match[1]);
-  const target = resolveContainerTarget(detail);
-  if (target.status !== 200) return socket.destroy();
-
-  // Authorization: this opens a root shell inside the container, so holding a
-  // valid token is not enough — the caller needs console access on *this*
-  // server. Every failure closes the socket without saying why.
-  const caller = await repo.getUser(principal.id);
-  const share = caller ? await repo.getSubuserFor(detail!.id, caller.email) : null;
-  const grant = share?.status === 'active' && share.userId === principal.id ? share : null;
-  const membership = detail!.teamId ? await repo.getTeamMember(detail!.teamId, principal.id) : null;
-  const role = resolveRole({ principal, ownerId: detail!.userId, teamId: detail!.teamId, grant, membership });
-  if (!can(role, 'console.connect')) return socket.destroy();
+  if (!allowed) return socket.destroy();
+  const { detail, containerId } = allowed;
 
   // Dial the agent that actually owns this deployment (#171).
-  const agentUrl = await agentUrlFor(detail!.nodeId);
+  const agentUrl = await agentUrlFor(detail.nodeId);
   const cols = url.searchParams.get('cols') ?? '80';
   const rows = url.searchParams.get('rows') ?? '24';
   wss.handleUpgrade(req, socket, head, (clientWs) => {
@@ -353,12 +381,16 @@ server.on('upgrade', async (req, socket, head) => {
     const linkedNode = linkNodeOf(agentUrl);
     const createConnection = linkedNode !== null ? linkConnection(agentLinks, linkedNode) : undefined;
     if (createConnection === null) return clientWs.close(1011, 'node has no agent link');
-    const upstream = new WebSocket(`${toWsUrl(agentUrl)}/terminal/${target.containerId}?cols=${cols}&rows=${rows}`, {
+    const upstream = new WebSocket(`${toWsUrl(agentUrl)}/terminal/${containerId}?cols=${cols}&rows=${rows}`, {
       headers: { [INTERNAL_TOKEN_HEADER]: getInternalToken() },
       ...(createConnection ? { createConnection: createConnection as unknown as typeof import('net').createConnection } : {}),
     });
     upstream.on('open', () => pipeSockets(toDuplex(clientWs), toDuplex(upstream)));
     upstream.on('error', () => clientWs.close());
+    // An idle shell sends nothing; a proxy in front (Cloudflare: 100 s) would close
+    // it as idle. A WebSocket ping is invisible to the terminal (shared/src/keepAlive.ts).
+    const stopKeepAlive = keepAlive(() => clientWs.ping());
+    clientWs.on('close', stopKeepAlive);
   });
 });
 
@@ -437,6 +469,8 @@ async function start() {
       'nexusinfra.orchestrator',
       [
         'monitoring.heartbeat.node.#',
+        // Each node's per-minute summary of its servers (resource history).
+        'monitoring.stats.node.#',
         'infra.server.started',
         'infra.server.stopped',
         'infra.server.crashed',
@@ -452,9 +486,18 @@ async function start() {
       ],
       async (envelope: EventEnvelope) => {
         if (envelope.event.type === 'heartbeat.node') {
+          history.recordNodeBeat(envelope);
           await registry.handleHeartbeat(envelope);
+        } else if (envelope.event.type === 'stats.servers') {
+          await history.recordServerStats(envelope);
         } else if (envelope.event.type === 'node.inventory') {
           await reconcile(envelope);
+          // An agent that just started knows no routes, and may have other ports; hand it them.
+          if (proxyOn) {
+            const { nodeId } = readPayload(envelope.event) as { nodeId?: unknown };
+            if (typeof nodeId === 'string') proxySync.forget(nodeId);
+            syncProxy();
+          }
         } else if (envelope.event.type === 'billing.server.suspend') {
           await suspend(readPayload(envelope.event) as unknown as SuspendPayload);
         } else if (envelope.event.type === 'billing.credit.low') {
@@ -465,6 +508,12 @@ async function start() {
         } else {
           reports.inc({ type: envelope.event.type });
           await lifecycle.handleReport(envelope);
+          // A routed server that started somewhere new (moved, or placed late):
+          // its node serves it now, and the entry nodes send there.
+          if (proxyOn && envelope.event.type === 'server.started') {
+            const { deploymentId } = readPayload(envelope.event) as { deploymentId?: unknown };
+            if (typeof deploymentId === 'string' && (await repo.listProxyRoutes(deploymentId)).length) syncProxy();
+          }
         }
       }
     );

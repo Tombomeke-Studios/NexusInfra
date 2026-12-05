@@ -88,7 +88,7 @@ fi
   echo "BILLING_WALLET_ID=${BILLING_WALLET_ID:-nexusinfra}"
   echo "ORCHESTRATOR_URL=http://127.0.0.1:9200"
   echo "FINVAULT_MESSAGE_KEY=${FINVAULT_MESSAGE_KEY:-}"
-  echo "DATABASE_PUBLIC_HOST=${DATABASE_PUBLIC_HOST:-localhost}"
+  echo "DATABASE_EXPOSE_ADDRESS=${DATABASE_EXPOSE_ADDRESS:-}"
   # The orchestrator is reachable only through this container's nginx, which
   # sets X-Forwarded-For (#401). Set 2 with your own reverse proxy in front.
   echo "TRUST_PROXY=${TRUST_PROXY:-1}"

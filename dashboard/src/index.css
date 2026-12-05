@@ -32,6 +32,10 @@
   --color-success: #15803d;
   --color-success-soft: #dcfce7;
   --color-warning: #b45309;
+  /* Chart series (resource history): validated as a pair for colour-vision
+     deficiency and contrast against the surface, in each theme. Not status colours. */
+  --chart-series-1: #4f46e5;
+  --chart-series-2: #d9590f;
   --color-warning-soft: #fef3c7;
   --color-danger: #c42121;
   --color-danger-hover: #b91c1c;
@@ -98,6 +102,8 @@
   --color-success: #4ade80;
   --color-success-soft: rgba(34, 197, 94, 0.16);
   --color-warning: #fbbf24;
+  --chart-series-1: #818cf8;
+  --chart-series-2: #f47230;
   --color-warning-soft: rgba(245, 158, 11, 0.16);
   --color-danger: #f87171;
   --color-danger-hover: #ef4444;

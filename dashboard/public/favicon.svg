@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- The app bar's hexagon (IconHexagon), in the brand colour of each theme. -->
+  <style>
+    path { fill: #4f46e5; fill-opacity: .18; stroke: #4f46e5; }
+    @media (prefers-color-scheme: dark) { path { fill: #818cf8; stroke: #818cf8; } }
+  </style>
+  <path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7L12 2.5Z" stroke-width="2.25" stroke-linejoin="round" />
+</svg>

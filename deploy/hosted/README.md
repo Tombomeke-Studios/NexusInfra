@@ -29,6 +29,11 @@ Everything else — nodes, deployments, sharing, teams — behaves identically.
 The Files tab shows each customer the user name to use; the password is their account password or an
 API token.
 
+**GPU monitoring** — with an NVIDIA GPU and the NVIDIA Container Toolkit on this machine, add
+`COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml` to `.env` (the installer does it when it finds
+both) and the panel shows the GPU. Without the toolkit leave it off: Docker would refuse to start the
+Node Agent. See [GPU monitoring](https://github.com/Tombomeke-Studios/NexusInfra/blob/main/docs/deployment.md#gpu-monitoring).
+
 ## Database
 
 SQLite by default (one file per service, in its volume). For PostgreSQL, set `POSTGRES_PASSWORD`,

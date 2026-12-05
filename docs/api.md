@@ -92,7 +92,7 @@ Runtime config the dashboard reads before login to decide whether billing UI ren
 Contains no sensitive data.
 
 ```json
-{ "edition": "community", "passwordResetByEmail": false, "sftpPort": 2022, "emailVerification": false, "features": ["agent-link"] }
+{ "edition": "community", "passwordResetByEmail": false, "sftpPort": 2022, "emailVerification": false, "features": ["agent-link"], "version": "0.5.0" }
 ```
 
 `features` lists what this control plane supports beyond the basics, so a client can ask instead of
@@ -104,6 +104,8 @@ guessing from a version: `agent-link` means nodes behind NAT may connect outboun
 `SMTP_URL` *and* `PANEL_URL` set; a yes/no, never the mail setup behind it.
 `sftpPort` is the port to connect to for SFTP (#235) — `SFTP_PUBLIC_PORT`, else `SFTP_PORT` — or `null`
 when SFTP is off.
+`version` is the release the orchestrator runs (#447) — the same as `/health` says. The panel reads it
+again when a tab comes back and every five minutes, and offers a reload when it differs from its own.
 
 ### `POST /auth/password-reset`  *(public)*
 
@@ -281,6 +283,33 @@ Other rules worth stating:
 - **The interactive terminal WebSocket does not accept API tokens** — it opens a root shell, the
   handshake is a `GET`, and a script that needs to run a command has `POST /deployments/:id/exec`.
 
+### `GET /admin/system`  *(platform administrators)*
+
+What each part of the installation runs and which optional features are on (#447). `403` for anyone
+else, and for an API token without the `admin` scope.
+
+```json
+{
+  "components": [
+    { "service": "orchestrator", "label": "Orchestrator", "reachable": true, "version": "0.5.0", "edition": "hosted" },
+    { "service": "node-agent", "nodeId": "…", "label": "Node agent · alpha", "reachable": false, "version": null, "edition": null, "problem": "no answer within 2 s" }
+  ],
+  "versionProblem": "Not everything runs the same version: …",
+  "features": [
+    { "id": "qr-topup", "label": "Top up by QR code", "state": "off", "summary": "…", "variables": ["FINVAULT_MERCHANT_NAME", "FINVAULT_MERCHANT_IBAN"] }
+  ]
+}
+```
+
+- `components`: the orchestrator itself, the Control Room, the Billing Bridge (hosted) and every node's
+  agent, each asked for its `/health` with a 2-second limit. A part that does not answer is a row with a
+  `problem`, never an error for the whole report.
+- `versionProblem`: set when parts that answered report different releases (development builds are not
+  compared), naming who runs what.
+- `features`: `state` is `on`, `off` or `warning` — a warning is an insecure default (`JWT_SECRET` unset,
+  the built-in `INTERNAL_API_TOKEN`, plaintext FinVault events) or a feature on that should not be
+  (billing test tools). `variables` are **names**; no value is ever returned.
+
 ### `GET /users` · `POST /users`  *(platform administrators)*
 
 List accounts, and create one — the way people get access in the community edition. `POST` takes
@@ -317,7 +346,41 @@ where a newline is a way to add lines of your own. The rules apply to what was t
 still means the default, which is how an optional password (default `""`) stays optional.
 
 An egg may carry `query: { protocol, port }` (#382) — how to ask a running server of that kind for its
-players and version, on which **container** port. See `GET /deployments/:id/query`.
+players and version, on which **container** port. See `GET /deployments/:id/query`. Without `ports`, a game gets its standard ports, or free ones from the node's range when those are not allowed or taken.
+
+### `GET /apps`
+
+The app catalogue the New Deployment wizard offers besides game servers: the two website kinds
+(`static-site`, `php-site`), popular self-hosted apps, and databases on their own port. Each entry has
+`id`, `name`, `kind` (`website`/`app`), `category` (`web`/`tools`/`database`/`admin`), `logo`,
+`description`, `image`, `port` (the container's), `database` (`{ engines, required }` or `null`),
+`versions` and `defaultTag`. The recipe itself — variables, data directories, generated secrets —
+stays on the server.
+
+`versions` are **looked up, not typed** (`imageVersions.ts`): the tags the image has on Docker Hub,
+less the release lines endoflife.date says have reached their end of life, newest first. Each is
+`{ version, tag, support, eol }`, where `support` is `active`, `security` (fixes for security only) or
+`unknown` (nobody tracks that software). `defaultTag` is the newest line still in active support —
+not always the newest: MySQL's newest innovation release can already be on security fixes only.
+Cached 12 hours; without a route out, the catalogue's baked versions are served (retried after 10
+minutes). Like Minecraft's versions they are **suggestions**: any tag is accepted at creation.
+
+### `GET /images/search?q=<text>[&community=true]`
+
+Images on Docker Hub, for when the catalogue has nothing (`imageSearch.ts`). The orchestrator asks, never
+the browser. `q` is 2–100 characters of letters, digits, spaces and `. _ - /`; anything else is `400`
+before Docker Hub is asked. Answers `{ reachable, results }`, each result
+`{ name, description, source, stars, pulls }`: `name` is what to pull (`nginx`, `grafana/grafana`),
+`source` is who stands behind it — `official` (Docker's own), `verified` (a verified publisher),
+`open-source` (a project Docker sponsors) or `community` (anybody). **Community images are left out
+unless `community=true`.** `reachable: false` means Docker Hub could not be asked — not that nothing
+matched. Cached 10 minutes per search; an unreachable Docker Hub is asked again after a minute.
+
+### `GET /images/tags?repo=<repository>`
+
+A Docker Hub image's tags, newest-updated first with `latest` at the top when it exists, at most 30:
+`{ reachable, tags }`. `repo` is `nginx` or `org/name` — no registry, no tag (`400` otherwise).
+Cached an hour. Images on another registry have no tag list here; the wizard asks for the tag instead.
 
 ### `POST /deployments`
 
@@ -361,6 +424,26 @@ dropped rather than passed through as arbitrary container environment, missing o
 default, and the egg's `fixedEnv` (such as Minecraft's `EULA=TRUE`) is applied last. `ports` is still
 honoured, as the host-side override. `400` for an unknown egg or an invalid answer, with the message
 naming the field as the person saw it ("Player slots must be a whole number").
+
+**From the app catalogue:** send `appId`, and optionally `appVersion` (any image tag; default the
+catalogue's newest baked version), `hostPort` (a number, `none` to publish nothing — for a server reached by a domain, also accepted with `eggId` for Minecraft Java — or `auto` from the node's port range — the
+default) and `database: { engine }`. As with an egg, the entry decides the image, the container port,
+the data directories and the variables, and `dockerImage`/`env` are ignored. `400` for an unknown app,
+a version that is not an image tag, an engine the app cannot use, or a `database` without an `appId`.
+
+With a database — asked for, or because the app needs one (WordPress, Ghost) — the server is created
+`pending`, and its database is made **before its first start**, after the response: pulling a database
+image can take longer than a proxy waits. The app's own variables name it (`WORDPRESS_DB_HOST`, …; the
+PHP website gets `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). If it cannot be made the
+server is marked `failed`, with the reason in its events, and never started. Counts against the plan's
+database quota like any other (hosted).
+
+**Ports other containers hold:** the node is asked which host ports its other containers publish
+(another compose stack, a reverse proxy). A port one of them holds is refused with `409`, naming the
+container ("port 8000 is already used by earshot-api-1 (not managed by NexusInfra) on this node"), and
+`auto` steps over it. The same check runs when a server's ports are edited and before it starts. A node
+that cannot answer leaves only the panel's own allocations to check, as before; a port held by a plain
+process rather than a container is still found only at start.
 
 **Keeping data across restarts (#324):** the agent removes a container on every stop, so a server's
 data lives in **named volumes owned by the deployment** instead of in the container. Three sources
@@ -568,7 +651,8 @@ for one port cannot both succeed. A clash answers `409` naming the holder: *"por
 used by survival on this node"*. Checked on create, on a `ports` edit (`PATCH /deployments/:id`),
 on first placement, and on the target of a migration; released on delete.
 
-A node may have a **port range**. Then explicit ports must lie inside it (`400` otherwise), and a
+A node may have a **port range**. Then new explicit ports must lie inside it (`400` otherwise) — a port
+a server already holds there stays its own, even outside a range set after it took it — and a
 host port written as **`auto`** — `{ "ports": { "auto": "25565" } }` — takes the lowest free port in
 the range (`409` when the range is full). Without a range, any free port may be named and `auto` is
 refused.
@@ -613,7 +697,7 @@ deployment is not running. The browser consumes it with a streaming `fetch` (so 
 ### `GET /deployments/:id/stats`
 
 Server-Sent Events stream of the running container's resource stats — one `data:` line per sample, a
-JSON object `{ cpuPercent, memUsedMb, memLimitMb, memPercent, rxKb, txKb }` derived from `docker stats`.
+JSON object `{ cpuPercent, onlineCpus, cpuLimitCores, memUsedMb, memLimitMb, memLimited, memPercent, rxKb, txKb }` derived from `docker stats`. `cpuPercent` is per core, as `docker stats` shows it (two busy cores is 200); `onlineCpus` is the **machine's** core count, because Docker reports the host. The server's own caps come from its container settings: `cpuLimitCores` (null = no CPU limit) and `memLimited` (false = `memLimitMb` is only the node's RAM, not a limit). Both are left out when the agent could not read the container's settings.
 Proxied from the owning Node Agent's internal `/stats/:containerId`. `404` if unknown, `409` if the
 deployment is not running. Consumed with the same streaming `fetch` as logs.
 
@@ -658,19 +742,68 @@ panel's login.
 Run a one-shot shell command in the running container (#68) — body `{ command }`, executed as `sh -c`.
 Returns `{ stdout, stderr, exitCode }`. Proxied to the owning Node Agent's internal `/exec/:containerId`.
 `404` if unknown, `409` if not running, `400` on an empty command or exec failure. Each call is a fresh
-shell (stateless — a `cd` doesn't persist); a full interactive PTY is a later slice (#71).
+shell (stateless — a `cd` doesn't persist); the interactive shell is the terminal WebSocket (#71).
 
-### Managed databases  *(running deployment)*
+### `POST /deployments/:id/console`  *(running deployment)*
+
+Type one line into the server process's own console — its stdin, the way the server's terminal would
+— body `{ line }`. This is how a game command reaches the game (`op someone`, `say …`); `/exec` runs a
+shell instead. Returns `{ sent: true }`; the server's answer arrives in the log stream. Needs the same
+permission as `/exec`. `400` on an empty line, more than 1000 characters, or a line break or other
+control character (one request, one line). `409` with `code: "no-stdin"` for a server whose container
+was created before console input existed — stop and start it once. `404`/`409` as above when unknown
+or not running. Proxied to the owning Node Agent's internal `/console/:containerId`.
+
+The log and stats streams send an SSE comment (`: keep-alive`) every 25 s and the terminal a WebSocket
+ping, so a proxy in front (Cloudflare closes idle connections after 100 s) does not end them on a
+quiet server.
+
+### Managed databases
 
 Each database is its own engine container the owning Node Agent starts, with credentials the Orchestrator
-generates and records (#109). `404` if the deployment is unknown, `409` if it is not running, `400` on a
-bad engine, `502` if provisioning on the agent fails.
+generates and records (#109). It sits on a network it shares with its server only (#490): `host` is its
+name there and `port` the engine's port, which is how the server connects. `lanHost`/`lanPort` are set
+only when a platform administrator also exposed it on the node's LAN address. `404` if the deployment is
+unknown, `409` if it is on no node (it need not be running: the server joins the database's network on
+its next start), `400` on a bad engine, `403` for `expose` from anyone but a platform
+administrator, `502` if provisioning on the agent fails (including a node without
+`DATABASE_EXPOSE_ADDRESS` asked to expose one).
 
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/databases` | List the server's databases |
-| `POST /deployments/:id/databases` | Provision one — body `{ engine: 'mysql'\|'mariadb'\|'postgres' }` → `201` with `{ name, username, password, host, port, … }` |
+| `POST /deployments/:id/databases` | Provision one — body `{ engine: 'mysql'\|'mariadb'\|'postgres', expose?: true }` → `201` with `{ name, username, password, host, port, lanHost, lanPort, … }` |
 | `DELETE /deployments/:id/databases/:dbId` | Stop + remove the database container and drop the record → `204` |
+
+### Reverse proxy  *(platform administrators · community edition)*
+
+The proxy is cluster-wide. Each node has a **role**: `off`, `entry` (its Traefik takes the web traffic
+for every domain in the cluster on ports 80/443) or `internal` (its Traefik only serves its own servers
+to the entry nodes, on its forwarding port). A **route** sends a domain to one of a server's container
+ports: an entry node reaches a server on its own node over a network only the proxy and that server
+share — the port need not be published — and a server on another node through that node's proxy, at
+the node's **address**, on its forwarding port, with the domain kept. Point the domain's DNS at an entry
+node; it does not change when the server moves. HTTPS answers with Traefik's own self-signed
+certificate until certificates exist. Every route below is administrators only (`403` otherwise; `404`
+as usual for someone without access to the server). The hosted edition does not have these routes.
+
+Every change is handed to every node with a proxy at once, and the answer carries how that went:
+`sync: { ok, nodes: [{ id, name, ok, error? }] }` — one entry per node told (none when no node has a
+proxy). A node that failed keeps the saved setting and is told again within five minutes, when its
+agent starts, and when a routed server starts somewhere.
+
+| Method + path | Purpose |
+|---|---|
+| `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, node: { id, name } \| null, entryNodeIds, problem }] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain |
+| `GET /nodes/:id/proxy` | `{ role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, routes: [{ …route, serverName }], entryNodes: [{ id, name, address }], agent }` — `routes` are those of servers on this node; `agent` is `{ reachable: true, status: { running, role, ports, routes, configuredPorts: { http, https, forward }, hostAddress, problem } }` or `{ reachable: false, error }`. `address` is the typed override (or `null`); `effectiveAddress` is `{ address, source: 'set' \| 'agent-link' \| 'machine' }` or `null` — the typed one, else the IP in the agent URL, else the one the agent found on the machine (its `GET /proxy` reports `hostAddress`), worked out again on every call |
+| `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` overrides the detected address with the node's own LAN IP (not `0.0.0.0`); `null` goes back to detecting it. No address is needed to set a role; two nodes cannot share a typed one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
+| `GET /deployments/:id/routes` | `{ routes: [{ …route, game, gamePortProblem }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
+| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already; `400` for a game's own port, except Minecraft Java's, which players then join by that name (a game's other ports are fine). A route is kept whether or not anything can answer for it yet |
+| `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
+
+A LAN-only route answers only connections **from** an address in the entry node's LAN ranges (the
+address the connection comes from, never a forwarded header); anything else gets `403`. A node's
+forwarding port answers only the entry nodes' addresses. A domain with no route gets `404` from the proxy.
 
 ### Backups  *(running deployment)*
 
@@ -700,7 +833,28 @@ it is not running, `502` if the node operation fails.
 The node caches its measurement for a minute: Docker walks every volume to take it. Nothing here
 limits anything — enforcing a cap is #278.
 
+### Resource history
+
+| Method & path | Who | Answer |
+|---|---|---|
+| `GET /deployments/:id/history?range=` | anyone with `server.stats` (as the live stats) | The server's CPU, memory and network over the range |
+| `GET /nodes/:id/history?range=` | platform administrators | The node's CPU, memory, disk and GPU over the range |
+
+`range` is `1h` (default), `3h`, `24h` or `7d`; anything else is `400`. Samples are stored per minute and
+kept for seven days. The answer is `{ range, bucketMinutes, from, to, points }`: one point per bucket that
+has data — 1 minute for `1h`/`3h`, 5 for `24h`, 30 for `7d` — each the average of its minutes. A bucket
+with no point is time nobody measured (the node was offline, the server stopped), and is a gap, never a zero.
+
+A server point: `{ at, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKbps, txKbps }` — `cpuPercent` is
+per core (as `docker stats`), and `cpuCores`/`memLimitMb` are what it is measured against: the server's
+own caps, or the machine's where it has none. A node point: `{ at, cpuPercent, cpuCores, ramUsedMb,
+ramTotalMb, diskUsedGb, diskTotalGb, gpuPercent, gpuMemUsedMb, gpuMemTotalMb }`, `cpuPercent` being a share of
+the whole machine; an unknown disk is `null`. The GPU figures cover all of the node's cards together — the
+average utilisation and the memory added up — and are `null` where the node reported no GPU.
+
 ### `GET /deployments/:id/query` — players and server status (#382)
+
+A Minecraft server that publishes no port but has a domain is asked over the proxy's network.
 
 What the game itself says, asked by the node it runs on (`server.view`). Always `200`:
 
@@ -758,15 +912,19 @@ recreate keeps the server's data, which lives in its volumes (#324), and it stay
 
 ### Schedules
 
-Recurring tasks the Orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week, UTC);
-actions are `restart`, `backup` (#111) or `update` — pull the image afresh and recreate a running server
-from it (#239). The scheduler polls once a minute. `404` if the deployment/schedule
-is unknown, `400` on a bad cron or action.
+Recurring tasks the Orchestrator runs on a 5-field cron (minute hour day-of-month month day-of-week),
+read on the wall clock of the schedule's `timezone` — an IANA name such as `Europe/Brussels`, `UTC`
+when none is given and for every schedule made before the field existed — so `0 4 * * *` stays 04:00
+there across daylight saving time. When the clocks go back and a time happens twice, the schedule runs
+once; when they go forward and a time is skipped, so is the schedule that day. Actions are `restart`,
+`backup` (#111) or `update` — pull the image afresh and recreate a running server from it (#239). The
+scheduler polls once a minute. `404` if the deployment/schedule is unknown, `400` on a bad cron,
+action or time zone.
 
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/schedules` | List the server's schedules |
-| `POST /deployments/:id/schedules` | Create one — body `{ name, cron, action }` → `201` |
+| `POST /deployments/:id/schedules` | Create one — body `{ name, cron, action, timezone? }` → `201` |
 | `PATCH /deployments/:id/schedules/:sid` | Update fields (e.g. `{ enabled: false }` to pause) |
 | `POST /deployments/:id/schedules/:sid/run` | Run the schedule's action immediately |
 | `DELETE /deployments/:id/schedules/:sid` | Remove the schedule → `204` |
@@ -880,6 +1038,18 @@ Each carries `connection` (`direct | outbound`, #416); an outbound node also car
 agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
 whether it can be controlled.
 
+A node whose agent can see NVIDIA GPUs (see [GPU monitoring](deployment.md#gpu-monitoring)) also carries
+`gpus`: `[{ index, name, utilPercent?, memUsedMb?, memTotalMb?, temperatureC? }]`, one entry per card,
+ordered by index, from its latest heartbeat. A figure the driver cannot report is absent, never `0`; a node
+without a GPU it can see has no `gpus` field. The list is live only — it is not stored, so right after an
+orchestrator restart it appears with the node's next beat (within 5 s). What an agent reports is checked
+first: at most 16 cards, names of plain text up to 128 characters, figures finite and in range.
+
+Every signed-in account may call it, but only a platform administrator — for an API token, one with the
+`admin` scope — sees the whole node. Everyone else gets the member view: the same list without
+`ipAddress`, `agentUrl`, `connection` and `linked`. Name, location, resources (`gpus` included), `health`,
+`maintenance`, the port range and `capacity` stay, since creating and resizing a server read them.
+
 ### `POST /nodes`
 
 Register (or relabel) a node's metadata (#113) — body `{ id?, name?, location?, agentUrl?, connection? }`. `agentUrl`
@@ -927,20 +1097,26 @@ reachable: false }` so the panel can show it as down rather than erroring.
 
 | Route | Purpose |
 |---|---|
-| `GET /teams` | Teams the caller owns or belongs to |
+| `GET /teams` | Teams the caller owns or belongs to, each with `memberCount`, `serverCount` and `yourRole` (`owner`, or the server role the caller's membership gives) |
 | `POST /teams` | Create a team — body `{ name }` → `201`, caller becomes its owner |
-| `GET /teams/:id` | The team with its members |
+| `GET /teams/:id` | The team with its `members` and `servers` (`{ id, name, status, ownerId }`, newest first) |
+| `PATCH /teams/:id` | Rename it — body `{ name }`; team owner only |
 | `DELETE /teams/:id` | Delete it → `204`; its servers are **detached, not deleted** |
 | `POST /teams/:id/members` | Add someone — body `{ email, role }` → `201` |
 | `PATCH /teams/:id/members/:userId` | Change a member's role — body `{ role }` |
 | `DELETE /teams/:id/members/:userId` | Remove a member, or yourself to leave → `204` |
 | `PATCH /deployments/:id/team` | Share a server with a team, or detach — body `{ teamId }` (`null` detaches) |
 
-`role` ∈ `viewer | operator | admin`, as for a per-server share. A team the caller doesn't belong to
+`role` ∈ `viewer | operator | admin`, as for a per-server share; the team's owner has `admin` on every
+server in the team. A team the caller doesn't belong to
 answers `404`. Only the team owner may add, re-role or remove others (`403` otherwise); anyone may
 remove themselves. Adding an address with no account yet is `404` — team membership needs a real
 account, since it grants access to every server the team holds. Attaching a server requires
 owner-level permission on it and membership of the target team.
+
+A team name is trimmed and must be 1–64 characters with no control or bidi-override characters
+(`400` otherwise), on create and rename alike. Every member sees the team's server list — their
+membership already gives them a role on each of those servers.
 
 ### Billing proxy (authenticated) — hosted edition
 
@@ -948,9 +1124,16 @@ The dashboard's Billing page (#149) talks only to the Orchestrator, which proxie
 and **injects the caller's authenticated userId** from the JWT (the client never sends a user id):
 
 - `GET /billing/wallet` · `GET /billing/usage` · `GET /billing/standing` · `GET /billing/ledger` · `GET /billing/plan`
-- `POST /billing/topup` — body `{ amount }`. The Orchestrator adds the signed-in account's own email
-  address as the payer; an address in the body is ignored (#351). `409` if the account has none; `403`
-  while the address is unconfirmed, where the installation confirms addresses (#367).
+- `POST /billing/topup` — body `{ amount, finvaultEmail?, payWith? }` (#445). How it is paid:
+  - nothing extra — a payment request in the FinVault account with the signed-in account's own address (#351);
+  - `finvaultEmail` — a payment request in the FinVault account with that address instead (`400` if it is
+    not an email address). The old `email` field is ignored;
+  - `payWith: "qr"` — **scan-only**: no address is sent and the request is in nobody's inbox; it is paid by
+    scanning the top-up's QR. `409` when no payee is configured, since there would be nothing to scan.
+
+  Every request names the account its credit is for. `409` if the account has no address; `403` while it is
+  unconfirmed, where the installation confirms addresses (#367) — except for a scan-only top-up, which sends
+  no address anywhere.
 
 Without an authenticated user these routes answer `401`.
 
@@ -1051,12 +1234,14 @@ by the Orchestrator; the bridge only checks the internal token (#372).
 
 ### `POST /billing/:userId/topup`
 
-Start a credit top-up funded via FinVault — body `{ amount, email, currency? }`. `email` is the
-FinVault account that is asked to pay (#351). Records a **pending** ledger entry and emits
-`payment.request` to FinVault; credit is added only on `payment.confirmed`. `202` with
-`{ status: "pending", reference, entry, payerEmail }`.
+Start a credit top-up funded via FinVault — body `{ amount, email?, account?, currency? }`. `email` is
+the FinVault account that is asked to pay (#351); without it the top-up is **scan-only** (#445) and
+`payment.request` carries no `customerEmail`. `account` is the NexusInfra account the credit is for,
+named in the request's description so a payer sees whose credit they buy. Records a **pending** ledger
+entry (with `payerEmail`, or `null` for scan-only) and emits `payment.request` to FinVault; credit is
+added only on `payment.confirmed`. `202` with `{ status: "pending", reference, entry, payerEmail }`.
 
-- `400` on a non-positive amount or a missing email.
+- `400` on a non-positive amount or an `email` that is not an address.
 - `409` when the account already has three top-ups waiting in FinVault.
 - `503` when the request could not be handed to the broker — the entry is marked failed at once, since
   FinVault will never see it.
@@ -1102,11 +1287,12 @@ truth. Summary:
 
 | Event type | Direction | Notes |
 |---|---|---|
-| `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block |
+| `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block every 5 s (CPU, RAM, disk, and `gpus` — each NVIDIA card's name, utilisation, VRAM and temperature — only when the node has any) |
+| `stats.servers` | node-agent → orchestrator | `{ nodeId, minute, servers: [{ deploymentId, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKb, txKb }] }` — one minute of every running server on the node, averaged from a reading every 10 s; non-persistent. Rows for servers not placed on that node are dropped |
 | `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle |
 | `deployment.created` / `deployment.failed` | orchestrator → bus | audit; `deployment.created` also carries `resourceLimits` for billing tracking |
 | `deployment.updated` | orchestrator → billing-bridge | a server was resized; carries the new `resourceLimits`, which later runtime is charged at (#364) |
-| `payment.request` | billing-bridge → FinVault | credit top-up charge; FinVault's `payment.request` shape plus `customerEmail`, which names the payer (#351) |
+| `payment.request` | billing-bridge → FinVault | credit top-up charge; FinVault's `payment.request` shape plus `customerEmail`, which names the payer (#351) — absent for a scan-only top-up (#445) |
 | `payment.confirmed` / `payment.failed` | FinVault → billing-bridge | consumed to add / mark-failed a top-up's credit |
 | `billing.server.suspend` | billing-bridge → orchestrator | stop a user's servers when credit is exhausted (hosted; NexusInfra-only key) |
 | `billing.credit.low` | billing-bridge → orchestrator | `{ userId, hoursLeft, available, currency }` — the account's credit lasts less than `LOW_CREDIT_HOURS`; sent once per dip (hosted; NexusInfra-only key, #379) |

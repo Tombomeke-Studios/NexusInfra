@@ -14,6 +14,7 @@ import {
   type GameStatus,
   type QueryProtocol,
 } from './query.js';
+import { isDeploymentId } from './volumes.js';
 
 // Asking a game server how it is doing (#382) — the sockets.
 //
@@ -177,6 +178,8 @@ export interface QueryRouterDeps {
   host: () => Promise<string>;
   probes?: Record<QueryProtocol, Probe>;
   timeoutMs?: number;
+  /** Asks a server that publishes no port, over the proxy's network (runtime.queryThroughProxy). */
+  throughProxy?: (deploymentId: string, containerPort: number) => Promise<unknown>;
 }
 
 export function createQueryRouter(deps: QueryRouterDeps): Router {
@@ -190,6 +193,18 @@ export function createQueryRouter(deps: QueryRouterDeps): Router {
     if (!isQueryProtocol(protocol)) return res.status(400).json({ error: 'protocol must be minecraft, bedrock or a2s' });
     const port = Number(req.query.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return res.status(400).json({ error: 'port must be 1-65535' });
+
+    // With `deployment`, the port is the container's own and the server publishes none.
+    const deployment = req.query.deployment;
+    if (deployment !== undefined) {
+      if (typeof deployment !== 'string' || !isDeploymentId(deployment) || protocol !== 'minecraft') return res.status(400).json({ error: 'deployment must be a Minecraft server' });
+      try {
+        const answer = await deps.throughProxy?.(deployment, port);
+        return answer ? res.json(answer) : res.status(409).json({ error: 'no proxy on this node reaches that server' });
+      } catch (err) {
+        return res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    }
 
     try {
       const { status, latencyMs } = await probes[protocol](await deps.host(), port, timeoutMs);

@@ -1,4 +1,4 @@
-import { cronMatches } from './cron.js';
+import { cronMatches, wallClock } from './cron.js';
 import type { Repository, ServerScheduleRecord } from './types.js';
 
 // The recurring-task runner (#111). `selectDue` is pure so scheduling decisions are
@@ -13,12 +13,28 @@ export interface ScheduleActions {
   update(deploymentId: string): Promise<void>;
 }
 
-/** Enabled schedules whose cron fires at `now` and that haven't already run this minute. */
+/** The minute `date` shows on a clock in `timeZone`, as a comparable key. */
+function wallMinute(date: Date, timeZone: string): string {
+  const c = wallClock(date, timeZone);
+  return `${c.month}-${c.day} ${c.hour}:${c.minute}`;
+}
+
+/**
+ * Enabled schedules whose cron fires at `now`, in each schedule's time zone, and
+ * that haven't already run in this minute of that clock. Compared on the wall
+ * clock rather than in UTC: when daylight saving ends, 02:30 happens twice, an
+ * hour apart, and a 02:30 schedule runs once. (When it starts, 02:30 does not
+ * happen at all, and neither does the schedule that day — as with cron.)
+ */
 export function selectDue(schedules: ServerScheduleRecord[], now: Date): ServerScheduleRecord[] {
-  const minute = now.toISOString().slice(0, 16); // yyyy-mm-ddThh:mm
-  return schedules.filter(
-    (s) => s.enabled && cronMatches(s.cron, now) && (!s.lastRunAt || s.lastRunAt.slice(0, 16) !== minute)
-  );
+  return schedules.filter((s) => {
+    const tz = s.timezone || 'UTC';
+    if (!s.enabled || !cronMatches(s.cron, now, tz)) return false;
+    if (!s.lastRunAt) return true;
+    const last = new Date(s.lastRunAt);
+    // Within the last ~day and on the same wall-clock minute: this occurrence already ran.
+    return !(now.getTime() - last.getTime() < 26 * 3_600_000 && wallMinute(last, tz) === wallMinute(now, tz));
+  });
 }
 
 /** Perform one schedule's action; unknown actions are ignored. */

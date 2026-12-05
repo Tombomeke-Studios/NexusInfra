@@ -17,8 +17,9 @@ import { PlayerCount } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
 import { IconStop, IconRestart, IconPlay } from '../components/Icons';
 import { useToast } from '../components/Toast';
-import { formatLimits, formatRelative, isGameServer, shortId } from '../format';
+import { formatLimits, formatRelative, isGameServer, serverKind, shortId } from '../format';
 import { can, ROLE_LABELS, type ServerRole } from '../permissions';
+import { Loading } from '../components/Loading';
 
 // Servers: the live list of deployments. It polls the Orchestrator so status
 // transitions (pending → running → stopped/crashed) show up on their own.
@@ -199,7 +200,7 @@ export function Servers() {
   const shared = useMemo(() => deployments?.filter((d) => me && d.userId && d.userId !== me.id) ?? [], [deployments, me]);
 
   return (
-    <div className="page" style={{ maxWidth: 1320 }}>
+    <div className="page page--full">
       <div className="page__head">
         <h1 className="page__title">Servers</h1>
         <span className="live">
@@ -299,7 +300,7 @@ export function Servers() {
 
       {!deployments ? (
         <div className="table-wrap">
-          <div className="empty">Loading…</div>
+          <Loading />
         </div>
       ) : deployments.length === 0 ? (
         <div className="table-wrap">
@@ -448,7 +449,7 @@ function ServerTable({
                         color: 'var(--color-text-subtle)',
                       }}
                     >
-                      {isGameServer(d) ? 'game' : 'app'}
+                      {serverKind(d)}
                     </span>
                   </span>
                 </td>

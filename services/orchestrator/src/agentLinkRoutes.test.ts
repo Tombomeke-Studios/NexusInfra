@@ -4,6 +4,7 @@ import request from 'supertest';
 import { InMemoryRepository } from './repository.js';
 import { createApiRouter } from './api.js';
 import { hashLinkToken, LinkRegistry, NO_LINK, type LinkWebSocket } from './agentLink.js';
+import type { Principal } from './auth.js';
 
 // The node half of the agent link (#416): registering an outbound node, minting
 // its token, and saying whether it can be controlled right now.
@@ -11,7 +12,7 @@ import { hashLinkToken, LinkRegistry, NO_LINK, type LinkWebSocket } from './agen
 const ADMIN = { id: 'user-root', platformRole: 'admin' as const };
 const USER = { id: 'user-plain', platformRole: 'user' as const };
 
-function buildApp(repo: InMemoryRepository, links: LinkRegistry, principal: { id: string; platformRole: 'admin' | 'user' } = ADMIN) {
+function buildApp(repo: InMemoryRepository, links: LinkRegistry, principal: Principal = ADMIN) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -90,6 +91,38 @@ describe('outbound nodes', () => {
     links.attach('nat', fakeLink(), { keepAlive: false });
     const after = (await request(app).get('/nodes')).body as Array<Record<string, unknown>>;
     expect(after.find((n) => n.id === 'nat')).toMatchObject({ linked: true });
+  });
+
+  it("shows a plain account no node's address, agent URL or link", async () => {
+    await request(app).post('/nodes').send({ id: 'lan', agentUrl: 'http://10.0.0.6:9100' });
+    await request(app).post('/nodes').send({ id: 'nat', connection: 'outbound' });
+    links.attach('nat', fakeLink(), { keepAlive: false });
+
+    const res = await request(buildApp(repo, links, USER)).get('/nodes');
+    expect(res.status).toBe(200);
+    const listed = res.body as Array<Record<string, unknown>>;
+    expect(listed.map((n) => n.id).sort()).toEqual(['lan', 'nat']);
+    for (const node of listed) {
+      for (const field of ['ipAddress', 'agentUrl', 'connection', 'linked']) expect(node).not.toHaveProperty(field);
+      // What placing and sizing a server reads is still there.
+      expect(node).toHaveProperty('health');
+      expect(node).toHaveProperty('capacity.ramAvailableMb');
+    }
+    expect(JSON.stringify(listed)).not.toContain('10.0.0.6');
+  });
+
+  it('still shows an administrator the whole node', async () => {
+    await request(app).post('/nodes').send({ id: 'lan', agentUrl: 'http://10.0.0.6:9100' });
+    const [node] = (await request(app).get('/nodes')).body as Array<Record<string, unknown>>;
+    expect(node).toMatchObject({ agentUrl: 'http://10.0.0.6:9100', connection: 'direct' });
+    expect(node).toHaveProperty('ipAddress');
+  });
+
+  it("gives an administrator's token without the admin scope the member view", async () => {
+    await request(app).post('/nodes').send({ id: 'lan', agentUrl: 'http://10.0.0.6:9100' });
+    const token = { ...ADMIN, tokenId: 'tok-1', scopes: ['write' as const] };
+    const [node] = (await request(buildApp(repo, links, token)).get('/nodes')).body as Array<Record<string, unknown>>;
+    expect(node).not.toHaveProperty('agentUrl');
   });
 
   it('never returns the link token digest', async () => {

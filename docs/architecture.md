@@ -13,7 +13,7 @@ event contracts, or infra topology.
 |---|---|---|
 | `shared` (library) | ✅ Built | Event contract + RabbitMQ helpers, wire-compatible with FinVault |
 | `services/control-room` | ✅ Built | Heartbeat monitoring, status thresholds, uptime % + status transitions, HTTP status/uptime API |
-| `services/node-agent` | ✅ Built | Docker container lifecycle (with resource-limit/restart enforcement) + node heartbeat/resource reporting |
+| `services/node-agent` | ✅ Built | Docker container lifecycle (with resource-limit/restart enforcement) + node heartbeat/resource reporting + the node's part in the cluster's reverse proxy (a Traefik it runs and writes the routes for — an entry node's for every domain, forwarding to other nodes' proxies; the orchestrator hands it the whole picture over internal `PUT /proxy`) |
 | `services/orchestrator` | ✅ Built | Node registry, deployment API + least-loaded node selection, lifecycle events; an SFTP server over the agents' file API when `SFTP_PORT` is set (#235) |
 | `dashboard` | ✅ Built (MVP) | React/Vite panel: login, overview, deployment form, live server list + stop |
 | `services/billing-bridge` | ✅ Built (hosted) | Runtime tracking, credit wallet + ledger, FinVault top-up flow, plan quotas — inert in community edition (#146) |
@@ -48,6 +48,20 @@ in-memory, so it survives a broker blip but not a process restart. Heartbeats de
 they're ephemeral, and replaying a stale pulse is worse than losing it. The Node Agent's `/health`
 exposes `pendingEvents` / `droppedEvents`.
 
+For the same reason heartbeats are published **non-persistent with a 10 s expiry** (`publishOptions`
+in `shared/src/rabbitmq.ts`): kept in the broker's memory, never written to its disk, and dropped by a
+queue nobody reads instead of piling up. Persistent, they were ~110 MB/hour of broker disk writes for
+messages that are worthless seconds later. Every other event stays persistent.
+
+**Reconnecting (#448).** Every service notices when its broker connection or channel closes and opens a
+new one — after 1 s, doubling to at most 30 s between tries, for as long as it takes — and sets every
+queue it consumes up again on the new channel. Until #448 the connection was opened once and cached
+forever: after a broker restart (a host reboot, `docker compose restart`, a broker update) consumers
+stopped without a log line, nodes went offline in the panel and server status froze until each service
+was restarted by hand. A consumer whose broker is not reachable at start is kept and set up once it is.
+While disconnected a publish answers `false` immediately rather than waiting, which is what the outbox
+above is for.
+
 ### Routing keys in use
 
 | Routing key | Publisher | Consumer |
@@ -66,11 +80,13 @@ exposes `pendingEvents` / `droppedEvents`.
 | `billing.server.suspend` | billing-bridge (cycle runner) | orchestrator (stops the named servers) |
 | `billing.credit.low` | billing-bridge (every `SETTLE_INTERVAL_MS`) | orchestrator (a `credit.low` notification to the account, #379) |
 | `invoice.generate` | billing-bridge (cycle runner) | FinVault (monthly invoice record) |
-| `monitoring.heartbeat.node.{id}` | node-agent | control-room **and** orchestrator (node registry) |
+| `monitoring.heartbeat.node.{id}` | node-agent | control-room **and** orchestrator (node registry, and the per-minute node history; the node's GPUs, when it has any, ride on the resources and are kept in memory only) |
+| `monitoring.stats.node.{id}` | node-agent, once a minute (`stats.servers`, non-persistent, 2-minute expiry) | orchestrator (resource history of the node's servers) |
 
 Node Agents each bind their own queue `nexusinfra.node-agent.{nodeId}` to the three `infra.server.*`
 command keys and ignore commands whose payload `nodeId` is not theirs. The Orchestrator binds one
-queue `nexusinfra.orchestrator` to the node heartbeat topic (to maintain its node registry) and the
+queue `nexusinfra.orchestrator` to the node heartbeat topic (to maintain its node registry), the
+node stats topic (resource history) and the
 three `infra.server.*` report keys (to update deployment state). In the hosted edition the Billing
 Bridge binds queue `nexusinfra.billing-bridge` to `infra.deployment.created`, the three
 `infra.server.*` report keys, `bank.payment.confirmed`/`.failed`, and `events.payment.confirmed`/`.failed`
@@ -121,8 +137,24 @@ coarse or irregular. Transitions are kept in a per-source capped ring buffer. St
 
 Prisma + SQLite per service (FinVault pattern), PostgreSQL-ready via Prisma. The Orchestrator holds
 the first database: nodes (maintained from heartbeats), server configs, deployments, and an
-append-only deployment-event audit trail. Schema source of truth: the service's
+append-only deployment-event audit trail. SQLite runs in **WAL mode** (`useWriteAheadLog` in
+`services/orchestrator/src/db.ts`, set at start): each change is written once instead of twice, so
+the database sits beside `-wal` and `-shm` files in its volume.
+
+**Node heartbeats are not written per beat.** A node beats every second; each beat used to upsert its
+row (~126 MB/hour of writes on one node). The registry keeps the latest beat in memory (`LiveNodes`,
+`services/orchestrator/src/liveNodes.ts`) and writes the row on first sight, when the agent's address,
+connection or capacity changes, and otherwise once a minute. The repository is wrapped
+(`withLiveNodes`) so every `listNodes()` sees the live values — health still turns over at 3 s/10 s.
+This assumes one orchestrator per database. Schema source of truth: the service's
 `prisma/migrations` directory — never documented here.
+
+**Migrations (#192).** The orchestrator and the billing bridge never migrate their own databases. Each
+ships a one-shot `-migrate` image (the same Dockerfile's `migrate` target) that applies them with
+Prisma and exits; deployments run it before the service on every start. The service checks Prisma's
+record of applied migrations against the ones in its image and refuses to start while any is
+missing, so a stack that skips the step fails loudly at start instead of at the first query that
+needs a new column.
 
 The Orchestrator's node registry mirrors the same last-seen status model above (healthy < 3s ≤
 degraded < 10s ≤ offline); only `healthy` nodes are eligible for placement.
