@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { DEV_VERSION, isDefaultInternalToken, type BuildInfo } from 'shared';
 import { requirePlatformAdmin } from './auth.js';
 import { finvaultFromEnv } from './config.js';
+import { fleetRunnerUrl } from './fleetRunner.js';
 import { parseSftpPort } from './sftp.js';
 import type { NodeRecord } from './types.js';
 
@@ -117,6 +118,15 @@ export function featureChecklist(env: Env, hosted: boolean): FeatureReport[] {
         ? 'Each service’s /metrics needs the token.'
         : 'Open: anyone who can reach a service can read its /metrics. They hold no names or ids, but set a token if those ports are public.',
       variables: ['METRICS_TOKEN'],
+    },
+    {
+      id: 'fleet-install',
+      label: 'Install nodes with NexusFleet',
+      state: fleetRunnerUrl(env) ? 'on' : 'off',
+      summary: fleetRunnerUrl(env)
+        ? 'The New node form can install a machine over SSH through the NexusFleet runner.'
+        : 'Off: New node only registers a record; the machine is set up by hand. Start the fleet profile and set FLEET_RUNNER_URL to turn it on.',
+      variables: ['FLEET_RUNNER_URL'],
     },
   ];
   if (!hosted) return items;

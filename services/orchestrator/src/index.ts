@@ -24,6 +24,8 @@ import { createEmailVerification, topUpProblem } from './emailVerification.js';
 import { createAccountRouter, createAuthRouter, createRequireAuth, createUserAdminRouter, requireTokenScope, requireTotpEnrolment } from './auth.js';
 import { createUserService, isTotpRequired } from './users.js';
 import { createTeamRouter } from './teams.js';
+import { createFleetInstallRouter } from './fleetInstall.js';
+import { createFleetRunner, fleetRunnerUrl } from './fleetRunner.js';
 import { createProxyRouter, createProxySync, logSyncProblems, PROXY_SYNC_EVERY_MS } from './proxyRoutes.js';
 import { createNodeRegistry } from './nodeRegistry.js';
 import { createHistoryRecorder } from './historyRecorder.js';
@@ -238,7 +240,10 @@ const sftpPublicPort = parseSftpPort(process.env.SFTP_PUBLIC_PORT) ?? sftpPort;
 // Confirming an address (#367) needs the same two things; without them it is not
 // offered and nothing waits on it.
 const emailVerification = createEmailVerification({ repo, panelUrl, sendMail: passwordReset.sendMail });
-app.use(catchAsync(createConfigRouter(undefined, { passwordResetByEmail: resetAvailable(passwordReset), sftpPort: sftpPublicPort, emailVerification: emailVerification.available, finvault: finvaultFromEnv(), billingTestTools: isHosted() && process.env.BILLING_TEST_TOOLS === 'true' })));
+// Installing a node through NexusFleet's runner (#522); off unless FLEET_RUNNER_URL is set.
+const fleetRunnerBase = fleetRunnerUrl();
+const fleetRunner = fleetRunnerBase ? createFleetRunner({ baseUrl: fleetRunnerBase }) : null;
+app.use(catchAsync(createConfigRouter(undefined, { passwordResetByEmail: resetAvailable(passwordReset), sftpPort: sftpPublicPort, emailVerification: emailVerification.available, finvault: finvaultFromEnv(), billingTestTools: isHosted() && process.env.BILLING_TEST_TOOLS === 'true', fleetInstall: fleetRunner !== null })));
 app.use(catchAsync(emailVerification.publicRouter()));
 // Public, like login: somebody who forgot their password has no token.
 app.use(catchAsync(createPasswordResetRouter(passwordReset)));
@@ -267,6 +272,9 @@ app.use(catchAsync(createTeamRouter({ repo })));
 app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
 // After the deployment router: its access guard answers for /deployments/:id first.
 if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync })));
+// After the API router, so a node that happens to be called "install" keeps its
+// own /nodes/:id routes; the job routes need no word the API router claims.
+app.use(catchAsync(createFleetInstallRouter({ repo, runner: fleetRunner })));
 // Authenticated billing proxy → Billing Bridge (hosted edition; injects the JWT user id).
 app.use(
   catchAsync(
