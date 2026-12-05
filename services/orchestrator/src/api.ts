@@ -27,6 +27,7 @@ import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
 import { getMinecraftVersions } from './minecraftVersions.js';
 import { APPS, AppValidationError, buildAppDeployment, getApp, type AppEntry } from './catalogue.js';
+import { appLockedKeys, envChanges, envChangeSummary, envFor, lockedKeyProblem, parseEnv, parseSecretKeys, startingSecretKeys } from './envVars.js';
 import { defaultVersion, getImageVersions, type OfferedVersion } from './imageVersions.js';
 import { dockerHubTags, isTrusted, parseHubRepo, parseSearchQuery, searchDockerHub, type SearchAnswer, type TagsAnswer } from './imageSearch.js';
 import { fetchEntitlements, ramChangeProblem, ramProblem, usageFor, type Entitlements } from './entitlements.js';
@@ -488,10 +489,18 @@ export function createApiRouter(deps: ApiDeps): Router {
     return resolveAgentUrl(node, NODE_AGENT_URL);
   };
 
+  // A server's detail with its environment as this caller may see it: values
+  // with `server.edit`, otherwise only the names (envVars.ts). Also says which
+  // variables a catalogue app keeps for itself, so the panel can lock them.
+  const withEnvFor = (detail: DeploymentDetail, seesValues: boolean) => {
+    const { env, secretEnvKeys, ...rest } = detail;
+    return { ...rest, ...envFor(env, secretEnvKeys, seesValues), lockedEnvKeys: appLockedKeys(detail.type, env) };
+  };
+
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
   router.post('/deployments', async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database } = req.body ?? {};
     if (typeof name !== 'string' || !name) {
       return res.status(400).json({ error: 'name is required' });
     }
@@ -556,12 +565,23 @@ export function createApiRouter(deps: ApiDeps): Router {
       if (typeof dockerImage !== 'string' || !dockerImage) {
         return res.status(400).json({ error: 'dockerImage is required when no egg is given' });
       }
+      const parsedEnv = parseEnv(env ?? {});
+      if (!parsedEnv.ok) return res.status(400).json({ error: parsedEnv.error });
       spec = {
         dockerImage,
         ports: ports ?? {},
-        env: env ?? {},
+        env: parsedEnv.env,
         type: typeof type === 'string' ? type : 'generic',
       };
+    }
+
+    // Which variables the panel masks: the ones asked for, plus generated and
+    // database passwords, which are secret whether anyone thought to say so.
+    let secretKeys = startingSecretKeys(spec);
+    if (secretEnvKeys !== undefined) {
+      const parsed = parseSecretKeys(secretEnvKeys, spec.env);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      secretKeys = [...new Set([...secretKeys, ...parsed.keys])];
     }
 
     // Directories to keep across restarts beyond the egg's own (#324).
@@ -685,6 +705,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       dockerImage: spec.dockerImage,
       ports: spec.ports,
       env: spec.env,
+      secretEnvKeys: secretKeys,
       resourceLimits: limits,
       autoRestart: Boolean(autoRestart),
       type: spec.type,
@@ -727,7 +748,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
 
     const detail = await repo.getDeployment(deployment.id);
-    return res.status(201).json(detail);
+    return res.status(201).json(detail && withEnvFor(detail, true));
   });
 
   // Scoped to what the caller may see: their own servers plus the ones shared
@@ -788,7 +809,8 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.get('/deployments/:id', requirePermission('server.view'), async (req: Request, res: Response) => {
     const { deployment, role } = accessOf(req);
     const portAllocations = (await repo.listPortAllocations({ deploymentId: deployment.id })).map((a) => ({ port: a.port, primary: a.primary }));
-    res.json({ ...deployment, role, migrating: isMigrating(deployment.id), portAllocations });
+    // Values only for who may change them: a viewer gets the names (envVars.ts).
+    res.json({ ...withEnvFor(deployment, can(role, 'server.edit')), role, migrating: isMigrating(deployment.id), portAllocations });
   });
 
   // Which of the server's ports the Network tab shows first (#233).
@@ -807,7 +829,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // silently restarted someone's server would be a worse surprise than one that
   // waits; the panel says the change lands on the next start.
   router.patch('/deployments/:id', requirePermission('server.edit'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, resourceLimits, autoRestart, eggValues, persistPaths } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, resourceLimits, autoRestart, eggValues, persistPaths } = req.body ?? {};
     const patch: UpdateServerConfigInput = {};
 
     const existing = await repo.getDeploymentConfig(req.params.id);
@@ -845,8 +867,13 @@ export function createApiRouter(deps: ApiDeps): Router {
       patch.ports = ports as Record<string, string>;
     }
     if (env !== undefined) {
-      if (!isRecord(env)) return res.status(400).json({ error: 'env must be an object' });
-      patch.env = env as Record<string, string>;
+      const parsed = parseEnv(env);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      // A catalogue app's generated secrets and database variables stay as they
+      // were made: changing them would not change the database, only break it.
+      const locked = lockedKeyProblem(existing.env, parsed.env, appLockedKeys(existing.type, existing.env));
+      if (locked) return res.status(400).json({ error: locked });
+      patch.env = parsed.env;
     }
     if (resourceLimits !== undefined) {
       if (!isRecord(resourceLimits)) return res.status(400).json({ error: 'resourceLimits must be an object' });
@@ -857,6 +884,15 @@ export function createApiRouter(deps: ApiDeps): Router {
       const parsed = parsePersistPaths(persistPaths);
       if (!parsed.ok) return res.status(400).json({ error: parsed.error });
       patch.persistPaths = parsed.paths;
+    }
+    // Masked names follow the environment: one that is gone is no longer listed.
+    if (secretEnvKeys !== undefined) {
+      const parsed = parseSecretKeys(secretEnvKeys, patch.env ?? existing.env);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      patch.secretEnvKeys = parsed.keys;
+    } else if (patch.env) {
+      const nextEnv = patch.env;
+      patch.secretEnvKeys = (existing.secretEnvKeys ?? []).filter((k) => k in nextEnv);
     }
 
     // The heap has to keep fitting the cap after an edit, not only at creation
@@ -924,8 +960,11 @@ export function createApiRouter(deps: ApiDeps): Router {
       'config-updated',
       `configuration changed (${Object.keys(patch).join(', ') || 'no fields'})`
     );
+    // Which variables, by name — a value never goes into the activity log.
+    const envLine = patch.env ? envChangeSummary(envChanges(existing.env, patch.env)) : null;
+    if (envLine) await repo.appendDeploymentEvent(req.params.id, 'env-updated', envLine);
     const detail = await repo.getDeployment(req.params.id);
-    return res.json({ ...detail, role: accessOf(req).role });
+    return res.json({ ...(detail && withEnvFor(detail, true)), role: accessOf(req).role });
   });
 
   // The audit trail, newest first (#223). Every lifecycle change has written a

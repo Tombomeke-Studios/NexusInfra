@@ -151,6 +151,8 @@ export interface ServerConfigRecord {
    * application — which has no egg to say where its data lives — keeps it.
    */
   persistPaths: string[];
+  /** Environment variables the panel masks (names); generated passwords start here. */
+  secretEnvKeys: string[];
   /** How many backups to keep and for how long (#232); empty keeps all. */
   backupRetention: BackupRetention;
   type: string;
@@ -416,6 +418,7 @@ export interface DeploymentDetail extends DeploymentView {
   autoRestart: boolean;
   /** Directories kept across restarts in addition to the egg's own (#324). */
   persistPaths: string[];
+  secretEnvKeys: string[];
   backupRetention: BackupRetention;
 }
 
@@ -448,6 +451,7 @@ export interface CreateServerConfigInput {
   /** Import an existing host directory as this server's data directory (#268). */
   dataPath?: string | null;
   persistPaths?: string[];
+  secretEnvKeys?: string[];
   type?: string;
 }
 
@@ -495,6 +499,7 @@ export interface UpdateServerConfigInput {
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];
+  secretEnvKeys?: string[];
   backupRetention?: BackupRetention;
 }
 

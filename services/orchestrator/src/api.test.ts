@@ -314,6 +314,63 @@ describe('deployment API', () => {
       return created.body.id as string;
     }
 
+    it('refuses a bad variable name or value, and stores nothing', async () => {
+      const id = await makeServer();
+      const bad = await request(app).patch(`/deployments/${id}`).send({ env: { '1ABC': 'x' } });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toMatch(/1ABC/);
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: { A: { nested: true } } })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: 'A=1' })).status).toBe(400);
+      expect((await repo.getDeploymentConfig(id))?.env).toEqual({ A: '1' });
+      // The same rule at creation.
+      expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'nginx', env: { 'A B': '1' } })).status).toBe(400);
+    });
+
+    it('stores which variables are secret, and forgets one that is removed', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app)
+        .post('/deployments')
+        .send({ name: 'chat', dockerImage: 'ghcr.io/fluxerapp/fluxer:1', env: { FLUXER_DOMAIN: 'chat.lan', SMTP_PASSWORD: 's' }, secretEnvKeys: ['SMTP_PASSWORD', 'NOT_THERE'] });
+      expect(created.status).toBe(201);
+      expect(created.body.secretEnvKeys).toEqual(['SMTP_PASSWORD']);
+      const id = created.body.id as string;
+      const edited = await request(app).patch(`/deployments/${id}`).send({ env: { FLUXER_DOMAIN: 'chat.lan' } });
+      expect(edited.body.secretEnvKeys).toEqual([]);
+      const marked = await request(app).patch(`/deployments/${id}`).send({ secretEnvKeys: ['FLUXER_DOMAIN'] });
+      expect(marked.body.secretEnvKeys).toEqual(['FLUXER_DOMAIN']);
+      expect((await request(app).patch(`/deployments/${id}`).send({ secretEnvKeys: 'FLUXER_DOMAIN' })).status).toBe(400);
+    });
+
+    it('logs which variables changed, by name only', async () => {
+      const id = await makeServer();
+      await request(app).patch(`/deployments/${id}`).send({ env: { A: 'secret-value', B: 'other' } });
+      const events = (await repo.getDeployment(id))!.events;
+      const line = events.find((e) => e.event === 'env-updated');
+      expect(line?.message).toBe('environment changed: added B; changed A');
+      expect(JSON.stringify(events)).not.toContain('secret-value');
+    });
+
+    it('keeps a catalogue app\'s generated secret: masked from the start, and locked', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'db', appId: 'postgres', hostPort: 15432 });
+      expect(created.status).toBe(201);
+      const id = created.body.id as string;
+      expect(created.body.secretEnvKeys).toContain('POSTGRES_PASSWORD');
+      expect(created.body.lockedEnvKeys).toContain('POSTGRES_PASSWORD');
+      const env = (await repo.getDeploymentConfig(id))!.env;
+
+      const changed = await request(app).patch(`/deployments/${id}`).send({ env: { ...env, POSTGRES_PASSWORD: 'mine' } });
+      expect(changed.status).toBe(400);
+      expect(changed.body.error).toMatch(/POSTGRES_PASSWORD/);
+      const without = Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'POSTGRES_PASSWORD'));
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: without })).status).toBe(400);
+
+      // Extra variables are the person's own.
+      const extra = await request(app).patch(`/deployments/${id}`).send({ env: { ...env, TZ: 'Europe/Brussels' } });
+      expect(extra.status).toBe(200);
+      expect((await repo.getDeploymentConfig(id))!.env.TZ).toBe('Europe/Brussels');
+    });
+
     it('updates the stored configuration', async () => {
       const id = await makeServer();
       const res = await request(app).patch(`/deployments/${id}`).send({
@@ -1818,6 +1875,19 @@ describe('per-server authorization', () => {
       expect((await request(guestApp).post(`/deployments/${deploymentId}/stop`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/restart`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/start`)).status).toBe(403);
+    });
+
+    it('sees the environment\'s names but never its values', async () => {
+      await request(ownerApp).patch(`/deployments/${deploymentId}`).send({ env: { DB_PASSWORD: 'hunter2', TZ: 'UTC' } });
+      const res = await request(guestApp).get(`/deployments/${deploymentId}`);
+      expect(res.status).toBe(200);
+      expect(res.body.env).toBeUndefined();
+      expect(res.body.envKeys).toEqual(['DB_PASSWORD', 'TZ']);
+      expect(JSON.stringify(res.body)).not.toContain('hunter2');
+      expect(JSON.stringify((await request(guestApp).get('/deployments')).body)).not.toContain('hunter2');
+      // A server admin may change them, so sees them.
+      await shareAs('admin');
+      expect((await request(guestApp).get(`/deployments/${deploymentId}`)).body.env).toEqual({ DB_PASSWORD: 'hunter2', TZ: 'UTC' });
     });
 
     it('cannot read files or run commands', async () => {

@@ -394,6 +394,7 @@ Request:
   "dockerImage": "nginx",
   "ports": { "8080": "80" },
   "env": {},
+  "secretEnvKeys": [],
   "type": "app",
   "autoRestart": true,
   "nodeId": "node-rack-1",
@@ -562,6 +563,12 @@ A single deployment with its full `events` audit trail **and the runtime configu
 with** — `ports`, `env`, `resourceLimits` and `autoRestart` — which the panel's Network and Startup
 tabs render. `404` if unknown (also when the caller has no access, so ids cannot be probed).
 
+The environment's **values go only to who may change them** (`server.edit`). Everyone gets
+`envKeys` (the names, in order) and `secretEnvKeys` (the names the panel masks); `env` itself is left
+out for a viewer or operator, because a generated database password is no business of someone the
+server was shared with to watch. `lockedEnvKeys` names the variables a catalogue app keeps for itself
+(below). The same shape answers a create and an edit.
+
 ### `GET /placement`
 
 Which node an automatically-placed server would land on right now → `{ "nodeId": "node-a" }`, or
@@ -578,6 +585,23 @@ Change an existing server's configuration (#220). Body may carry any of `name`, 
 `ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324); **an omitted field is left alone**, so a partial
 edit never blanks the rest. Requires `server.edit` (server admin and up — an operator may run a
 server but not redefine it).
+
+`env` is checked on create and on edit: at most 200 variables; names are letters, digits, `_` and
+`.`, not starting with a digit (at most 128 characters); values are text (a number or boolean is taken
+as its text), without a NUL, at most 32 KB. `400` names the first variable that fails.
+
+`secretEnvKeys` (a list of names) says which values the panel masks. Names not in the environment
+are dropped; a variable that is removed leaves the list on its own. A new server starts with its
+generated passwords (an egg's `generate: 'password'` variables, a catalogue app's secrets) and its
+database password already in it. It is a display hint — who sees values at all is decided above.
+
+A **catalogue app's** generated secrets and the database variables it was made with are locked
+(`lockedEnvKeys`): an edit that changes or removes one is `400`. Changing them would not change the
+database, whose password was set on its first start — only break the connection. Every other
+variable, the app's own defaults included, is the person's to edit, and new ones may be added.
+
+An environment edit also writes `env-updated` to the audit trail with the **names** added, changed
+and removed — never a value.
 
 For a server built from an egg with a heap (#308), the heap is **re-derived from the memory limit on
 every write unless the request names one**. So raising the memory limit raises the heap with it,

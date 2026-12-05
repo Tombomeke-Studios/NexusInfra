@@ -160,6 +160,9 @@ model ServerConfig {
   // as a JSON list. The egg's own data directory is not stored here — it
   // follows the catalogue, like dataPath's mount point does.
   persistPaths    String       @default("[]")
+  // Which environment variables the panel masks, as a JSON list of names. A
+  // display hint, not protection: who may see values at all is the API's call.
+  secretEnvKeys   String       @default("[]")
   // How many backups to keep, and for how long (#232), as JSON. Empty keeps
   // everything, which is what every server did before this existed.
   backupRetention String       @default("{}")

@@ -294,6 +294,7 @@ function toConfigRecord(c: PrismaConfig): ServerConfigRecord {
     autoRestart: c.autoRestart,
     dataPath: c.dataPath,
     persistPaths: parseStringList(c.persistPaths),
+    secretEnvKeys: parseStringList(c.secretEnvKeys),
     backupRetention: parseRetentionColumn(c.backupRetention),
     type: c.type,
     createdAt: c.createdAt.toISOString(),
@@ -788,6 +789,7 @@ export class PrismaRepository implements Repository {
         autoRestart: input.autoRestart ?? false,
         dataPath: input.dataPath ?? null,
         persistPaths: JSON.stringify(input.persistPaths ?? []),
+        secretEnvKeys: JSON.stringify(input.secretEnvKeys ?? []),
         type: input.type ?? 'generic',
       },
     });
@@ -886,6 +888,7 @@ export class PrismaRepository implements Repository {
         ...(provided(patch.resourceLimits) ? { resourceLimits: JSON.stringify(patch.resourceLimits) } : {}),
         ...(provided(patch.autoRestart) ? { autoRestart: patch.autoRestart } : {}),
         ...(provided(patch.persistPaths) ? { persistPaths: JSON.stringify(patch.persistPaths) } : {}),
+        ...(provided(patch.secretEnvKeys) ? { secretEnvKeys: JSON.stringify(patch.secretEnvKeys) } : {}),
         ...(provided(patch.backupRetention) ? { backupRetention: JSON.stringify(patch.backupRetention) } : {}),
       },
     });
@@ -1262,6 +1265,7 @@ export class PrismaRepository implements Repository {
       resourceLimits: config.resourceLimits,
       autoRestart: config.autoRestart,
       persistPaths: config.persistPaths,
+      secretEnvKeys: config.secretEnvKeys,
       backupRetention: config.backupRetention,
       events: d.events.map((e) => ({
         id: e.id,

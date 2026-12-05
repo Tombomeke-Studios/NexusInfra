@@ -406,11 +406,11 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 ### `feature/LS/env-editor` — environment variables as a real editor (and what deploying Fluxer showed)
 - [x] "Use this image" in *Add another image* reloaded the page and started the wizard over: the form sat inside the wizard's form, and a nested form's submit never reaches React 🐛 — `components/wizard/ImagePicker.tsx`
 - [x] Paste a whole image reference (`ghcr.io/org/app:tag`) into *Add another image* and the registry, image and tag fill themselves — `wizard.ts` `splitImageReference`
-- [ ] Viewers see a server's variable names only, never the values 🔒
-- [ ] Check variable names and values on create and edit
-- [ ] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start
-- [ ] Catalogue apps: their own variables locked, extra ones allowed
-- [ ] Environment changes in the activity log (names only)
+- [x] Viewers see a server's variable names only, never the values 🔒 — `orchestrator/src/envVars.ts`, `withEnvFor` in `api.ts`
+- [x] Check variable names and values on create and edit
+- [x] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start — migration `20261205120000_add_secret_env_keys`
+- [x] Catalogue apps: their own variables locked, extra ones allowed
+- [x] Environment changes in the activity log (names only)
 - [ ] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart*
 
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
