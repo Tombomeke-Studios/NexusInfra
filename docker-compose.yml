@@ -168,6 +168,9 @@ services:
       # true = every account must enrol a second factor (#229).
       - REQUIRE_TOTP=${REQUIRE_TOTP:-false}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
+      # NexusFleet's runner (#522) ships in the release bundles (profile fleet);
+      # point this at one you run yourself to try it from source.
+      - FLEET_RUNNER_URL=${FLEET_RUNNER_URL:-}
     volumes:
       - orchestrator_data:/data
     depends_on:

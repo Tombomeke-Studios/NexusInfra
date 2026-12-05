@@ -145,6 +145,9 @@ services:
       # true = every account must enrol a second factor (#229).
       - REQUIRE_TOTP=${REQUIRE_TOTP:-false}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
+      # NexusFleet's runner (#522): http://nexusfleet-runner:9500 with the fleet
+      # profile on. Unset, New node only registers a record.
+      - FLEET_RUNNER_URL=${FLEET_RUNNER_URL:-}
     volumes:
       - orchestrator_data:/data
     depends_on:
@@ -175,6 +178,33 @@ services:
     container_name: nexusinfra-dashboard
     restart: unless-stopped
     ports: ['${DASHBOARD_PORT:-8095}:80']
+    depends_on: [orchestrator]
+
+  # NexusFleet's runner (#522) — optional. With it the New node form installs a
+  # machine over SSH instead of only registering it; NexusFleet does the work
+  # (docs/images.md, "Adding a machine"). Off unless asked for:
+  #   1. set FLEET_RUNNER_URL=http://nexusfleet-runner:9500 in .env (and
+  #      NEXUSFLEET_BROKER_HOST when BROKER_BIND is not an address nodes can reach)
+  #   2. docker compose --profile fleet up -d
+  # Its SSH key is made at its first start, in its volume; the panel shows the
+  # public half. Not published: only the orchestrator calls it.
+  nexusfleet-runner:
+    logging: *logging
+    image: ${NEXUSFLEET_RUNNER_IMAGE:-ghcr.io/tombomeke-studios/nexusfleet/runner:dev}
+    container_name: nexusinfra-nexusfleet-runner
+    profiles: [fleet]
+    restart: unless-stopped
+    environment:
+      # Checks the orchestrator's calls, and goes to every agent it installs.
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?set a strong random value in .env}
+      - NEXUSFLEET_PANEL_URL=${NEXUSFLEET_PANEL_URL:-http://orchestrator:9200}
+      # How a new node reaches the broker: an address on its network, not 0.0.0.0.
+      - NEXUSFLEET_BROKER_HOST=${NEXUSFLEET_BROKER_HOST:-${BROKER_BIND:-}}
+      - BROKER_PORT=${BROKER_PORT:-5672}
+      - RABBITMQ_USER=${RABBITMQ_USER:-guest}
+      - RABBITMQ_PASS=${RABBITMQ_PASS:-guest}
+    volumes:
+      - nexusfleet_data:/data
     depends_on: [orchestrator]
 
   # PostgreSQL (#241) — optional. SQLite (a file in the service's volume) is the
@@ -255,3 +285,4 @@ volumes:
   postgres_data:
   prometheus_data:
   grafana_data:
+  nexusfleet_data:
