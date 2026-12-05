@@ -89,6 +89,8 @@ import { ServerDomains } from '../components/ProxyCards';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
 import { Loading } from '../components/Loading';
 import { ServerHistoryCard } from '../components/HistoryChart';
+import { EnvEditor } from '../components/EnvEditor';
+import { envRowProblems, rowsFromEnv, rowsToEnv, type EnvRow } from '../envFile';
 
 // Server detail — ported from the redesign, and now backed end to end: header
 // actions, live stats, logs, terminal, files, databases, backups, schedules,
@@ -277,7 +279,10 @@ export function ServerDetail() {
       {activeTab === 'schedules' && <SchedulesTab id={d.id} />}
       {activeTab === 'subusers' && <SubusersTab id={d.id} />}
       {activeTab === 'startup' && (
-        <StartupTab image={d.dockerImage} env={d.env ?? {}} autoRestart={d.autoRestart ?? false} deploymentId={d.id} running={running} canUpdate={allows('server.edit')} onUpdated={load} />
+        <>
+        <StartupTab image={d.dockerImage} autoRestart={d.autoRestart ?? false} deploymentId={d.id} running={running} canUpdate={allows('server.edit')} onUpdated={load} />
+        <EnvironmentSection deployment={d} running={running} canEdit={allows('server.edit')} canRestart={allows('control.stop') && allows('control.start')} onSaved={load} />
+        </>
       )}
       {activeTab === 'activity' && <ActivityTab id={d.id} />}
       {activeTab === 'settings' && <SettingsTab deployment={d} allows={allows} onDelete={onDelete} onSaved={load} />}
@@ -1434,7 +1439,6 @@ const IMAGE_STATUS_TEXT: Record<ImageUpdateStatus, string> = {
 
 function StartupTab({
   image,
-  env,
   autoRestart,
   deploymentId,
   running,
@@ -1442,14 +1446,12 @@ function StartupTab({
   onUpdated,
 }: {
   image: string;
-  env: Record<string, string>;
   autoRestart: boolean;
   deploymentId: string;
   running: boolean;
   canUpdate: boolean;
   onUpdated: () => Promise<void> | void;
 }) {
-  const vars = Object.entries(env);
   const { toast } = useToast();
   const [imageStatus, setImageStatus] = useState<ImageStatus | null>(null);
   const [checking, setChecking] = useState(false);
@@ -1518,26 +1520,154 @@ function StartupTab({
           Restart on failure is <strong>{autoRestart ? 'on' : 'off'}</strong>.
         </p>
       </div>
-      <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 12 }}>
-        Environment variables
-        <InfoHint text="Passed to the container at start. Changing them takes effect the next time the server starts." label="Environment variables help" />
-      </strong>
-      {vars.length === 0 ? (
-        <div className="card" style={{ padding: '20px 22px' }}>
-          <p className="subtle" style={{ margin: 0, fontSize: '.86rem' }}>
-            No environment variables are set for this server.
-          </p>
+    </>
+  );
+}
+
+/** How long Save and restart waits for the server to stop before giving up (Fluxer asks for 130 s). */
+const STOP_WAIT_MS = 180_000;
+
+/**
+ * The Startup tab's environment variables. Who may edit the server edits them
+ * here (`EnvEditor`); everyone else sees the names only — the API sends values
+ * to editors alone. A game server's variables are its egg's, edited on the
+ * Settings tab, so they are listed here, not edited.
+ *
+ * Saving stores the change for the next start. *Save and restart* stops the
+ * server and starts it again: Docker's own restart keeps the old container and
+ * its old environment, while a start makes a new one from the saved settings.
+ */
+function EnvironmentSection({
+  deployment,
+  running,
+  canEdit,
+  canRestart,
+  onSaved,
+}: {
+  deployment: DeploymentDetail;
+  running: boolean;
+  canEdit: boolean;
+  canRestart: boolean;
+  onSaved: () => Promise<void> | void;
+}) {
+  const { toast } = useToast();
+  const stored = deployment.env;
+  const secretKeys = deployment.secretEnvKeys ?? [];
+  const initial = () => rowsFromEnv(stored ?? {}, secretKeys);
+  const [rows, setRows] = useState<EnvRow[]>(initial);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // A fresh load from the server (after a save, or another tab's change) resets the editor.
+  const storedKey = JSON.stringify([stored, secretKeys]);
+  useEffect(() => setRows(rowsFromEnv(JSON.parse(storedKey)[0] ?? {}, JSON.parse(storedKey)[1])), [storedKey]);
+
+  const heading = (
+    <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 12 }}>
+      Environment variables
+      <InfoHint text="Passed to the container when it starts. A change applies the next time the server starts, or now with Save and restart." label="Environment variables help" />
+    </strong>
+  );
+
+  const names = deployment.envKeys ?? Object.keys(stored ?? {});
+  const game = isGameServer(deployment);
+  if (!canEdit || stored === undefined || game) {
+    return (
+      <>
+        {heading}
+        {names.length === 0 ? (
+          <div className="card" style={{ padding: '20px 22px' }}>
+            <p className="subtle" style={{ margin: 0, fontSize: '.86rem' }}>No environment variables are set for this server.</p>
+          </div>
+        ) : (
+          <div style={listCard}>
+            {names.map((key) => (
+              <div key={key} style={rowCss}>
+                <span className="mono" style={{ flex: 'none', minWidth: 160, fontSize: '.84rem', fontWeight: 600 }}>{key}</span>
+                {stored !== undefined && (
+                  <span className="mono muted" style={{ fontSize: '.84rem', wordBreak: 'break-all' }}>
+                    {secretKeys.includes(key) ? '••••••••' : stored[key]}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.82rem' }}>
+          {stored === undefined
+            ? 'Values are shown only to people who can edit this server.'
+            : game && canEdit
+              ? 'A game server\'s variables are its settings — change them on the Settings tab.'
+              : null}
+        </p>
+      </>
+    );
+  }
+
+  const next = rowsToEnv(rows);
+  const dirty = JSON.stringify(next) !== JSON.stringify(rowsToEnv(initial()));
+  const invalid = Object.keys(envRowProblems(rows)).length > 0;
+
+  const waitUntilStopped = async () => {
+    const until = Date.now() + STOP_WAIT_MS;
+    while (Date.now() < until) {
+      const d = await getDeployment(deployment.id);
+      if (d.status !== 'running' && d.status !== 'pending') return true;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    return false;
+  };
+
+  const save = async (restart: boolean) => {
+    setError(null);
+    setBusy('Saving…');
+    try {
+      await updateDeployment(deployment.id, next);
+      if (restart) {
+        setBusy('Stopping…');
+        await stopDeployment(deployment.id);
+        if (!(await waitUntilStopped())) {
+          toast('Saved, but the server has not stopped yet. Start it again once it has, and the new variables apply.', 'error', 'Environment');
+          return;
+        }
+        setBusy('Starting…');
+        await startDeployment(deployment.id);
+        toast('Saved — the server is starting with the new variables', 'success', 'Environment');
+      } else {
+        toast(running ? 'Saved — the variables apply the next time this server starts' : 'Saved — the variables apply when this server starts', 'success', 'Environment');
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save the variables');
+    } finally {
+      setBusy(null);
+      await onSaved();
+    }
+  };
+
+  return (
+    <>
+      {heading}
+      <div className="card" style={{ padding: '18px 20px' }}>
+        <EnvEditor rows={rows} onChange={setRows} locked={deployment.lockedEnvKeys ?? []} idPrefix="startup-env" />
+        {error && <p role="alert" className="alert alert--error" style={{ margin: '14px 0 0' }}>{error}</p>}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--color-border)' }}>
+          <button className="btn btn--primary btn--sm" data-ripple disabled={!dirty || invalid || busy !== null} onClick={() => void save(false)}>
+            {busy ?? 'Save'}
+          </button>
+          {running && canRestart && (
+            <button className="btn btn--secondary btn--sm" data-ripple disabled={!dirty || invalid || busy !== null} onClick={() => void save(true)}>
+              Save and restart
+            </button>
+          )}
+          {dirty && busy === null && (
+            <>
+              <span className="subtle" role="status" style={{ fontSize: '.84rem' }}>Unsaved changes</span>
+              <button type="button" className="link-button" style={{ fontSize: '.84rem' }} onClick={() => setRows(initial())}>
+                Discard
+              </button>
+            </>
+          )}
         </div>
-      ) : (
-        <div style={listCard}>
-          {vars.map(([key, value]) => (
-            <div key={key} style={rowCss}>
-              <span className="mono" style={{ flex: 'none', minWidth: 160, fontSize: '.84rem', fontWeight: 600 }}>{key}</span>
-              <span className="mono muted" style={{ fontSize: '.84rem', wordBreak: 'break-all' }}>{value}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      </div>
     </>
   );
 }
@@ -1556,7 +1686,6 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
   const [name, setName] = useState(deployment.name);
   const [image, setImage] = useState(deployment.dockerImage);
   const [ports, setPorts] = useState(() => JSON.stringify(deployment.ports ?? {}, null, 2));
-  const [env, setEnv] = useState(() => JSON.stringify(deployment.env ?? {}, null, 2));
   const [autoRestart, setAutoRestart] = useState(Boolean(deployment.autoRestart));
   const [persist, setPersist] = useState(() => (deployment.persistPaths ?? []).join(', '));
   const [error, setError] = useState<string | null>(null);
@@ -1597,12 +1726,10 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
   const save = async () => {
     setError(null);
     let parsedPorts: Record<string, string>;
-    let parsedEnv: Record<string, string>;
     try {
       parsedPorts = parseMap(ports, 'Ports');
-      parsedEnv = parseMap(env, 'Environment');
     } catch (e) {
-      return setError(e instanceof Error ? e.message : 'Ports and environment must be JSON objects');
+      return setError(e instanceof Error ? e.message : 'Ports must be a JSON object');
     }
     if (!name.trim()) return setError('A name is required');
     if (!image.trim()) return setError('An image is required');
@@ -1612,8 +1739,9 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
       await updateDeployment(deployment.id, {
         name: name.trim(),
         // An egg owns its image and environment; sending them would be ignored
-        // anyway, and offering them would suggest otherwise.
-        ...(egg ? { eggValues } : { dockerImage: image.trim(), env: parsedEnv }),
+        // anyway, and offering them would suggest otherwise. The environment of
+        // any other server is edited on the Startup tab, so it is not sent here.
+        ...(egg ? { eggValues } : { dockerImage: image.trim() }),
         // Only the first mapping has a control; the rest are carried through
         // untouched. Rewriting the map from that one field would silently drop
         // the others — Valheim publishes a second port for the Steam query, and
@@ -1635,7 +1763,7 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
     <div className="card" style={{ padding: '20px 22px', marginBottom: 18 }}>
       <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 6 }}>
         Server configuration
-        <InfoHint text="Name, image, published ports and environment. Saving stores the change; the running container is left alone and picks it up the next time the server starts." label="Server configuration help" />
+        <InfoHint text="Name, image and published ports. Saving stores the change; the running container is left alone and picks it up the next time the server starts." label="Server configuration help" />
       </strong>
       <p className="subtle" style={{ margin: '0 0 16px', fontSize: '.84rem' }}>
         Changes take effect the next time this server starts — nothing is restarted for you.
@@ -1693,10 +1821,9 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
             <label className="field__label" htmlFor="cfg-ports">Ports <span className="subtle" style={{ fontWeight: 400 }}>(host : container, as JSON)</span></label>
             <textarea id="cfg-ports" className="input mono" rows={3} value={ports} onChange={(e) => setPorts(e.target.value)} style={{ resize: 'vertical' }} />
           </div>
-          <div className="field">
-            <label className="field__label" htmlFor="cfg-env">Environment <span className="subtle" style={{ fontWeight: 400 }}>(as JSON)</span></label>
-            <textarea id="cfg-env" className="input mono" rows={4} value={env} onChange={(e) => setEnv(e.target.value)} style={{ resize: 'vertical' }} />
-          </div>
+          <p className="field__hint" style={{ margin: '0 0 14px' }}>
+            Environment variables are on the Startup tab.
+          </p>
         </>
       )}
       <div className="field">

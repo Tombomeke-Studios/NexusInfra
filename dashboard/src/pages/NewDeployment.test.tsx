@@ -184,6 +184,7 @@ describe('NewDeployment — the wizard', () => {
       dockerImage: 'nginx',
       ports: { '8080': '80' },
       env: {},
+      secretEnvKeys: [],
       type: 'app',
       // Nothing typed: nothing beyond what the image declares is kept (#324).
       persistPaths: [],
@@ -199,6 +200,37 @@ describe('NewDeployment — the wizard', () => {
         oomKill: false,
       },
     });
+  });
+
+  it('sends environment variables pasted as a .env file, with the secret ones marked', async () => {
+    renderForm();
+    await next();
+    await pickOwnImage('ghcr.io/fluxerapp/fluxer:2026.1204.133614');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    screen.getByLabelText('Name 1').focus();
+    await userEvent.paste('FLUXER_DOMAIN=chat.example.com\nFLUXER_EDGE_MODE=proxy\nFLUXER_EMAIL_SMTP_PASSWORD=s3cret');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({
+      env: { FLUXER_DOMAIN: 'chat.example.com', FLUXER_EDGE_MODE: 'proxy', FLUXER_EMAIL_SMTP_PASSWORD: 's3cret' },
+      secretEnvKeys: ['FLUXER_EMAIL_SMTP_PASSWORD'],
+    });
+  });
+
+  it('will not leave Settings with a bad variable name', async () => {
+    renderForm();
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'web');
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    await userEvent.type(screen.getByLabelText('Name 1'), '1BAD');
+    await next();
+    expect(screen.getByText('Fix the environment variables marked in red.')).toBeInTheDocument();
   });
 
   it('sends the directories an application keeps across restarts (#324)', async () => {

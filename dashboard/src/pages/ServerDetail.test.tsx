@@ -277,7 +277,10 @@ describe('ServerDetail Settings tab', () => {
       ([u, o]) => String(u).includes('/deployments/dep-1') && o?.method === 'PATCH'
     );
     expect(patch).toBeDefined();
-    expect(JSON.parse(patch![1].body as string)).toMatchObject({ name: 'new-name', env: { A: '1' } });
+    const body = JSON.parse(patch![1].body as string);
+    expect(body).toMatchObject({ name: 'new-name' });
+    // The environment is edited on the Startup tab; Settings leaves it alone.
+    expect(body.env).toBeUndefined();
   });
 
   it('saves which directories survive a restart (#324)', async () => {
@@ -393,9 +396,9 @@ describe('ServerDetail Settings tab', () => {
     renderDetail('owner');
     await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
 
-    const envInput = await screen.findByLabelText(/environment/i);
-    await userEvent.clear(envInput);
-    await userEvent.type(envInput, '{{not json');
+    const portsInput = await screen.findByLabelText(/^ports/i);
+    await userEvent.clear(portsInput);
+    await userEvent.type(portsInput, '{{not json');
     await userEvent.click(screen.getByRole('button', { name: /save configuration/i }));
 
     expect(await screen.findByRole('alert')).toBeInTheDocument();
@@ -424,14 +427,107 @@ describe('ServerDetail Startup tab', () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => vi.unstubAllGlobals());
 
-  it("lists the server's own environment variables", async () => {
+  const patchBody = () => {
+    const calls = (globalThis.fetch as unknown as { mock: { calls: [string, { method?: string; body?: string }][] } }).mock.calls;
+    const patch = calls.find(([u, o]) => String(u).endsWith('/deployments/dep-1') && o?.method === 'PATCH');
+    return patch ? JSON.parse(patch[1].body as string) : undefined;
+  };
+
+  it("lists the server's own environment variables, editable for an owner", async () => {
     renderDetail('owner', { env: { LOG_LEVEL: 'debug', TZ: 'Europe/Brussels' } });
     await userEvent.click(await screen.findByRole('button', { name: 'startup' }));
 
-    expect(screen.getByText('LOG_LEVEL')).toBeInTheDocument();
-    expect(screen.getByText('debug')).toBeInTheDocument();
-    expect(screen.getByText('TZ')).toBeInTheDocument();
-    expect(screen.getByText('Europe/Brussels')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('LOG_LEVEL')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('debug')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('TZ')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Europe/Brussels')).toBeInTheDocument();
+  });
+
+  it('shows a viewer the names only, as the API sends them', async () => {
+    renderDetail('viewer', { env: undefined, envKeys: ['DB_PASSWORD', 'TZ'], secretEnvKeys: ['DB_PASSWORD'] });
+    await userEvent.click(await screen.findByRole('button', { name: 'startup' }));
+
+    expect(screen.getByText('DB_PASSWORD')).toBeInTheDocument();
+    expect(screen.getByText(/shown only to people who can edit/i)).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('masks a secret until it is shown', async () => {
+    renderDetail('owner', { env: { SMTP_PASSWORD: 'hunter2' }, secretEnvKeys: ['SMTP_PASSWORD'] });
+    await userEvent.click(await screen.findByRole('button', { name: 'startup' }));
+
+    const value = screen.getByLabelText('Value of SMTP_PASSWORD');
+    expect(value).toHaveAttribute('type', 'password');
+    await userEvent.click(screen.getByRole('button', { name: 'Show SMTP_PASSWORD' }));
+    expect(value).toHaveAttribute('type', 'text');
+  });
+
+  it('saves a pasted .env with the secret marks, and nothing until something changed', async () => {
+    renderDetail('owner', { env: {}, status: 'stopped' });
+    await userEvent.click(await screen.findByRole('button', { name: 'startup' }));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    screen.getByLabelText('Name 1').focus();
+    await userEvent.paste('FLUXER_DOMAIN=chat.example.com\n#FLUXER_EDGE_MODE=proxy\nFLUXER_EMAIL_SMTP_PASSWORD=s3cret');
+    expect(screen.getByDisplayValue('FLUXER_DOMAIN')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(patchBody()).toEqual({
+      env: { FLUXER_DOMAIN: 'chat.example.com', FLUXER_EMAIL_SMTP_PASSWORD: 's3cret' },
+      secretEnvKeys: ['FLUXER_EMAIL_SMTP_PASSWORD'],
+    });
+  });
+
+  it('refuses to save a bad name', async () => {
+    renderDetail('owner', { env: {} });
+    await userEvent.click(await screen.findByRole('button', { name: 'startup' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    await userEvent.type(screen.getByLabelText('Name 1'), '1BAD');
+    expect(screen.getByText(/not starting with a digit/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('keeps an app\'s managed variable read-only', async () => {
+    renderDetail('owner', { type: 'app:postgres', env: { POSTGRES_PASSWORD: 'gen' }, secretEnvKeys: ['POSTGRES_PASSWORD'], lockedEnvKeys: ['POSTGRES_PASSWORD'] });
+    await userEvent.click(await screen.findByRole('button', { name: 'startup' }));
+    expect(screen.getByDisplayValue('POSTGRES_PASSWORD')).toHaveAttribute('readonly');
+    expect(screen.getByText('Managed')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove POSTGRES_PASSWORD' })).not.toBeInTheDocument();
+  });
+
+  it('Save and restart stops the server and starts it again, so a new container gets the variables', async () => {
+    // Docker's restart keeps the old container and its old environment.
+    let stopped = false;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, opts?: { method?: string }) => {
+        const path = String(url);
+        if (opts?.method === 'POST' || opts?.method === 'PATCH') calls.push(`${opts.method} ${path.replace(/^.*\/deployments\/dep-1/, '')}`);
+        if (path.endsWith('/stop')) stopped = true;
+        const body = path.endsWith('/deployments/dep-1') ? { ...BASE, role: 'owner', env: { A: '1' }, status: stopped ? 'stopped' : 'running' } : path.includes('/deployments/dep-1/') ? [] : {};
+        return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+      })
+    );
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'startup' }));
+    await userEvent.clear(screen.getByLabelText('Value of A'));
+    await userEvent.type(screen.getByLabelText('Value of A'), '2');
+    await userEvent.click(screen.getByRole('button', { name: 'Save and restart' }));
+
+    await waitFor(() => expect(calls).toEqual(['PATCH ', 'POST /stop', 'POST /start']));
+    expect(calls).not.toContain('POST /restart');
   });
 
   it('does not invent environment variables the server never had', async () => {

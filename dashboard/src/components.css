@@ -1649,3 +1649,75 @@ a.appbar__brand:focus-visible {
 .wz-review > .k { color: var(--color-text-subtle); font-size: .8rem; }
 .wz-review > span { display: flex; gap: 8px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .wz-review { grid-template-columns: 84px minmax(0, 1fr) auto; } }
+
+/* Environment variables editor (EnvEditor.tsx) */
+.env-editor__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.env-editor__line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 36px 36px 36px;
+  gap: 8px;
+  align-items: center;
+}
+.env-editor__line > .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+.env-editor__line > input[readonly] {
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+}
+.env-editor .icon-btn.is-active {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.env-editor__managed {
+  grid-column: span 2;
+  justify-self: start;
+  white-space: nowrap;
+}
+.env-editor__problem {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--color-danger);
+}
+.env-editor__empty {
+  margin: 0 0 10px;
+  font-size: 0.86rem;
+}
+.env-editor__text {
+  width: 100%;
+  resize: vertical;
+}
+.env-editor__notes {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+.env-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+@media (max-width: 560px) {
+  /* Name on its own line; value and buttons under it. A rule between variables. */
+  .env-editor__rows {
+    gap: 12px;
+  }
+  .env-editor__row + .env-editor__row {
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+  .env-editor__line {
+    grid-template-columns: minmax(0, 1fr) 36px 36px 36px;
+  }
+  .env-editor__line > input:first-child {
+    grid-column: 1 / -1;
+  }
+}

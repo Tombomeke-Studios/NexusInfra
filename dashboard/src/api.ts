@@ -100,8 +100,17 @@ export interface DeploymentDetail extends DeploymentView {
   events: DeploymentEvent[];
   /** Host port → container port, as configured at creation (#217). */
   ports: Record<string, string>;
-  /** The server's own environment variables (#218). */
-  env: Record<string, string>;
+  /**
+   * The server's own environment variables (#218) — **only for who may edit the
+   * server** (`server.edit`); everyone else gets `envKeys` alone.
+   */
+  env?: Record<string, string>;
+  /** The variables' names, for everyone who can see the server. Absent on older responses. */
+  envKeys?: string[];
+  /** Names whose values the panel masks. */
+  secretEnvKeys?: string[];
+  /** Variables a catalogue app keeps for itself: shown, not editable. */
+  lockedEnvKeys?: string[];
   resourceLimits: ResourceLimits;
   autoRestart: boolean;
   /**
@@ -274,6 +283,8 @@ interface CreateDeploymentBase {
   name: string;
   ports?: Record<string, string>;
   env?: Record<string, string>;
+  /** Which of `env` the panel masks; generated passwords are added by the API. */
+  secretEnvKeys?: string[];
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   type?: string;
@@ -986,6 +997,8 @@ export interface UpdateDeploymentInput {
   dockerImage?: string;
   ports?: Record<string, string>;
   env?: Record<string, string>;
+  /** Which variables to mask; omitted keeps the stored marks for the names still there. */
+  secretEnvKeys?: string[];
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];

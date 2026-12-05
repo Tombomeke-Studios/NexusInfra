@@ -411,7 +411,7 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [x] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start — migration `20261205120000_add_secret_env_keys`
 - [x] Catalogue apps: their own variables locked, extra ones allowed
 - [x] Environment changes in the activity log (names only)
-- [ ] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart*
+- [x] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart* — `components/EnvEditor.tsx`, `envFile.ts`; the JSON textarea left Settings
 
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
 - [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
