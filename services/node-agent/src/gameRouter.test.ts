@@ -133,9 +133,9 @@ describe('its container', () => {
 
   it('is told its routes by the proxy state', () => {
     const config = gameRouterConfig({
-      role: 'entry', lanRanges: ['10.0.0.0/8'], entryAddresses: ['10.0.0.1'], routes: [], remoteRoutes: [],
-      gameRoutes: [{ domain: 'a.example.com', deploymentId: 'd1', containerPort: 25565, lanOnly: true }],
-      remoteGameRoutes: [{ domain: 'b.example.com', address: '10.0.0.2', port: 25565, lanOnly: false }],
+      role: 'entry', lanRanges: ['10.0.0.0/8'], entryAddresses: ['10.0.0.1'], entryPorts: [], routes: [], remoteRoutes: [],
+      gameRoutes: [{ domain: 'a.example.com', deploymentId: 'd1', containerPort: 25565, lanOnly: true, entryPort: 80, tls: false }],
+      remoteGameRoutes: [{ domain: 'b.example.com', address: '10.0.0.2', port: 25565, lanOnly: false, entryPort: 80, tls: false }],
     });
     expect(config.local['a.example.com']).toEqual({ host: 'nexusinfra-route-d1', port: 25565, lanOnly: true });
     expect(config.remote['b.example.com']).toEqual({ host: '10.0.0.2', port: 25565, lanOnly: false });
