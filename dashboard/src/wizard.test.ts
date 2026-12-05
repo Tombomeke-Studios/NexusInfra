@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { AppEntry } from './api';
-import { cpuCells, filterApps, formatMemory, hostPortProblem, imageReference, looksLikeImage, shortImageName, supportNote } from './wizard';
+import { cpuCells, filterApps, formatMemory, hostPortProblem, imageReference, looksLikeImage, shortImageName, splitImageReference, supportNote } from './wizard';
 
 const app = (id: string, category: AppEntry['category'], kind: AppEntry['kind'] = 'app'): AppEntry => ({
   id, name: id[0].toUpperCase() + id.slice(1), kind, category, logo: id, description: `${id} app`, image: id, port: 80, database: null, versions: [], defaultTag: null,
@@ -98,6 +98,32 @@ describe('imageReference', () => {
     expect(ref('ghcr', 'org/app:1').problem).toMatch(/lower-case/);
     expect(ref('ghcr', 'org/app', '-x').problem).toMatch(/tag/);
     expect(ref('nowhere', 'org/app').problem).toMatch(/registry/);
+  });
+});
+
+describe('splitImageReference', () => {
+  it('splits a full reference into registry, image and tag', () => {
+    expect(splitImageReference('ghcr.io/fluxerapp/fluxer:2026.1204.133614')).toEqual({ registry: 'ghcr', host: '', name: 'fluxerapp/fluxer', tag: '2026.1204.133614' });
+    expect(splitImageReference(' quay.io/keycloak/keycloak ')).toEqual({ registry: 'quay', host: '', name: 'keycloak/keycloak', tag: '' });
+    expect(splitImageReference('registry.gitlab.com/group/project/app:v1')).toEqual({ registry: 'gitlab', host: '', name: 'group/project/app', tag: 'v1' });
+    expect(splitImageReference('Registry.LAN:5000/team/app:1.4')).toEqual({ registry: 'other', host: 'registry.lan:5000', name: 'team/app', tag: '1.4' });
+    expect(splitImageReference('localhost:5000/app')).toEqual({ registry: 'other', host: 'localhost:5000', name: 'app', tag: '' });
+  });
+
+  it('reads Docker Hub in every spelling, without library/', () => {
+    expect(splitImageReference('docker.io/library/nginx:1.27')).toEqual({ registry: 'docker-hub', host: '', name: 'nginx', tag: '1.27' });
+    expect(splitImageReference('index.docker.io/linuxserver/jellyfin')).toEqual({ registry: 'docker-hub', host: '', name: 'linuxserver/jellyfin', tag: '' });
+    expect(splitImageReference('docker pull ghcr.io/org/app:2')).toEqual({ registry: 'ghcr', host: '', name: 'org/app', tag: '2' });
+  });
+
+  it('splits only the tag off a reference without a registry, keeping the chosen one', () => {
+    expect(splitImageReference('fluxerapp/fluxer:1.0')).toEqual({ registry: null, host: '', name: 'fluxerapp/fluxer', tag: '1.0' });
+  });
+
+  it('leaves a plain name, an empty field and a digest alone', () => {
+    expect(splitImageReference('fluxerapp/fluxer')).toBeNull();
+    expect(splitImageReference('  ')).toBeNull();
+    expect(splitImageReference(`ghcr.io/org/app@sha256:${'a'.repeat(64)}`)).toBeNull();
   });
 });
 

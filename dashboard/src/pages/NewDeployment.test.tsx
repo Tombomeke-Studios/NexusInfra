@@ -595,6 +595,27 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     expect(screen.getByText(/Step 2 of 5/)).toBeInTheDocument();
   });
 
+  it('fills every field from a whole reference pasted into Image', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.selectOptions(within(form).getByLabelText('Registry'), 'docker-hub');
+    within(form).getByLabelText('Image').focus();
+    await userEvent.paste('ghcr.io/fluxerapp/fluxer:2026.1204.133614');
+    expect(within(form).getByLabelText('Registry')).toHaveValue('ghcr');
+    expect(within(form).getByLabelText('Image')).toHaveValue('fluxerapp/fluxer');
+    expect(within(form).getByLabelText('Tag')).toHaveValue('2026.1204.133614');
+    expect(within(form).getByText('ghcr.io/fluxerapp/fluxer:2026.1204.133614')).toBeInTheDocument();
+
+    // An address no entry knows becomes "Another registry…" with that address.
+    await userEvent.clear(within(form).getByLabelText('Image'));
+    await userEvent.paste('registry.lan:5000/team/app:1.4');
+    expect(within(form).getByLabelText('Registry')).toHaveValue('other');
+    expect(within(form).getByLabelText('Registry address')).toHaveValue('registry.lan:5000');
+    expect(within(form).getByText('registry.lan:5000/team/app:1.4')).toBeInTheDocument();
+  });
+
   it('offers another image beside Choose image, not inside the search', async () => {
     const { container } = renderForm();
     await next();

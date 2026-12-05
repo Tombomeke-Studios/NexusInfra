@@ -168,6 +168,46 @@ export function imageReference(input: { registry: string; host: string; name: st
   return looksLikeImage(ref) ? { ref, problem: null } : { ref: null, problem: 'That is not an image Docker can pull.' };
 }
 
+/** Docker Hub's own names for itself: a reference naming one is a Docker Hub image. */
+const DOCKER_HUB_HOSTS = ['docker.io', 'index.docker.io', 'registry-1.docker.io'];
+
+/**
+ * A whole reference pasted into the "another image" form's Image field
+ * (`ghcr.io/fluxerapp/fluxer:2026.1204.133614`), split into the form's fields,
+ * so nobody has to take a registry's copy-paste line apart by hand.
+ *
+ * `registry: null` means the text named no registry: only the tag is split off
+ * and the registry already chosen stays. A known host picks its entry; any other
+ * becomes "Another registry…" with that address — `imageReference` still checks
+ * it. Null when there is nothing to split (a plain name, an empty field) or the
+ * reference pins a digest, which the form has no field for.
+ */
+export function splitImageReference(text: string): { registry: string | null; host: string; name: string; tag: string } | null {
+  let rest = text.trim().replace(/^docker\s+pull\s+/i, '').replace(/^(?:docker|https?):\/\//i, '');
+  if (!rest || /\s/.test(rest) || rest.includes('@')) return null;
+  let host: string | null = null;
+  const slash = rest.indexOf('/');
+  if (slash > 0) {
+    const first = rest.slice(0, slash);
+    // Docker's own rule: a first part with a dot or a port, or localhost, is a registry.
+    if (first.includes('.') || first.includes(':') || first.toLowerCase() === 'localhost') {
+      host = first.toLowerCase();
+      rest = rest.slice(slash + 1);
+    }
+  }
+  let tag = '';
+  const colon = rest.lastIndexOf(':');
+  if (colon > rest.lastIndexOf('/')) {
+    tag = rest.slice(colon + 1);
+    rest = rest.slice(0, colon);
+  }
+  if (host === null && !tag) return null;
+  if (host === null) return { registry: null, host: '', name: rest, tag };
+  if (DOCKER_HUB_HOSTS.includes(host)) return { registry: 'docker-hub', host: '', name: rest.replace(/^library\//, ''), tag };
+  const known = REGISTRIES.find((r) => r.host === host && r.host !== '');
+  return known ? { registry: known.id, host: '', name: rest, tag } : { registry: 'other', host, name: rest, tag };
+}
+
 export const SOURCE_LABELS: Record<ImageSource, string> = {
   official: 'Official image',
   verified: 'Verified publisher',
