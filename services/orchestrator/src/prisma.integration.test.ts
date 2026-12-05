@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
 import { PrismaRepository, useWriteAheadLog } from './db.js';
 import { PortConflictError } from './portPool.js';
+import { ProxyDomainTakenError } from './types.js';
 
 // The Prisma repository against a real database (#242). The in-memory repository
 // backs every unit test; these are the behaviours only the database can prove —
@@ -171,13 +172,40 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect(await repo.listServerSamples(id, at)).toEqual([]);
   });
 
+  it('routes one domain on each entry port once, even when two requests race, and keeps a refused change whole', async () => {
+    const a = await server('route-a');
+    const b = await server('route-b');
+    const base = { domain: 'race.example.com', containerPort: 80, lanOnly: true, createdBy: 'u' };
+    const first = await repo.createProxyRoute({ ...base, deploymentId: a, entryPort: 80, tls: false });
+    expect(first).toMatchObject({ entryPort: 80, tls: false });
+    await repo.createProxyRoute({ ...base, deploymentId: a, entryPort: 443, tls: true });
+    // The same domain on another port is another route; on a port it has, it is refused — both at once, as two administrators would.
+    expect(await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 9000, tls: true })).toMatchObject({ entryPort: 9000, tls: true });
+    const racing = await Promise.allSettled([
+      repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 9001, tls: false }),
+      repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 9001, tls: false }),
+    ]);
+    expect(racing.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 443, tls: true }).catch((err: Error) => err);
+    expect(refused).toBeInstanceOf(ProxyDomainTakenError);
+    expect((refused as Error).message).toBe('race.example.com is already routed on port 443');
+    // Moving onto a port another route has changes nothing at all: not the port, not the rest.
+    await expect(repo.updateProxyRoute(first.id, { containerPort: 8080, entryPort: 9000 })).rejects.toBeInstanceOf(ProxyDomainTakenError);
+    expect((await repo.listProxyRoutes(a)).find((r) => r.id === first.id)).toMatchObject({ containerPort: 80, entryPort: 80 });
+    expect(await repo.updateProxyRoute(first.id, { entryPort: 8443, tls: true })).toMatchObject({ entryPort: 8443, tls: true });
+    // Its domain is free again on the port it left.
+    expect(await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 80, tls: false })).toMatchObject({ entryPort: 80 });
+  });
+
   it('deletes a server and every child row in one go', async () => {
     const id = await server('doomed');
     await repo.appendDeploymentEvent(id, 'created', 'x');
     await repo.createBackup({ deploymentId: id, name: 'b', path: '/data', ref: 'bk_1', sizeBytes: 1 });
     await repo.createSchedule({ deploymentId: id, name: 's', cron: '* * * * *', action: 'backup' });
     await repo.replacePortAllocations(id, 'node-a', [40000]);
+    await repo.createProxyRoute({ deploymentId: id, domain: 'doomed.example.com', containerPort: 80, lanOnly: true, entryPort: 80, tls: false, createdBy: 'u' });
     await repo.deleteDeployment(id);
+    expect(await client.proxyRoute.count({ where: { domain: 'doomed.example.com' } })).toBe(0);
     expect(await repo.getDeployment(id)).toBeNull();
     expect(await repo.listPortAllocations({ deploymentId: id })).toEqual([]);
     expect(await repo.listBackups(id)).toEqual([]);

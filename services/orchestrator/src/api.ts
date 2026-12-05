@@ -284,7 +284,7 @@ const DATABASE_PORTS: Record<DatabaseEngine, number> = { mysql: 3306, mariadb: 3
 // Asks the node which host ports its other containers publish. Fails open: a
 // node that cannot answer (or an agent too old to know the route) leaves the
 // check to the panel's own allocations, as before, and Docker has the last word.
-const defaultHostPortsInUse = async (agentUrl: string): Promise<ExternalPorts> => {
+export const defaultHostPortsInUse = async (agentUrl: string): Promise<ExternalPorts> => {
   try {
     const r = await agentFetch(`${agentUrl}/ports/in-use`, { signal: AbortSignal.timeout(4000) });
     if (!r.ok) return new Map();

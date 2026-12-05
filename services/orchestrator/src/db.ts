@@ -208,8 +208,18 @@ function parseLanRanges(raw: string | null): string[] | null {
   }
 }
 
-function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
-  return { id: r.id, deploymentId: r.deploymentId, domain: r.domain, containerPort: r.containerPort, lanOnly: r.lanOnly, createdBy: r.createdBy, createdAt: r.createdAt.toISOString() };
+function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; entryPort: number; tls: boolean; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
+  return {
+    id: r.id,
+    deploymentId: r.deploymentId,
+    domain: r.domain,
+    entryPort: r.entryPort,
+    tls: r.tls,
+    containerPort: r.containerPort,
+    lanOnly: r.lanOnly,
+    createdBy: r.createdBy,
+    createdAt: r.createdAt.toISOString(),
+  };
 }
 
 function toNodeRecord(n: PrismaNode): NodeRecord {
@@ -992,9 +1002,9 @@ export class PrismaRepository implements Repository {
     try {
       return toProxyRouteRecord(await this.client.proxyRoute.create({ data: { id: randomUUID(), ...input } }));
     } catch (err) {
-      // The unique index on the domain is the real guard: two administrators
+      // The unique (domain, entry port) index is the real guard: two administrators
       // adding the same domain at once both pass any check made before this.
-      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain);
+      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain, input.entryPort);
       throw err;
     }
   }
@@ -1007,8 +1017,17 @@ export class PrismaRepository implements Repository {
     return rows.map(toProxyRouteRecord);
   }
 
-  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
-    const { count } = await this.client.proxyRoute.updateMany({ where: { id }, data: patch });
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; tls?: boolean }): Promise<ProxyRouteRecord | null> {
+    let count: number;
+    try {
+      ({ count } = await this.client.proxyRoute.updateMany({ where: { id }, data: patch }));
+    } catch (err) {
+      if ((err as { code?: string }).code === 'P2002' && patch.entryPort !== undefined) {
+        const row = await this.client.proxyRoute.findUnique({ where: { id } });
+        throw new ProxyDomainTakenError(row?.domain ?? 'that domain', patch.entryPort);
+      }
+      throw err;
+    }
     if (!count) return null;
     const row = await this.client.proxyRoute.findUnique({ where: { id } });
     return row ? toProxyRouteRecord(row) : null;

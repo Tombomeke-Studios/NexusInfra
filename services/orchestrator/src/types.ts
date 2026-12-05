@@ -239,11 +239,15 @@ export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgres';
 export interface ProxyRouteRecord {
   id: string;
   deploymentId: string;
-  /** Lower case, unique across the platform. */
+  /** Lower case. Unique per entry port across the platform. */
   domain: string;
   containerPort: number;
   /** Answered only for addresses in the node's LAN ranges. */
   lanOnly: boolean;
+  /** The entry port it answers on: 80 (HTTP), 443 (HTTPS) or any other, which the entry nodes open while a route uses it. Minecraft routes are stored on 80. */
+  entryPort: number;
+  /** HTTPS on that port. Always false on 80 and true on 443. */
+  tls: boolean;
   /** The administrator who made it. */
   createdBy: string;
   createdAt: string;
@@ -727,13 +731,14 @@ export interface Repository {
   getDatabase(id: string): Promise<ServerDatabaseRecord | null>;
   deleteDatabase(id: string): Promise<void>;
 
-  // The built-in reverse proxy's routes (proxyRoutes.ts). A taken domain is a
-  // `ProxyDomainTakenError` from create, whatever the storage underneath.
+  // The built-in reverse proxy's routes (proxyRoutes.ts): a domain on one entry
+  // port. A domain already routed on that port is a `ProxyDomainTakenError`
+  // from create and update, whatever the storage underneath.
   createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord>;
   /** One server's routes, or every route when no server is named. Oldest first. */
   listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]>;
-  /** Change where a route goes and who may use it; the domain stays. Null when there is no such route. */
-  updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null>;
+  /** Change where a route goes, who may use it, and its entry port and protocol; the domain stays. Null when there is no such route. */
+  updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; tls?: boolean }): Promise<ProxyRouteRecord | null>;
   deleteProxyRoute(id: string): Promise<void>;
 
   // Backups (#110).
@@ -766,9 +771,9 @@ export interface Repository {
   deleteSubuser(id: string): Promise<void>;
 }
 
-/** A route's domain is already routed somewhere on this platform. */
+/** A route's domain is already routed on that entry port somewhere on this platform. */
 export class ProxyDomainTakenError extends Error {
-  constructor(domain: string) {
-    super(`${domain} is already routed`);
+  constructor(domain: string, port?: number) {
+    super(port === undefined ? `${domain} is already routed` : `${domain} is already routed on port ${port}`);
   }
 }

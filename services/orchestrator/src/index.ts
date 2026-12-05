@@ -4,7 +4,7 @@ import cors from 'cors';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive } from 'shared';
 import { PrismaRepository, assertDatabaseMigrated, useWriteAheadLog } from './db.js';
-import { agentFetch, createApiRouter } from './api.js';
+import { agentFetch, createApiRouter, defaultHostPortsInUse } from './api.js';
 import { catchAsync, errorHandler, installProcessGuards } from './errorBoundary.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { authorizeTerminal } from './terminalAuth.js';
@@ -266,7 +266,7 @@ app.use(catchAsync(createUserAdminRouter({ users, repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
 app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
 // After the deployment router: its access guard answers for /deployments/:id first.
-if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync })));
+if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync, hostPortsInUse: async (nodeId) => defaultHostPortsInUse(await agentUrlFor(nodeId)) })));
 // Authenticated billing proxy → Billing Bridge (hosted edition; injects the JWT user id).
 app.use(
   catchAsync(

@@ -655,9 +655,15 @@ export class InMemoryRepository implements Repository {
     this.databases.delete(id);
   }
 
+  /** The unique (domain, port) index's job in the real database. */
+  private checkRouteFree(domain: string, entryPort: number, except?: string): void {
+    for (const r of this.proxyRoutes.values()) {
+      if (r.id !== except && r.domain === domain && r.entryPort === entryPort) throw new ProxyDomainTakenError(domain, entryPort);
+    }
+  }
+
   async createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord> {
-    // The unique index's job in the real database.
-    if ([...this.proxyRoutes.values()].some((r) => r.domain === input.domain)) throw new ProxyDomainTakenError(input.domain);
+    this.checkRouteFree(input.domain, input.entryPort);
     const route: ProxyRouteRecord = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
     this.proxyRoutes.set(route.id, route);
     return { ...route };
@@ -670,9 +676,10 @@ export class InMemoryRepository implements Repository {
       .map((r) => ({ ...r }));
   }
 
-  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; tls?: boolean }): Promise<ProxyRouteRecord | null> {
     const route = this.proxyRoutes.get(id);
     if (!route) return null;
+    if (patch.entryPort !== undefined) this.checkRouteFree(route.domain, patch.entryPort, id);
     const next = { ...route, ...patch };
     this.proxyRoutes.set(id, next);
     return { ...next };

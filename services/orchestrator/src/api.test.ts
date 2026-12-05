@@ -1449,7 +1449,7 @@ describe('game status queries (#382)', () => {
     const id = await seed(repo, { name: 'mc', eggId: 'minecraft-java', hostPort: 'none' });
     const asked: Asked = [];
     expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('unsupported');
-    await repo.createProxyRoute({ deploymentId: id, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, createdBy: 'u' });
+    await repo.createProxyRoute({ deploymentId: id, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, entryPort: 80, tls: false, createdBy: 'u' });
     expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('online');
     expect(asked).toEqual([{ agentUrl: expect.any(String), protocol: 'minecraft', hostPort: 25565, throughProxy: id }]);
   });
