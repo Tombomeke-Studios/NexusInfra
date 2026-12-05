@@ -281,3 +281,103 @@ describe('Overview', () => {
     });
   });
 });
+
+// With NexusFleet's runner (#522) the New node form installs the machine.
+describe('Overview — installing a node through NexusFleet', () => {
+  type Answer = { status?: number; body: unknown };
+  let jobAnswers: Answer[];
+  const fetchMock = vi.fn();
+
+  function respond(url: string, init?: RequestInit): Answer {
+    if (url.endsWith('/config')) return { body: { edition: 'community', features: ['agent-link', 'fleet-install'] } };
+    if (url.endsWith('/nodes/install/ssh-key')) return { body: { publicKey: 'ssh-ed25519 AAAA nexusfleet-runner' } };
+    if (url.endsWith('/nodes/install') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      if (!body.address.startsWith('10.')) return { status: 400, body: { error: 'the install form has problems', problems: ['address: not reachable'] } };
+      return { status: 202, body: { jobId: 'job-1' } };
+    }
+    if (url.includes('/nodes/install/job-1')) return jobAnswers.length > 1 ? jobAnswers.shift()! : jobAnswers[0];
+    if (url.includes('/nodes')) return { body: [] };
+    if (url.includes('/monitoring')) return { body: { monitored: [], reachable: false } };
+    return { body: { items: [], total: 0, limit: 200, offset: 0 } };
+  }
+
+  beforeEach(() => {
+    jobAnswers = [{ body: { id: 'job-1', state: 'running', log: ['preflight: ok'], results: [] } }];
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const a = respond(String(url), init);
+      const status = a.status ?? 200;
+      return Promise.resolve({ ok: status < 300, status, statusText: 'x', json: async () => a.body } as Response);
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function openForm() {
+    const { EditionProvider } = await import('../edition');
+    render(
+      <EditionProvider>
+        <MemoryRouter>
+          <Overview />
+        </MemoryRouter>
+      </EditionProvider>
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /New node/ }));
+    return screen.findByText(/Install node/);
+  }
+
+  it('shows the runner’s key as a line to paste on the new machine', async () => {
+    await openForm();
+    expect(await screen.findByText(/echo 'ssh-ed25519 AAAA nexusfleet-runner' >> ~\/\.ssh\/authorized_keys/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+  });
+
+  it('starts the install and shows the job’s state and log', async () => {
+    await openForm();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    expect(await screen.findByText('Installing')).toBeInTheDocument();
+    expect(await screen.findByText(/preflight: ok/)).toBeInTheDocument();
+    const post = fetchMock.mock.calls.find(([u, i]) => String(u).endsWith('/nodes/install') && i?.method === 'POST');
+    expect(JSON.parse(String(post![1].body))).toEqual({ address: '10.0.0.5', user: 'fleet', port: 22 });
+  });
+
+  it('shows a failed job’s error as NexusFleet words it, Fix included', async () => {
+    jobAnswers = [{ body: { id: 'job-1', state: 'failed', error: 'SSH authentication failed. Fix: add the key shown above to ~/.ssh/authorized_keys', results: [] } }];
+    await openForm();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    expect(await screen.findByText(/Fix: add the key shown above/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it('lists the problems of a refused form', async () => {
+    await openForm();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), 'bad.example');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    expect(await screen.findByText('address: not reachable')).toBeInTheDocument();
+  });
+
+  it('keeps the register-only form without the feature', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      const body = String(url).endsWith('/config') ? { edition: 'community', features: ['agent-link'] } : respond(String(url)).body;
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    const { EditionProvider } = await import('../edition');
+    render(
+      <EditionProvider>
+        <MemoryRouter>
+          <Overview />
+        </MemoryRouter>
+      </EditionProvider>
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /New node/ }));
+    expect(await screen.findByText('Register node')).toBeInTheDocument();
+    expect(screen.queryByText(/Install node/)).not.toBeInTheDocument();
+  });
+});

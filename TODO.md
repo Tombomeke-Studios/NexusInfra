@@ -435,7 +435,7 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [x] Runner client for NexusFleet's `nexusfleet-runner` (#522) — `orchestrator/src/fleetRunner.ts`
 - [x] Start and follow an install job: `GET /nodes/install/ssh-key`, `POST /nodes/install` (a 20-minute `write admin` token for the caller), `GET /nodes/install/:jobId` (revokes it when done); feature `fleet-install` in `/config` when `FLEET_RUNNER_URL` is set; System page row (#522) — `orchestrator/src/fleetInstall.ts`
 - [x] `nexusfleet-runner` service in profile `fleet` in both bundles (#522)
-- [ ] The New node form installs through NexusFleet when the feature is on (#522) — `dashboard/src/components/FleetInstallForm.tsx`
+- [x] The New node form installs through NexusFleet when the feature is on (#522) — `dashboard/src/components/FleetInstallForm.tsx`
 - [ ] Document the optional NexusFleet install in "Adding a machine" (#522) — `docs/images.md`
 
 ### Final Work — the MVP for the March showcase
