@@ -1072,6 +1072,22 @@ A call that has to reach an outbound node's agent while it has no link answers `
 `{ "error": "node has no agent link" }` — including `GET /nodes/:id/disk`, which therefore answers only
 when the node can really be controlled.
 
+### Installing a node through NexusFleet  *(platform administrators · signed in, not with an API token)*
+
+Only when `FLEET_RUNNER_URL` is set (#522; `GET /config` then lists the feature `fleet-install`); otherwise
+each of these answers `404`. NexusFleet's runner does the work over SSH, exactly as `Add-NexusNode`; the panel
+starts the job and reads it back. The runner's own contract is NexusFleet's
+[panel-integration.md](https://github.com/Tombomeke-Studios/NexusFleet/blob/feature/panel-add-node/docs/panel-integration.md).
+
+| Route | Answer |
+|---|---|
+| `GET /nodes/install/ssh-key` | `{ "publicKey": "ssh-ed25519 … nexusfleet-runner" }` — the runner's key, to add to the new machine's `~/.ssh/authorized_keys`. `cache-control: no-store` |
+| `POST /nodes/install` | Body `{ address, user, port?, name?, location? }`. `202 { "jobId": "…" }`. Mints an API token for the caller (scopes `write admin`, 20 minutes) and hands it to the job only — never in an answer or a log. `400 { error, problems[] }` for a bad field (checked here, then by the runner with NexusFleet's own rules); `403` for a caller using an API token (starting a job mints one); `502 { error }` when the runner cannot be reached or refuses the panel |
+| `GET /nodes/install/:jobId` | The runner's job as it reports it: `{ id, state: queued\|running\|succeeded\|failed, address, name, createdAt, startedAt, finishedAt, results[], log[], error }`. Once `succeeded` or `failed`, the job's token is revoked. `404` for a job the runner does not know (a restarted runner forgets its jobs); `502` when the runner cannot be asked |
+
+`results` are NexusFleet's install results per host (`Host`, `Success`, `Changed`, `Step`, `Error`, the steps);
+an `error` carries NexusFleet's `Fix:` sentence.
+
 ### `WS /agent-link`  *(node agents only)*
 
 Where an outbound node's agent connects (through the gateway, public route). Headers
