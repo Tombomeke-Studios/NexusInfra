@@ -267,14 +267,22 @@ function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; o
     setTried(true);
     if (ref) onUse(ref);
   };
-
+  // Not a <form>: this sits inside the wizard's own form, and a submit from a
+  // nested form never bubbles past it, so React's onSubmit (and its
+  // preventDefault) never ran — the browser submitted for real and reloaded
+  // the page, which started the wizard over. Enter in a field does what the
+  // button does, and must not reach the wizard (it would move to the next step).
   return (
-    <form
+    <div
       className="wz-other"
+      role="form"
       aria-label="Add another image"
-      onSubmit={(e) => {
-        e.preventDefault();
-        use();
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+          e.preventDefault();
+          e.stopPropagation();
+          use();
+        }
       }}
     >
       <div className="wz-picker__top">
@@ -324,11 +332,11 @@ function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; o
           )}
         </p>
         <div className="wz-other__actions">
-          <button type="submit" className="btn btn--primary" disabled={tried && !ref}>
+          <button type="button" className="btn btn--primary" disabled={tried && !ref} onClick={use}>
             Use this image
           </button>
         </div>
       </div>
-    </form>
+    </div>
   );
 }

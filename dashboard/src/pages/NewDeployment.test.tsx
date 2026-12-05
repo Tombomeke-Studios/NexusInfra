@@ -575,6 +575,26 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     expect(document.querySelector('.wz-line .mono')).toHaveTextContent('myregistry.lan:5000/team/app:1.4');
   });
 
+  it('never puts a form inside the wizard\'s form', async () => {
+    // A submit from a nested form does not bubble, so React never saw it: the
+    // browser submitted for real and the reload started the wizard over.
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    expect(container.querySelectorAll('form form')).toHaveLength(0);
+  });
+
+  it('uses the image on Enter in a field, staying on the Source step', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'fluxerapp/fluxer{Enter}');
+    expect(screen.getByText('Your own image')).toBeInTheDocument();
+    expect(document.querySelector('.wz-line .mono')).toHaveTextContent('ghcr.io/fluxerapp/fluxer:latest');
+    expect(screen.getByText(/Step 2 of 5/)).toBeInTheDocument();
+  });
+
   it('offers another image beside Choose image, not inside the search', async () => {
     const { container } = renderForm();
     await next();

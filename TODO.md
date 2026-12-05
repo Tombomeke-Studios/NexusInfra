@@ -403,6 +403,16 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
 
+### `feature/LS/env-editor` — environment variables as a real editor (and what deploying Fluxer showed)
+- [x] "Use this image" in *Add another image* reloaded the page and started the wizard over: the form sat inside the wizard's form, and a nested form's submit never reaches React 🐛 — `components/wizard/ImagePicker.tsx`
+- [ ] Paste a whole image reference (`ghcr.io/org/app:tag`) into *Add another image* and the registry, image and tag fill themselves — `wizard.ts` `splitImageReference`
+- [ ] Viewers see a server's variable names only, never the values 🔒
+- [ ] Check variable names and values on create and edit
+- [ ] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start
+- [ ] Catalogue apps: their own variables locked, extra ones allowed
+- [ ] Environment changes in the activity log (names only)
+- [ ] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart*
+
 ### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
 - [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
 - [ ] Later: several port ranges per node, and administrators may name any free port outside them (#520)
