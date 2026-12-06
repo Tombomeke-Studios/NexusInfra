@@ -399,6 +399,8 @@ export interface CurrentUser {
 export interface LoginOptions {
   /** A 7-day session instead of 12 hours. */
   keepSignedIn?: boolean;
+  /** With a code: this browser may skip the code for the installation's days. */
+  rememberDevice?: boolean;
 }
 
 export function login(
@@ -409,7 +411,13 @@ export function login(
 ): Promise<{ token: string; mustEnrolTotp?: boolean }> {
   return request('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password, ...(code ? { code } : {}), ...(options.keepSignedIn ? { keepSignedIn: true } : {}) }),
+    body: JSON.stringify({
+      email,
+      password,
+      ...(code ? { code } : {}),
+      ...(options.keepSignedIn ? { keepSignedIn: true } : {}),
+      ...(code && options.rememberDevice ? { rememberDevice: true } : {}),
+    }),
   });
 }
 
@@ -471,6 +479,32 @@ export function endSession(id: string): Promise<void> {
 /** End every session but this one. */
 export function endOtherSessions(): Promise<void> {
   return request('/me/sessions', { method: 'DELETE' });
+}
+
+// ── Remembered devices — browsers that may skip the 2FA code a while ────────
+export interface RememberedDevice {
+  id: string;
+  /** Browser and system, from its user agent ("Firefox on Windows"); null when it sent none. */
+  label: string | null;
+  createdAt: string;
+  /** When it stops skipping the code — fixed when it was ticked, never renewed. */
+  expiresAt: string;
+  lastUsedAt: string | null;
+  /** The browser making this request. */
+  current: boolean;
+}
+
+export function listRememberedDevices(): Promise<RememberedDevice[]> {
+  return request('/me/devices');
+}
+
+/** Forget one: that browser is asked for the code at its next sign-in. */
+export function forgetDevice(id: string): Promise<void> {
+  return request(`/me/devices/${id}`, { method: 'DELETE' });
+}
+
+export function forgetAllDevices(): Promise<void> {
+  return request('/me/devices', { method: 'DELETE' });
 }
 
 // ── API tokens (#228) — a credential a script can hold ──────────────────────

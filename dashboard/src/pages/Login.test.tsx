@@ -79,6 +79,42 @@ describe('Login', () => {
     expect(JSON.parse(String(init.body))).toMatchObject({ keepSignedIn: true });
   });
 
+  it('offers to remember the device with the code, for as many days as the panel allows', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        json: async () => ({ error: 'a two-factor code is required', totpRequired: true, rememberDays: 5 }),
+      } as Response)
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin();
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await userEvent.type(await screen.findByLabelText('Two-factor code'), '123456');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Remember this device for 5 days' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await screen.findByText('Overview page');
+    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ code: '123456', rememberDevice: true });
+  });
+
+  it('does not offer it where the panel turned it off', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      json: async () => ({ error: 'a two-factor code is required', totpRequired: true, rememberDays: 0 }),
+    } as Response);
+    renderLogin();
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await screen.findByLabelText('Two-factor code');
+    expect(screen.queryByRole('checkbox', { name: /remember this device/i })).not.toBeInTheDocument();
+  });
+
   it('signs in with the email the user typed', async () => {
     fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
     renderLogin();

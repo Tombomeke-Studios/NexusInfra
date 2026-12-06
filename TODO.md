@@ -457,8 +457,8 @@ Build in order: the scaffold and the client come first, everything else sits on 
 ### `feature/LS/remember-device` — fewer 2FA prompts, a longer sign-in, and an expired session that goes to the login page
 
 - [x] An expired or ended session goes straight to the login page ("Your session has expired"), and back to the same page after signing in; an open tab goes there by itself when the session runs out. 401s that mean "signed out" carry `code: 'session_expired'`, so a wrong password on a form never signs anyone out — `dashboard/src/session.ts`, `api.ts`, `components/RequireAuth.tsx`, `pages/Login.tsx`; `orchestrator/src/auth.ts`
-- [ ] "Remember this device for 7 days" under the 2FA code: skips the code only (never the password), at most 7 days from when it was ticked, `TOTP_REMEMBER_DAYS` (1–7, 0 = off) shortens it; the secret lives in an httpOnly cookie, the server keeps only its digest
-- [ ] A remembered device is forgotten on a password change or reset, 2FA turned off, a recovery code used, and "sign out everywhere"; the Account page lists them with *Forget* and *Forget all*
+- [x] "Remember this device for 7 days" under the 2FA code: skips the code only (never the password), at most 7 days from when it was ticked, `TOTP_REMEMBER_DAYS` (1–7, 0 = off) shortens it; the secret lives in an httpOnly cookie, the server keeps only its digest — `orchestrator/src/rememberDevice.ts`, `auth.ts`, migration `20261207090000_add_remembered_devices`, `dashboard/src/pages/Login.tsx`
+- [x] A remembered device is forgotten on a password change or reset, 2FA turned off, a recovery code used, and "sign out everywhere"; the Account page lists them (two-factor card) with *Forget* and *Forget all* — `orchestrator/src/auth.ts` (`/me/devices`), `dashboard/src/pages/Account.tsx`
 - [x] "Keep me signed in" at sign-in: a 7-day session instead of 12 hours, fixed from sign-in, ended by the same things as any session — `orchestrator/src/auth.ts` (`KEEP_SIGNED_IN_TTL`), `dashboard/src/pages/Login.tsx`
 
 ---

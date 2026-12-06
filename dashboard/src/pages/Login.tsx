@@ -18,6 +18,10 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
   const [needsCode, setNeedsCode] = useState(false);
   const [code, setCode] = useState('');
   const [keepSignedIn, setKeepSignedIn] = useState(false);
+  // How many days this panel lets a browser skip the code; 0 = not offered. The
+  // server says so when it asks for the code.
+  const [rememberDays, setRememberDays] = useState(0);
+  const [rememberDevice, setRememberDevice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
@@ -50,7 +54,7 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
     setBusy(true);
     setError(null);
     try {
-      const { token } = registering ? await register(email, password) : await login(email, password, code || undefined, { keepSignedIn });
+      const { token } = registering ? await register(email, password) : await login(email, password, code || undefined, { keepSignedIn, rememberDevice });
       setToken(token);
       navigate(registering ? '/' : next, { replace: true });
     } catch (err) {
@@ -59,6 +63,7 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
       // everybody up front.
       if (err instanceof ApiError && err.body?.totpRequired === true) {
         setNeedsCode(true);
+        setRememberDays(typeof err.body.rememberDays === 'number' ? err.body.rememberDays : 0);
         setError(code ? 'That code is not valid — try the next one your app shows' : null);
       } else {
         setError(err instanceof Error ? err.message : registering ? 'Could not create the account' : 'Login failed');
@@ -159,6 +164,13 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
                     aria-label="Two-factor code"
                   />
                   <span className="field__hint">From your authenticator app — or one of the recovery codes you saved.</span>
+                </label>
+              )}
+
+              {needsCode && !registering && rememberDays > 0 && (
+                <label className="check-line">
+                  <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} />
+                  Remember this device for {rememberDays} {rememberDays === 1 ? 'day' : 'days'}
                 </label>
               )}
 
