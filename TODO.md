@@ -120,6 +120,7 @@ Working checklist and roadmap, grouped per branch. Conventions and the iteration
 - [x] Proxy tab nodes as one line each (name, role, address, status), settings folded and explained behind a (?) — `pages/Proxy.tsx` (`ProxyNode`)
 - [x] Proxy tab on a phone: the add form in rows (server; port and protocol; container port and LAN only; buttons), a domain breaks only after a dot — `components/ProxyCards.tsx`, `components.css`
 - [x] New Deployment offers Application first (then Website, Game server), as in Preferences — the default type was already Application — `pages/NewDeployment.tsx`, `pages/Preferences.tsx`
+- [x] Servers tab: the page no longer shifts sideways when the list makes it scroll (`scrollbar-gutter: stable` on every page); every row as tall as one with buttons; on a phone the search and status filter share a line, a long name wraps flush left and the kind badge is left out — `pages/Servers.tsx`, `index.css`, `components.css`
 
 ### `feature/finvault-compose` — run NexusInfra beside FinVault from source
 

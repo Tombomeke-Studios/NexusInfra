@@ -595,6 +595,56 @@
     display: none;
   }
 }
+/* Servers tab: search and status on one line, the count at the end. */
+.servers-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: var(--space-4);
+}
+.servers-bar input {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+.servers-bar select {
+  flex: none;
+  width: auto;
+}
+/* A server's name and kind on one line; a long name wraps, flush left. */
+.server-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.server-name .name-btn {
+  text-align: left;
+}
+.server-kind {
+  flex: none;
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-subtle);
+}
+/* Every row as tall as one with buttons, whatever its state (placing…, view only). */
+.server-actions {
+  min-height: 32px;
+  align-items: center;
+}
+@media (max-width: 560px) {
+  .servers-bar input {
+    flex: 1 1 150px;
+  }
+  /* On a phone the kind would wrap under the name; the server's page says it. */
+  .server-kind {
+    display: none;
+  }
+}
 /* A long image reference (ghcr.io/org/app:2026.1204.133614) is cut, not the
    table widened: the whole name is its title, and on the server's page. */
 .server-image {
