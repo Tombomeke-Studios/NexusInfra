@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   PLATFORM_PERMISSIONS,
+  accountActionProblem,
+  accountAllowances,
+  createAccountProblem,
+  type AccountAction,
   canOnPlatform,
   holdsPlatformPermission,
   needsAdminScope,
@@ -46,5 +50,78 @@ describe('platform permissions', () => {
       const panel = /^(nodes|proxy|accounts|system|billing)\./.test(p) || p === 'databases.expose';
       expect(needsAdminScope(p)).toBe(panel);
     }
+  });
+});
+
+describe('account rank', () => {
+  const owner = { id: 'o1', platformRole: 'owner' };
+  const owner2 = { id: 'o2', platformRole: 'owner' };
+  const admin = { id: 'a1', platformRole: 'admin' };
+  const admin2 = { id: 'a2', platformRole: 'admin' };
+  const user = { id: 'u1', platformRole: 'user' };
+  const problem = (actor: typeof owner, target: typeof owner, action: AccountAction, newRole?: string, ownerCount = 2) =>
+    accountActionProblem({ actor, target, action, newRole, ownerCount });
+
+  it('lets an admin manage users but never another admin or an owner', () => {
+    for (const action of ['password', 'edit', 'disable', 'delete'] as const) {
+      expect(problem(admin, user, action)).toBeNull();
+      expect(problem(admin, admin2, action)).toMatch(/only an owner/);
+      expect(problem(admin, owner, action)).toMatch(/owner/);
+    }
+  });
+
+  it('lets only an owner make someone an administrator or an owner', () => {
+    expect(problem(admin, user, 'role', 'admin')).toMatch(/only an owner/);
+    expect(problem(admin, user, 'role', 'owner')).toMatch(/only an owner/);
+    expect(problem(owner, user, 'role', 'admin')).toBeNull();
+    expect(problem(owner, user, 'role', 'owner')).toBeNull();
+    expect(problem(owner, admin, 'role', 'user')).toBeNull();
+  });
+
+  it("keeps owners out of each other's accounts", () => {
+    for (const action of ['password', 'edit', 'role', 'disable', 'delete'] as const) {
+      expect(problem(owner, owner2, action, 'user')).toMatch(/owners cannot change each other/);
+    }
+  });
+
+  it('lets anyone step down, but never the last owner', () => {
+    expect(problem(owner, owner, 'role', 'admin', 2)).toBeNull();
+    expect(problem(owner, owner, 'role', 'user', 1)).toMatch(/last owner/);
+    expect(problem(admin, admin, 'role', 'user')).toBeNull();
+    expect(problem(admin, admin, 'role', 'owner')).toMatch(/step down/);
+    expect(problem(user, user, 'role', 'admin')).toMatch(/step down/);
+  });
+
+  it('never lets anyone disable or delete their own account', () => {
+    expect(problem(owner, owner, 'disable')).toMatch(/your own account/);
+    expect(problem(admin, admin, 'delete')).toMatch(/your own account/);
+  });
+
+  it('lets only an owner create an administrator or an owner', () => {
+    expect(createAccountProblem(admin, 'user')).toBeNull();
+    expect(createAccountProblem(admin, 'admin')).toMatch(/only an owner/);
+    expect(createAccountProblem(owner, 'owner')).toBeNull();
+  });
+});
+
+describe('account allowances', () => {
+  const roles = ['owner', 'admin', 'user'];
+  it('tells an admin what they may do to a user, and that they may not promote', () => {
+    const a = accountAllowances({ id: 'a', platformRole: 'admin' }, { id: 'u', platformRole: 'user' }, 1, roles);
+    expect(a.actions).toEqual(['password', 'edit', 'disable', 'delete']);
+    expect(a.roles).toEqual([]);
+  });
+
+  it('offers an owner every role for a user, and stepping down for themselves when not the last', () => {
+    expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'u', platformRole: 'user' }, 1, roles).roles).toEqual(['owner', 'admin']);
+    expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'o', platformRole: 'owner' }, 2, roles)).toEqual({
+      actions: ['password', 'edit', 'role'],
+      roles: ['admin', 'user'],
+    });
+    expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'o', platformRole: 'owner' }, 1, roles).roles).toEqual([]);
+  });
+
+  it('offers nothing on another owner', () => {
+    expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'o2', platformRole: 'owner' }, 2, roles)).toEqual({ actions: [], roles: [] });
   });
 });

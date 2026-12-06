@@ -189,6 +189,14 @@ the panel shows only what they allow. And a password change that requires
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 
+### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
+
+Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,
+`delete`) — and `assignableRoles`, the roles the caller may change it to. Both are the rank rules below,
+answered here so the panel keeps no copy of them. `POST /users` creates one
+(`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner
+(`403`). `GET /me` lists the roles you may create as `creatableRoles` when you manage accounts.
+
 ### `POST /users/:id/password`  *(platform administrators)*
 
 Set somebody's password without knowing the old one (#226) — the community edition's answer to a
@@ -197,10 +205,9 @@ anyway. Body `{ "newPassword": "…" }` → `204`.
 
 Two rules make this safe to give an `admin` rather than only an `owner`:
 
-- **You cannot reset an account that outranks you** (`403`), or any administrator an owner appoints
-  could lock the owner out and take the installation. Admin-resets-admin is allowed; they already hold
-  the same power, and refusing it makes the panel useless the moment one of two admins forgets a
-  password.
+- **Rank** (`403`): an admin resets users only; an owner also admins; and an owner's password is reset by
+  nobody but that owner — or any administrator an owner appoints could lock the owner out and take the
+  installation. Several owners may exist and cannot change each other's accounts.
 - **Every session of that account ends** (#227). A reset is what you do when you suspect somebody else
   is in the account, so leaving their existing token working would defeat the exercise.
 

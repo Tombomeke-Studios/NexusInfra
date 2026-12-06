@@ -11,8 +11,21 @@ import { permissionsFor } from '../test/permissions';
 // them, so onboarding a second person in the community edition — where people do
 // not register themselves — meant curl (#222).
 
-const ADMIN = { id: 'u1', email: 'root@example.com', displayName: 'Root', platformRole: 'admin', permissions: permissionsFor('admin'), createdAt: new Date().toISOString() };
-const LIST = [ADMIN, { id: 'u2', email: 'ada@example.com', displayName: 'Ada', platformRole: 'user', createdAt: new Date().toISOString() }];
+// The caller: an owner, so every role may be created. `allowed`/`assignableRoles`
+// are the orchestrator's rank rules, answered per row.
+const ADMIN = {
+  id: 'u1',
+  email: 'root@example.com',
+  displayName: 'Root',
+  platformRole: 'owner',
+  permissions: permissionsFor('owner'),
+  creatableRoles: ['owner', 'admin', 'user'],
+  createdAt: new Date().toISOString(),
+};
+const LIST = [
+  { ...ADMIN, allowed: ['password', 'edit'], assignableRoles: [] },
+  { id: 'u2', email: 'ada@example.com', displayName: 'Ada', platformRole: 'user', createdAt: new Date().toISOString(), allowed: ['password', 'edit', 'role', 'disable', 'delete'], assignableRoles: ['owner', 'admin'] },
+];
 
 function renderUsers() {
   render(
@@ -61,6 +74,22 @@ describe('Users', () => {
       password: 'first-password',
       platformRole: 'admin',
     });
+  });
+
+  it('offers an administrator only what the rank rules let them do', async () => {
+    const admin = { ...ADMIN, platformRole: 'admin', permissions: permissionsFor('admin'), creatableRoles: ['user'] };
+    const rows = [
+      { ...admin, allowed: ['password', 'edit'], assignableRoles: [] },
+      { id: 'u3', email: 'peer@example.com', displayName: 'Peer', platformRole: 'admin', createdAt: new Date().toISOString(), allowed: [], assignableRoles: [] },
+    ];
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve({ ok: true, status: 200, json: async () => (String(url).includes('/me') ? admin : rows) } as Response)
+    );
+    renderUsers();
+    await screen.findByText('peer@example.com');
+    expect(screen.queryByRole('button', { name: 'admin' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'user' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reset the password for peer@example.com' })).not.toBeInTheDocument();
   });
 
   it('explains a 403 rather than showing an empty list', async () => {

@@ -131,3 +131,90 @@ export function holdsPlatformPermission(
   if (caller.scopes && needsAdminScope(permission)) return scopeAllowsAdmin(caller.scopes);
   return true;
 }
+
+// ---------------------------------------------------------------------------
+// Rank — who may touch whose account (Liam, 2026-11-30)
+//
+// The permissions above say *whether* you manage accounts; rank says *whose*.
+// Several owners may exist. An owner's account is touched only by that owner
+// (they may step down, never as the last one); an admin's only by an owner;
+// everyone else's by anyone holding `accounts.manage`. Without this, any
+// administrator an owner appointed could lock that owner out and take the
+// installation.
+
+/** What can be done to an account from the Accounts page. */
+export type AccountAction = 'password' | 'edit' | 'role' | 'disable' | 'delete';
+
+const RANK: Record<string, number> = { user: 1, admin: 2, owner: 3 };
+
+/** An unknown role ranks as the least. */
+export function rankOf(role: string): number {
+  return RANK[role] ?? 1;
+}
+
+export interface AccountActionInput {
+  actor: { id: string; platformRole: string };
+  target: { id: string; platformRole: string };
+  action: AccountAction;
+  /** For `role`: the role asked for. */
+  newRole?: string;
+  /** How many owner accounts exist now. */
+  ownerCount: number;
+}
+
+/**
+ * Why `actor` may not do `action` to `target`, or null when they may. Whether
+ * the actor manages accounts at all is the route's permission check; this is
+ * the rank on top of it.
+ */
+export function accountActionProblem(input: AccountActionInput): string | null {
+  const { actor, target, action, newRole, ownerCount } = input;
+  const self = actor.id === target.id;
+
+  if (self) {
+    if (action === 'disable') return 'you cannot disable your own account';
+    if (action === 'delete') return 'you cannot delete your own account';
+    if (action === 'role') {
+      if (newRole === undefined || rankOf(newRole) >= rankOf(target.platformRole)) {
+        return 'you can only step down to a lower role yourself';
+      }
+      if (target.platformRole === 'owner' && ownerCount <= 1) {
+        return 'you are the last owner; make someone else an owner first';
+      }
+    }
+    return null;
+  }
+
+  if (target.platformRole === 'owner') return "only an owner can change their own account; owners cannot change each other's";
+  if (target.platformRole === 'admin' && actor.platformRole !== 'owner') return "only an owner can change an administrator's account";
+  if (action === 'role' && newRole !== undefined && rankOf(newRole) >= rankOf('admin') && actor.platformRole !== 'owner') {
+    return 'only an owner can make someone an administrator or an owner';
+  }
+  return null;
+}
+
+/** Why `actor` may not create an account with `role`, or null. */
+export function createAccountProblem(actor: { platformRole: string }, role: string): string | null {
+  if (rankOf(role) >= rankOf('admin') && actor.platformRole !== 'owner') {
+    return 'only an owner can create an administrator or an owner';
+  }
+  return null;
+}
+
+const ACCOUNT_ACTIONS: readonly AccountAction[] = ['password', 'edit', 'role', 'disable', 'delete'];
+
+/**
+ * What `actor` may do to `target`, and which roles they may give it — what the
+ * Accounts page offers, so it needs no copy of the rank rules. `roles` is the
+ * set it may *change to*; the current role is not in it.
+ */
+export function accountAllowances(
+  actor: { id: string; platformRole: string },
+  target: { id: string; platformRole: string },
+  ownerCount: number,
+  roles: readonly string[]
+): { actions: AccountAction[]; roles: string[] } {
+  const actions = ACCOUNT_ACTIONS.filter((action) => action === 'role' || !accountActionProblem({ actor, target, action, ownerCount }));
+  const assignable = roles.filter((r) => r !== target.platformRole && !accountActionProblem({ actor, target, action: 'role', newRole: r, ownerCount }));
+  return { actions: assignable.length ? actions : actions.filter((a) => a !== 'role'), roles: assignable };
+}

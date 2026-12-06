@@ -389,6 +389,18 @@ export interface CurrentUser {
   emailVerified?: boolean;
   /** What this account may do to the panel (`GET /me` only) — read it with `hasPermission`. */
   permissions?: PlatformPermission[];
+  /** The roles this account may create others with (`GET /me`, account managers only). */
+  creatableRoles?: PlatformRole[];
+}
+
+/** What the caller may do to one account — the orchestrator's rank rules, answered per row. */
+export type AccountAction = 'password' | 'edit' | 'role' | 'disable' | 'delete';
+
+/** An account as `GET /users` lists it. */
+export interface AccountRow extends CurrentUser {
+  allowed: AccountAction[];
+  /** The roles the caller may change this account to. */
+  assignableRoles: PlatformRole[];
 }
 
 /**
@@ -550,7 +562,7 @@ export function changePassword(currentPassword: string, newPassword: string): Pr
 }
 
 /** Administrator-only account list — how a panel admin sees who has access. */
-export function listUsers(): Promise<CurrentUser[]> {
+export function listUsers(): Promise<AccountRow[]> {
   return request('/users');
 }
 

@@ -1,8 +1,16 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
+import { PLATFORM_ROLES, canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
 import type { ApiTokenRecord, RememberedDeviceRecord, Repository, SessionRecord, UserRecord } from './types.js';
-import { canOnPlatform, holdsPlatformPermission, platformPermissionsOf, type PlatformPermission } from './platform.js';
+import {
+  accountActionProblem,
+  accountAllowances,
+  canOnPlatform,
+  createAccountProblem,
+  holdsPlatformPermission,
+  platformPermissionsOf,
+  type PlatformPermission,
+} from './platform.js';
 import { createLoginLimiter, loginKeys, type LoginLimiter } from './loginLimiter.js';
 import {
   formatScopes,
@@ -586,7 +594,15 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
     if (!user) return res.status(404).json({ error: 'user not found' });
     // What this account may do to the panel, so the dashboard shows only what
     // will work — and never keeps its own copy of the matrix.
-    return res.json({ ...toPublicUser(user), permissions: platformPermissionsOf(roleOf(user)) });
+    const permissions = platformPermissionsOf(roleOf(user));
+    return res.json({
+      ...toPublicUser(user),
+      permissions,
+      // The roles this account may create others with, for the Accounts page.
+      ...(permissions.includes('accounts.manage')
+        ? { creatableRoles: PLATFORM_ROLES.filter((r) => !createAccountProblem(user, r)) }
+        : {}),
+    });
   });
 
   router.post('/me/password', async (req: Request, res: Response) => {
@@ -861,6 +877,11 @@ function toPublicToken(token: ApiTokenRecord) {
   };
 }
 
+/** How many owner accounts exist — the last one may never step down or go. */
+async function countOwners(repo: Repository): Promise<number> {
+  return (await repo.listUsers()).filter((u) => u.platformRole === 'owner').length;
+}
+
 /**
  * Account administration. This is how accounts come into being in the community
  * edition, where self-registration is closed — and how anyone is looked up by
@@ -870,8 +891,27 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
   const { users, repo } = deps;
   const router = Router();
 
-  router.get('/users', requirePlatformPermission('accounts.view'), async (_req: Request, res: Response) => {
-    res.json((await repo.listUsers()).map(toPublicUser));
+  /**
+   * Every account, each with what the caller may do to it (`allowed`) and the
+   * roles they may give it (`assignableRoles`) — the rank rules, answered here
+   * so the Accounts page never keeps its own copy of them.
+   */
+  router.get('/users', requirePlatformPermission('accounts.view'), async (req: Request, res: Response) => {
+    const actor = principalOf(req);
+    const all = await repo.listUsers();
+    const owners = all.filter((u) => u.platformRole === 'owner').length;
+    const manages = holdsPlatformPermission(actor, 'accounts.manage');
+    const setsRoles = holdsPlatformPermission(actor, 'accounts.roles');
+    res.json(
+      all.map((u) => {
+        const { actions, roles } = accountAllowances(actor, u, owners, PLATFORM_ROLES);
+        return {
+          ...toPublicUser(u),
+          allowed: manages ? actions.filter((a) => a !== 'role' || setsRoles) : [],
+          assignableRoles: manages && setsRoles ? roles : [],
+        };
+      })
+    );
   });
 
   router.post('/users', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
@@ -879,6 +919,8 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
     if (platformRole !== undefined && !isPlatformRole(platformRole)) {
       return res.status(400).json({ error: 'platformRole must be owner, admin or user' });
     }
+    const refused = createAccountProblem(principalOf(req), platformRole ?? 'user');
+    if (refused) return res.status(403).json({ error: refused });
     // An administrator vouches for the address they type (#367).
     const result = await users.register({ email: String(email ?? ''), password: String(password ?? ''), displayName, platformRole, verified: true });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
@@ -894,9 +936,9 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
    *
    * Two rules make this safe to hand to an `admin` rather than only an `owner`:
    *
-   * - You cannot reset an account that outranks you, or the installation's owner
-   *   could be locked out by any administrator they appointed. An admin resetting
-   *   another admin is allowed; both already hold the same power.
+   * - Rank (`accountActionProblem`): an admin resets users only, an owner also
+   *   admins, and an owner's password is reset by nobody but that owner — or
+   *   any administrator they appointed could lock them out.
    * - Every session belonging to that account ends (#227). A reset is what you do
    *   when you think somebody else is in the account — leaving their existing
    *   token working would defeat the entire exercise.
@@ -906,10 +948,8 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
     const target = await repo.getUser(req.params.id);
     if (!target) return res.status(404).json({ error: 'account not found' });
 
-    const rank: Record<string, number> = { user: 0, admin: 1, owner: 2 };
-    if ((rank[target.platformRole] ?? 0) > (rank[actor.platformRole] ?? 0)) {
-      return res.status(403).json({ error: 'you cannot reset the password of an account that outranks you' });
-    }
+    const refused = accountActionProblem({ actor, target, action: 'password', ownerCount: await countOwners(repo) });
+    if (refused) return res.status(403).json({ error: refused });
 
     const result = await users.resetPassword(target.id, String((req.body ?? {}).newPassword ?? ''));
     if (!result.ok) return res.status(result.status).json({ error: result.error });

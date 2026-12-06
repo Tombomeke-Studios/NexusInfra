@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { listUsers, createUser, getCurrentUser, resetUserPassword, ApiError, type CurrentUser, type PlatformRole } from '../api';
+import { listUsers, createUser, getCurrentUser, resetUserPassword, ApiError, type AccountRow, type CurrentUser, type PlatformRole } from '../api';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
@@ -17,18 +17,16 @@ import { Loading } from '../components/Loading';
 // The nav hides this page from non-administrators, but that is cosmetic — the API
 // answers 403 regardless, which is the real gate.
 
-const ROLES: PlatformRole[] = ['user', 'admin', 'owner'];
-
 const ROLE_HELP: Record<PlatformRole, string> = {
   user: 'Can deploy and manage their own servers, and anything shared with them.',
-  admin: 'Everything a user can, plus managing nodes and creating accounts.',
-  owner: 'Full control of the installation.',
+  admin: 'Everything a user can, plus managing nodes and the accounts of users.',
+  owner: 'Full control of the installation, including administrators. There may be several; owners cannot change each other.',
 };
 
 export function Users() {
   const { toast } = useToast();
   const { prompt } = useDialog();
-  const [users, setUsers] = useState<CurrentUser[] | null>(null);
+  const [users, setUsers] = useState<AccountRow[] | null>(null);
   const [me, setMe] = useState<CurrentUser | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -62,7 +60,7 @@ export function Users() {
 
   // Resetting a password is how somebody gets back in when they have forgotten
   // theirs; there is no mail server to assume in the community edition (#226).
-  const resetPassword = async (user: CurrentUser) => {
+  const resetPassword = async (user: AccountRow) => {
     const next = await prompt({
       title: `Reset the password for ${user.email}`,
       message: 'They are signed out everywhere and should change it once they are back in. Tell it to them yourself — the panel has no mail server to send it through.',
@@ -133,7 +131,8 @@ export function Users() {
           <div className="field">
             <span className="field__label">Platform role</span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {ROLES.map((r) => (
+              {/* Only the roles this account may hand out: an admin creates users. */}
+              {(me?.creatableRoles ?? ['user']).map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -180,14 +179,16 @@ export function Users() {
               </span>
               <span className={`badge${u.platformRole === 'user' ? '' : ' badge--info'}`} style={{ textTransform: 'capitalize' }}>{u.platformRole}</span>
               <span className="subtle" style={{ fontSize: '.8rem', minWidth: 90, textAlign: 'right' }}>{formatRelative(u.createdAt)}</span>
-              <button
-                className="btn btn--secondary btn--sm"
-                data-ripple
-                onClick={() => void resetPassword(u)}
-                aria-label={`Reset the password for ${u.email}`}
-              >
-                Reset password
-              </button>
+              {u.allowed?.includes('password') && (
+                <button
+                  className="btn btn--secondary btn--sm"
+                  data-ripple
+                  onClick={() => void resetPassword(u)}
+                  aria-label={`Reset the password for ${u.email}`}
+                >
+                  Reset password
+                </button>
+              )}
             </div>
           ))
         )}

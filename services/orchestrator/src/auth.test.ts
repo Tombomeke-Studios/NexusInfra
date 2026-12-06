@@ -542,14 +542,43 @@ describe('password reset by an administrator', () => {
     expect(adminUser.platformRole).toBe('admin');
   });
 
-  it('allows an administrator to reset another administrator', async () => {
-    // They already hold the same power; refusing this only makes the panel
-    // useless the moment one of two admins forgets a password.
+  it("leaves an administrator's password to an owner (Liam, 2026-11-30)", async () => {
     await makeUser('admin2@example.com', 'admin-password', 'admin');
     const other = await makeUser('admin3@example.com', 'their-password', 'admin');
-    const token = await tokenFor('admin2@example.com', 'admin-password');
+    const peer = await tokenFor('admin2@example.com', 'admin-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
 
-    await request(app).post(`/users/${other.id}/password`).set('authorization', `Bearer ${token}`).send({ newPassword: 'reset-by-peer' }).expect(204);
+    const refused = await request(app).post(`/users/${other.id}/password`).set('authorization', `Bearer ${peer}`).send({ newPassword: 'reset-by-peer' });
+    expect(refused.status).toBe(403);
+    await request(app).post(`/users/${other.id}/password`).set('authorization', `Bearer ${owner}`).send({ newPassword: 'reset-by-owner' }).expect(204);
+  });
+
+  it("keeps owners out of each other's passwords", async () => {
+    const second = await makeUser('owner2@example.com', 'second-owner', 'owner');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    const res = await request(app).post(`/users/${second.id}/password`).set('authorization', `Bearer ${owner}`).send({ newPassword: 'taking-over-now' });
+    expect(res.status).toBe(403);
+  });
+
+  it('lists what the caller may do to each account', async () => {
+    const peer = await makeUser('admin3@example.com', 'their-password', 'admin');
+    const ada = await makeUser('ada@example.com', 'her-password');
+    await makeUser('admin2@example.com', 'admin-password', 'admin');
+    const token = await tokenFor('admin2@example.com', 'admin-password');
+    const rows = (await request(app).get('/users').set('authorization', `Bearer ${token}`)).body as Array<{ id: string; allowed: string[]; assignableRoles: string[] }>;
+    expect(rows.find((r) => r.id === peer.id)).toMatchObject({ allowed: [], assignableRoles: [] });
+    expect(rows.find((r) => r.id === ada.id)).toMatchObject({ allowed: ['password', 'edit', 'disable', 'delete'], assignableRoles: [] });
+    expect((await request(app).get('/me').set('authorization', `Bearer ${token}`)).body.creatableRoles).toEqual(['user']);
+  });
+
+  it('lets only an owner create an administrator', async () => {
+    await makeUser('admin2@example.com', 'admin-password', 'admin');
+    const admin = await tokenFor('admin2@example.com', 'admin-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    const body = { email: 'new@example.com', password: 'password1', platformRole: 'admin' };
+
+    expect((await request(app).post('/users').set('authorization', `Bearer ${admin}`).send(body)).status).toBe(403);
+    expect((await request(app).post('/users').set('authorization', `Bearer ${owner}`).send(body)).status).toBe(201);
   });
 
   it('is refused to an ordinary user', async () => {

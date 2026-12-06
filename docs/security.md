@@ -103,6 +103,14 @@ An API token may use the permissions that administer the installation (`nodes.*`
 `accounts.*`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin` scope (#228).
 A scope never adds what the account's role lacks.
 
+**Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
+accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
+who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages
+accounts. Only an owner makes someone an admin or an owner, and nobody disables or deletes their own
+account. Without this, any administrator an owner appointed could lock that owner out and take the
+installation. A consequence worth knowing: an owner who forgets their password is let back in only by
+the mailed reset (#344) — another owner cannot do it for them.
+
 The role is read from the account on every request, never from the token: a token carries the role it
 was signed with, and a demoted administrator must stop administering on their next request, not when
 that token runs out.
