@@ -1,3 +1,4 @@
+import { endExpiredSession } from './session';
 // Typed client for the Orchestrator HTTP API (:9200). In dev the base URL is
 // `/api`, which Vite proxies to the Orchestrator (see vite.config.ts); override
 // with VITE_ORCHESTRATOR_URL for other setups. The JWT (set by the login page)
@@ -317,6 +318,27 @@ export class ApiError extends Error {
   }
 }
 
+/** The server's mark on a 401 that means this sign-in is over (orchestrator `auth.ts`). */
+export const SESSION_EXPIRED = 'session_expired';
+
+/**
+ * A 401 that says the sign-in is over goes to the login page — but only when this
+ * request carried a session (a wrong password on a form is a 401 too, without the
+ * mark). `body` is the error body when the caller already read it.
+ */
+async function endIfSessionExpired(res: Response, token: string | null, body?: unknown): Promise<void> {
+  if (res.status !== 401 || !token) return;
+  let parsed = body;
+  if (parsed === undefined) {
+    try {
+      parsed = await res.json();
+    } catch {
+      parsed = null;
+    }
+  }
+  if ((parsed as { code?: unknown } | null)?.code === SESSION_EXPIRED) endExpiredSession();
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const res = await fetch(`${BASE}${path}`, {
@@ -337,6 +359,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // non-JSON error body; keep the status text
     }
+    await endIfSessionExpired(res, token, parsed);
     throw new ApiError(res.status, message, parsed);
   }
 
@@ -372,8 +395,30 @@ export interface CurrentUser {
  * the server tells them apart and asking someone which kind they are holding is
  * a question about our implementation, not theirs.
  */
-export function login(email: string, password: string, code?: string): Promise<{ token: string; mustEnrolTotp?: boolean }> {
-  return request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, ...(code ? { code } : {}) }) });
+/** What the person ticked on the login page. Each is sent only when ticked. */
+export interface LoginOptions {
+  /** A 7-day session instead of 12 hours. */
+  keepSignedIn?: boolean;
+  /** With a code: this browser may skip the code for the installation's days. */
+  rememberDevice?: boolean;
+}
+
+export function login(
+  email: string,
+  password: string,
+  code?: string,
+  options: LoginOptions = {}
+): Promise<{ token: string; mustEnrolTotp?: boolean }> {
+  return request('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      password,
+      ...(code ? { code } : {}),
+      ...(options.keepSignedIn ? { keepSignedIn: true } : {}),
+      ...(code && options.rememberDevice ? { rememberDevice: true } : {}),
+    }),
+  });
 }
 
 // ── Two-factor authentication (#229) ────────────────────────────────────────
@@ -434,6 +479,32 @@ export function endSession(id: string): Promise<void> {
 /** End every session but this one. */
 export function endOtherSessions(): Promise<void> {
   return request('/me/sessions', { method: 'DELETE' });
+}
+
+// ── Remembered devices — browsers that may skip the 2FA code a while ────────
+export interface RememberedDevice {
+  id: string;
+  /** Browser and system, from its user agent ("Firefox on Windows"); null when it sent none. */
+  label: string | null;
+  createdAt: string;
+  /** When it stops skipping the code — fixed when it was ticked, never renewed. */
+  expiresAt: string;
+  lastUsedAt: string | null;
+  /** The browser making this request. */
+  current: boolean;
+}
+
+export function listRememberedDevices(): Promise<RememberedDevice[]> {
+  return request('/me/devices');
+}
+
+/** Forget one: that browser is asked for the code at its next sign-in. */
+export function forgetDevice(id: string): Promise<void> {
+  return request(`/me/devices/${id}`, { method: 'DELETE' });
+}
+
+export function forgetAllDevices(): Promise<void> {
+  return request('/me/devices', { method: 'DELETE' });
 }
 
 // ── API tokens (#228) — a credential a script can hold ──────────────────────
@@ -1296,7 +1367,10 @@ async function streamSse(path: string, onData: (data: string) => void, signal: A
     headers: token ? { authorization: `Bearer ${token}` } : {},
     signal,
   });
-  if (!res.ok || !res.body) throw new ApiError(res.status, 'stream unavailable');
+  if (!res.ok || !res.body) {
+    await endIfSessionExpired(res, token);
+    throw new ApiError(res.status, 'stream unavailable');
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
@@ -1354,12 +1428,14 @@ export async function uploadFile(id: string, path: string, file: Blob): Promise<
   });
   if (!res.ok) {
     let message = res.statusText;
+    let body: { error?: string } | null = null;
     try {
-      const body = (await res.json()) as { error?: string };
+      body = (await res.json()) as { error?: string };
       if (body?.error) message = body.error;
     } catch {
       // non-JSON error body; keep the status text
     }
+    await endIfSessionExpired(res, token, body);
     throw new ApiError(res.status, message);
   }
 }
@@ -1444,6 +1520,7 @@ export async function downloadBackup(id: string, backupId: string): Promise<{ bl
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    await endIfSessionExpired(res, token, body);
     throw new ApiError(res.status, body?.error ?? res.statusText, body);
   }
   const disposition = res.headers.get('content-disposition') ?? '';

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Account } from './Account';
@@ -230,12 +230,13 @@ describe('Account two-factor', () => {
   const fetchMock = vi.fn();
 
   /** Drive the card by saying what `GET /me/totp` currently reports. */
-  function mockWith(totp: { enabled: boolean; enabledAt: string | null; recoveryCodesRemaining: number }) {
+  function mockWith(totp: { enabled: boolean; enabledAt: string | null; recoveryCodesRemaining: number }, devices: unknown[] = []) {
     fetchMock.mockImplementation((url: string, opts?: { method?: string }) => {
       const path = String(url);
       const method = opts?.method ?? 'GET';
       let body: unknown = ME;
-      if (path.includes('/me/totp/verify')) body = { recoveryCodes: ['AAAAA-11111', 'BBBBB-22222'], token: 'fresh-token' };
+      if (path.includes('/me/devices')) body = method === 'DELETE' ? null : devices;
+      else if (path.includes('/me/totp/verify')) body = { recoveryCodes: ['AAAAA-11111', 'BBBBB-22222'], token: 'fresh-token' };
       else if (path.includes('/me/totp')) body = method === 'POST' ? { secret: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://totp/NexusInfra:ada' } : totp;
       else if (path.includes('/me/tokens')) body = [];
       else if (path.includes('/me/sessions')) body = SESSIONS;
@@ -292,5 +293,33 @@ describe('Account two-factor', () => {
     const call = fetchMock.mock.calls.find(([u, o]) => String(u).includes('/me/totp') && o?.method === 'DELETE');
     expect(call).toBeDefined();
     expect(JSON.parse(call![1].body as string)).toEqual({ password: 'my-password' });
+  });
+
+  const DEVICES = [
+    { id: 'd1', label: 'Firefox on Windows', createdAt: new Date().toISOString(), expiresAt: '2026-12-14T10:00:00.000Z', lastUsedAt: null, current: true },
+    { id: 'd2', label: 'Safari on iOS', createdAt: new Date().toISOString(), expiresAt: '2026-12-13T10:00:00.000Z', lastUsedAt: null, current: false },
+  ];
+
+  it('lists the remembered devices, one line each, and forgets one or all', async () => {
+    mockWith({ enabled: true, enabledAt: new Date().toISOString(), recoveryCodesRemaining: 7 }, DEVICES);
+    renderAccount();
+
+    const list = await screen.findByRole('region', { name: 'Remembered devices' });
+    expect(within(list).getByText('Firefox on Windows')).toBeInTheDocument();
+    expect(within(list).getByText('Safari on iOS')).toBeInTheDocument();
+    expect(within(list).getByText('this device')).toBeInTheDocument();
+
+    await userEvent.click(within(list).getAllByRole('button', { name: 'Forget' })[1]);
+    expect(fetchMock.mock.calls.find(([u, o]) => String(u).includes('/me/devices/d2') && o?.method === 'DELETE')).toBeDefined();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Forget all (2)' }));
+    expect(fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/me/devices') && o?.method === 'DELETE')).toBeDefined();
+  });
+
+  it('shows no device list when nothing is remembered', async () => {
+    mockWith({ enabled: true, enabledAt: new Date().toISOString(), recoveryCodesRemaining: 7 });
+    renderAccount();
+    await screen.findByText(/7 recovery codes left/i);
+    expect(screen.queryByRole('region', { name: 'Remembered devices' })).not.toBeInTheDocument();
   });
 });

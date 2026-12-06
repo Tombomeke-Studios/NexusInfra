@@ -23,6 +23,8 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   SessionRecord,
   ApiTokenRecord,
   CreateApiTokenInput,
+  CreateRememberedDeviceInput,
+  RememberedDeviceRecord,
   CreateSessionInput,
   TransferOwnershipInput,
   UpdateServerConfigInput,
@@ -172,6 +174,26 @@ function toSessionRecord(s: {
     lastSeenAt: s.lastSeenAt.toISOString(),
     userAgent: s.userAgent,
     ipAddress: s.ipAddress,
+  };
+}
+
+function toRememberedDeviceRecord(d: {
+  id: string;
+  userId: string;
+  secretHash: string;
+  label: string | null;
+  createdAt: Date;
+  expiresAt: Date;
+  lastUsedAt: Date | null;
+}): RememberedDeviceRecord {
+  return {
+    id: d.id,
+    userId: d.userId,
+    secretHash: d.secretHash,
+    label: d.label,
+    createdAt: d.createdAt.toISOString(),
+    expiresAt: d.expiresAt.toISOString(),
+    lastUsedAt: iso(d.lastUsedAt),
   };
 }
 
@@ -621,6 +643,46 @@ export class PrismaRepository implements Repository {
   }
 
   // ── API tokens (#228) ──────────────────────────────────────────────────────
+  async createRememberedDevice(input: CreateRememberedDeviceInput): Promise<RememberedDeviceRecord> {
+    const device = await this.client.rememberedDevice.create({
+      data: {
+        id: randomUUID(),
+        userId: input.userId,
+        secretHash: input.secretHash,
+        label: input.label ?? null,
+        expiresAt: new Date(input.expiresAt),
+      },
+    });
+    return toRememberedDeviceRecord(device);
+  }
+
+  async getRememberedDeviceByHash(secretHash: string): Promise<RememberedDeviceRecord | null> {
+    const device = await this.client.rememberedDevice.findUnique({ where: { secretHash } });
+    return device ? toRememberedDeviceRecord(device) : null;
+  }
+
+  async listRememberedDevices(userId: string): Promise<RememberedDeviceRecord[]> {
+    const rows = await this.client.rememberedDevice.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } });
+    return rows.map(toRememberedDeviceRecord);
+  }
+
+  async getRememberedDevice(id: string): Promise<RememberedDeviceRecord | null> {
+    const device = await this.client.rememberedDevice.findUnique({ where: { id } });
+    return device ? toRememberedDeviceRecord(device) : null;
+  }
+
+  async deleteRememberedDevice(id: string): Promise<void> {
+    await this.client.rememberedDevice.deleteMany({ where: { id } });
+  }
+
+  async deleteRememberedDevicesForUser(userId: string): Promise<void> {
+    await this.client.rememberedDevice.deleteMany({ where: { userId } });
+  }
+
+  async touchRememberedDevice(id: string, at: string): Promise<void> {
+    await this.client.rememberedDevice.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
+  }
+
   async createApiToken(input: CreateApiTokenInput): Promise<ApiTokenRecord> {
     const token = await this.client.apiToken.create({
       data: {

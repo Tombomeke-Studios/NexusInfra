@@ -107,21 +107,6 @@ Working checklist and roadmap, grouped per branch. Conventions and the iteration
 
 ## Backlog
 
-### `feature/LS/proxy-entry-ports` — a domain on ports of your choosing
-
-- [x] A route is one entry port of a domain, HTTP or HTTPS per route (80 always HTTP, 443 always HTTPS); a new domain gets :80 HTTP and :443 HTTPS, both or neither; a domain may go to different servers on different ports, once per port (#531) — migration `20261206120000_add_proxy_entry_ports` splits each existing route into those two, `domainConflict` in `orchestrator/src/proxyRoutes.ts`
-- [x] The ports beside 80 and 443 are worked out from the routes (at most 20) and opened on every entry node; a port no route used yet is refused when the forwarding or game port or anything on an entry node holds it (#531) — `extraEntryPorts`, `newPortProblem`, `entryPortBusy`
-- [x] Agent: a router per route with its own TLS, mixed HTTP and HTTPS on one entry point, extra ports published on entry nodes only, and forwarding carries the entry port (`X-Nexusinfra-Entry`, set by the entry node, stripped by the internal node); a route from an older orchestrator is read as :80 HTTP + :443 HTTPS (#531) — `node-agent/src/proxy.ts`
-- [x] Proxy tab and a server's Domains card: adding a domain asks its name only; domains folded to their name, open one line per route (server, entry port and protocol, container port, LAN only) sorted by server, a **+** beside the name for another entry port, each line changed in place or removed; the Proxy tab filters by server (#533) — `components/ProxyCards.tsx` (`DomainGroups`), `pages/Proxy.tsx`, `proxyView.ts`
-- [x] Every route has a protocol — HTTP, HTTPS, Minecraft, TCP or UDP — so one name carries a website and game servers side by side (80 HTTP, 443 HTTPS, 25565 Minecraft fixed; any other port says); migration `20261206180000_add_proxy_route_protocol` (`tls` → `protocol`, Minecraft routes onto :25565); `routeConflict` replaces the whole-name rule (#532) — `orchestrator/src/proxyRoutes.ts` 🐛 the + was missing on a Minecraft domain (#534)
-- [x] Raw TCP and UDP forwarding: a TCP/UDP port goes to one server for every name (refused when taken), TCP and UDP may share a number, UDP is never LAN only; Traefik `t<port>`/`u<port>` routers, another node's server at the host port it publishes (#532) — `node-agent/src/proxy.ts`
-- [x] The game router listens on every Minecraft entry port, not only 25565 (#532) — `node-agent/src/gameRouter.ts` (`gameListenPorts`)
-- [x] Panel: protocol on every route line and the add form, the port always asked, the + on every domain, `TCP + UDP` as one line, conflicts said before saving (#533, #534) — `components/ProxyCards.tsx`, `proxyView.ts`
-- [x] Proxy tab nodes as one line each (name, role, address, status), settings folded and explained behind a (?) (#535) — `pages/Proxy.tsx` (`ProxyNode`)
-- [x] Proxy tab on a phone: the add form in rows (server; port and protocol; container port and LAN only; buttons), a domain breaks only after a dot (#536) — `components/ProxyCards.tsx`, `components.css`
-- [x] New Deployment offers Application first (then Website, Game server), as in Preferences — the default type was already Application (#537) — `pages/NewDeployment.tsx`, `pages/Preferences.tsx`
-- [x] Servers tab: the page no longer shifts sideways when the list makes it scroll (`scrollbar-gutter: stable` on every page); every row as tall as one with buttons; on a phone the search and status filter share a line, a long name wraps flush left and the kind badge is left out (#538) — `pages/Servers.tsx`, `index.css`, `components.css`
-
 ### `feature/finvault-compose` — run NexusInfra beside FinVault from source
 
 - [x] The development compose builds every image as community, so a hosted stack exits at start (#427) 🐛
@@ -469,9 +454,31 @@ Build in order: the scaffold and the client come first, everything else sits on 
 - [ ] Crash-loop protection: a server that crashes N times in M minutes is stopped and flagged instead of restarting forever
 - [ ] Correlation id on the event envelope (optional field, additive) so one top-up or deploy can be followed across NexusInfra, FinVault and NexusWatch — wire contract: ship together with FinVault's half
 
+### `feature/LS/remember-device` — fewer 2FA prompts, a longer sign-in, and an expired session that goes to the login page
+
+- [x] An expired or ended session goes straight to the login page ("Your session has expired"), and back to the same page after signing in; an open tab goes there by itself when the session runs out. 401s that mean "signed out" carry `code: 'session_expired'`, so a wrong password on a form never signs anyone out (#540) — `dashboard/src/session.ts`, `api.ts`, `components/RequireAuth.tsx`, `pages/Login.tsx`; `orchestrator/src/auth.ts`
+- [x] "Remember this device for 7 days" under the 2FA code: skips the code only (never the password), at most 7 days from when it was ticked, `TOTP_REMEMBER_DAYS` (1–7, 0 = off) shortens it; the secret lives in an httpOnly cookie, the server keeps only its digest (#542) — `orchestrator/src/rememberDevice.ts`, `auth.ts`, migration `20261207090000_add_remembered_devices`, `dashboard/src/pages/Login.tsx`
+- [x] A remembered device is forgotten on a password change or reset, 2FA turned off, a recovery code used, and "sign out everywhere"; the Account page lists them (two-factor card) with *Forget* and *Forget all* (#543) — `orchestrator/src/auth.ts` (`/me/devices`), `dashboard/src/pages/Account.tsx`
+- [x] "Keep me signed in" at sign-in: a 7-day session instead of 12 hours, fixed from sign-in, ended by the same things as any session (#541) — `orchestrator/src/auth.ts` (`KEEP_SIGNED_IN_TTL`), `dashboard/src/pages/Login.tsx`
+
 ---
 
 ## Done
+
+### `feature/LS/proxy-entry-ports` — a domain on ports of your choosing merged in #539
+
+- [x] A route is one entry port of a domain, HTTP or HTTPS per route (80 always HTTP, 443 always HTTPS); a new domain gets :80 HTTP and :443 HTTPS, both or neither; a domain may go to different servers on different ports, once per port (#531) — migration `20261206120000_add_proxy_entry_ports` splits each existing route into those two, `domainConflict` in `orchestrator/src/proxyRoutes.ts`
+- [x] The ports beside 80 and 443 are worked out from the routes (at most 20) and opened on every entry node; a port no route used yet is refused when the forwarding or game port or anything on an entry node holds it (#531) — `extraEntryPorts`, `newPortProblem`, `entryPortBusy`
+- [x] Agent: a router per route with its own TLS, mixed HTTP and HTTPS on one entry point, extra ports published on entry nodes only, and forwarding carries the entry port (`X-Nexusinfra-Entry`, set by the entry node, stripped by the internal node); a route from an older orchestrator is read as :80 HTTP + :443 HTTPS (#531) — `node-agent/src/proxy.ts`
+- [x] Proxy tab and a server's Domains card: adding a domain asks its name only; domains folded to their name, open one line per route (server, entry port and protocol, container port, LAN only) sorted by server, a **+** beside the name for another entry port, each line changed in place or removed; the Proxy tab filters by server (#533) — `components/ProxyCards.tsx` (`DomainGroups`), `pages/Proxy.tsx`, `proxyView.ts`
+- [x] Every route has a protocol — HTTP, HTTPS, Minecraft, TCP or UDP — so one name carries a website and game servers side by side (80 HTTP, 443 HTTPS, 25565 Minecraft fixed; any other port says); migration `20261206180000_add_proxy_route_protocol` (`tls` → `protocol`, Minecraft routes onto :25565); `routeConflict` replaces the whole-name rule (#532) — `orchestrator/src/proxyRoutes.ts` 🐛 the + was missing on a Minecraft domain (#534)
+- [x] Raw TCP and UDP forwarding: a TCP/UDP port goes to one server for every name (refused when taken), TCP and UDP may share a number, UDP is never LAN only; Traefik `t<port>`/`u<port>` routers, another node's server at the host port it publishes (#532) — `node-agent/src/proxy.ts`
+- [x] The game router listens on every Minecraft entry port, not only 25565 (#532) — `node-agent/src/gameRouter.ts` (`gameListenPorts`)
+- [x] Panel: protocol on every route line and the add form, the port always asked, the + on every domain, `TCP + UDP` as one line, conflicts said before saving (#533, #534) — `components/ProxyCards.tsx`, `proxyView.ts`
+- [x] Proxy tab nodes as one line each (name, role, address, status), settings folded and explained behind a (?) (#535) — `pages/Proxy.tsx` (`ProxyNode`)
+- [x] Proxy tab on a phone: the add form in rows (server; port and protocol; container port and LAN only; buttons), a domain breaks only after a dot (#536) — `components/ProxyCards.tsx`, `components.css`
+- [x] New Deployment offers Application first (then Website, Game server), as in Preferences — the default type was already Application (#537) — `pages/NewDeployment.tsx`, `pages/Preferences.tsx`
+- [x] Servers tab: the page no longer shifts sideways when the list makes it scroll (`scrollbar-gutter: stable` on every page); every row as tall as one with buttons; on a phone the search and status filter share a line, a long name wraps flush left and the kind badge is left out (#538) — `pages/Servers.tsx`, `index.css`, `components.css`
 
 ### `feature/LS/env-editor` — environment variables as a real editor (and what deploying Fluxer showed) merged in #530
 - [x] "Use this image" in *Add another image* reloaded the page and started the wizard over: the form sat inside the wizard's form, and a nested form's submit never reaches React 🐛 (#524) — `components/wizard/ImagePicker.tsx`

@@ -9,6 +9,9 @@ import {
   startTotpEnrolment,
   confirmTotpEnrolment,
   disableTotp,
+  listRememberedDevices,
+  forgetDevice,
+  forgetAllDevices,
   listApiTokens,
   createApiToken,
   revokeApiToken,
@@ -17,6 +20,7 @@ import {
   type ApiTokenView,
   type CreatedApiToken,
   type CurrentUser,
+  type RememberedDevice,
   type SessionView,
   type TotpStatus,
 } from '../api';
@@ -45,6 +49,9 @@ export function Account() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Bumped when something here forgets the remembered devices (password change,
+  // signing out everywhere), so the two-factor card lists them again.
+  const [devicesEpoch, setDevicesEpoch] = useState(0);
   const [sessions, setSessions] = useState<SessionView[] | null>(null);
   const loadSessions = useCallback(async () => {
     try {
@@ -84,6 +91,7 @@ export function Account() {
       setConfirm('');
       toast('Password changed — every other session was signed out', 'success', 'Account');
       await loadSessions();
+      setDevicesEpoch((n) => n + 1);
     } catch (e) {
       // A wrong current password is 401 — say so plainly rather than as a status.
       setError(e instanceof ApiError && e.status === 401 ? 'That is not your current password' : e instanceof Error ? e.message : 'Could not change your password');
@@ -120,9 +128,15 @@ export function Account() {
         )}
       </div>
 
-      <SessionsCard sessions={sessions} onChanged={loadSessions} />
+      <SessionsCard
+        sessions={sessions}
+        onChanged={async () => {
+          await loadSessions();
+          setDevicesEpoch((n) => n + 1);
+        }}
+      />
 
-      <TwoFactorCard />
+      <TwoFactorCard devicesEpoch={devicesEpoch} />
 
       <TokensCard />
 
@@ -168,7 +182,7 @@ export function Account() {
  * token's secret does — there is no second chance, and a toast that fades is not
  * somewhere to put the thing that gets you back in when your phone is gone.
  */
-function TwoFactorCard() {
+function TwoFactorCard({ devicesEpoch = 0 }: { devicesEpoch?: number }) {
   const { toast } = useToast();
   const [status, setStatus] = useState<TotpStatus | null>(null);
   const [enrolling, setEnrolling] = useState<{ secret: string; otpauthUrl: string } | null>(null);
@@ -189,6 +203,33 @@ function TwoFactorCard() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Browsers that may skip the code ("Remember this device" at sign-in).
+  const [devices, setDevices] = useState<RememberedDevice[]>([]);
+  const loadDevices = useCallback(async () => {
+    try {
+      setDevices(await listRememberedDevices());
+    } catch {
+      setDevices([]);
+    }
+  }, []);
+  useEffect(() => {
+    if (status?.enabled) void loadDevices();
+  }, [status?.enabled, devicesEpoch, loadDevices]);
+
+  const forget = async (device: RememberedDevice | null) => {
+    setBusy(true);
+    try {
+      if (device) await forgetDevice(device.id);
+      else await forgetAllDevices();
+      toast(device ? 'That device will be asked for a code again' : 'Every device will be asked for a code again', 'success', 'Account');
+      await loadDevices();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not forget that device', 'error', 'Account');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const start = async () => {
     setBusy(true);
@@ -232,6 +273,7 @@ function TwoFactorCard() {
       setPassword('');
       toast('Two-factor authentication is off', 'success', 'Account');
       await load();
+      setDevices([]);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not turn this off');
     } finally {
@@ -292,6 +334,38 @@ function TwoFactorCard() {
           <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.8rem' }}>
             Your password is required — holding this session is not enough.
           </p>
+          {devices.length > 0 && (
+            <section aria-label="Remembered devices" style={{ marginTop: 18 }}>
+              <span style={{ display: 'block', fontSize: '.86rem', fontWeight: 600, marginBottom: 8 }}>
+                Remembered devices
+                <InfoHint
+                  text="Browsers where you ticked “Remember this device”: they skip the code, never the password, until the date shown. A password change, signing out everywhere or using a recovery code forgets them all."
+                  label="Remembered devices help"
+                />
+              </span>
+              <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
+                {devices.map((d) => (
+                  <div key={d.id} className="device-line">
+                    {/* The name gives way first, so the badge, the date and the button always show. */}
+                    <span className="device-line__name" title={d.label ?? undefined}>{d.label ?? 'Unknown browser'}</span>
+                    {d.current && <span className="badge badge--info device-line__fixed">this device</span>}
+                    <span className="subtle device-line__fixed device-line__until" title={`Remembered until ${new Date(d.expiresAt).toLocaleString()}`}>
+                      <span className="device-line__word">until </span>
+                      {new Date(d.expiresAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+                    </span>
+                    <button className="btn btn--secondary btn--sm device-line__fixed" data-ripple type="button" disabled={busy} onClick={() => void forget(d)}>
+                      Forget
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {devices.length > 1 && (
+                <button className="btn btn--secondary btn--sm" data-ripple type="button" disabled={busy} style={{ marginTop: 10 }} onClick={() => void forget(null)}>
+                  Forget all ({devices.length})
+                </button>
+              )}
+            </section>
+          )}
         </>
       ) : enrolling ? (
         <>
@@ -492,7 +566,7 @@ function SessionsCard({ sessions, onChanged }: { sessions: SessionView[] | null;
   const endAll = async () => {
     const ok = await confirm({
       title: 'Sign out everywhere else?',
-      message: 'Every other device has to sign in again. This one stays signed in.',
+      message: 'Every other device has to sign in again, and every remembered device is asked for the two-factor code again. This one stays signed in.',
       confirmLabel: 'Sign them out',
       danger: true,
     });

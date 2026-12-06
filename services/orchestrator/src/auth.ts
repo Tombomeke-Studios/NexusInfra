@@ -1,7 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
-import type { ApiTokenRecord, Repository, SessionRecord, UserRecord } from './types.js';
+import type { ApiTokenRecord, RememberedDeviceRecord, Repository, SessionRecord, UserRecord } from './types.js';
 import { createLoginLimiter, loginKeys, type LoginLimiter } from './loginLimiter.js';
 import {
   formatScopes,
@@ -23,6 +23,18 @@ import {
   otpauthUrl,
   verifyTotp,
 } from './totp.js';
+import {
+  DEVICE_COOKIE,
+  clearDeviceCookie,
+  deviceCookie,
+  deviceExpiry,
+  deviceIsCurrent,
+  deviceLabel,
+  generateDeviceSecret,
+  hashDeviceSecret,
+  readCookie,
+  rememberDeviceDays,
+} from './rememberDevice.js';
 
 // Authentication for the panel (#174).
 //
@@ -39,6 +51,20 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 /** What an authenticator app shows above the code. */
 const TOTP_ISSUER = 'NexusInfra';
 const TOKEN_TTL = '12h';
+/**
+ * A sign-in with "Keep me signed in" ticked. Fixed from the moment of signing in,
+ * never renewed by use; ended early by everything that ends a session (sign out,
+ * a password change, "sign out everywhere").
+ */
+const KEEP_SIGNED_IN_TTL = '7d';
+
+/**
+ * The `code` on a 401 that means "this sign-in is over" — expired, signed out
+ * or never there. The panel sends the person to the login page on it, and only
+ * on it: a wrong password on a form also answers 401, and that must not sign
+ * anyone out. An API token's refusal does not carry it; a script has no login page.
+ */
+export const SESSION_EXPIRED = 'session_expired';
 
 /** Who a request is running as. `platformRole` is panel-wide standing. */
 export interface Principal {
@@ -70,6 +96,12 @@ export interface Principal {
    * minted before the code was ever asked for. Enrolment issues a fresh one.
    */
   mfa?: boolean;
+  /**
+   * The person ticked "Keep me signed in": the token lasts `KEEP_SIGNED_IN_TTL`
+   * instead of `TOKEN_TTL`. Carried on the token so a token issued again within
+   * the same session (2FA enrolment) keeps the length that was chosen.
+   */
+  keepSignedIn?: boolean;
 }
 
 /** Pluggable credential check — LocalAuthProvider today, FinVault later (#17). */
@@ -89,21 +121,28 @@ export function createLocalAuthProvider(users: UserService): AuthProvider {
 
 export function signToken(principal: Principal): string {
   return jwt.sign(
-    { sub: principal.id, role: principal.platformRole, sid: principal.sessionId, mfa: principal.mfa === true },
+    {
+      sub: principal.id,
+      role: principal.platformRole,
+      sid: principal.sessionId,
+      mfa: principal.mfa === true,
+      ...(principal.keepSignedIn ? { ksi: true } : {}),
+    },
     JWT_SECRET,
-    { expiresIn: TOKEN_TTL }
+    { expiresIn: principal.keepSignedIn ? KEEP_SIGNED_IN_TTL : TOKEN_TTL }
   );
 }
 
 /** Decode and validate a token into its Principal; throws when it isn't valid. */
 export function verifyToken(token: string): Principal {
-  const decoded = jwt.verify(token, JWT_SECRET) as { sub?: string; role?: string; sid?: string; mfa?: boolean };
+  const decoded = jwt.verify(token, JWT_SECRET) as { sub?: string; role?: string; sid?: string; mfa?: boolean; ksi?: boolean };
   if (!decoded.sub) throw new Error('token missing subject');
   return {
     id: decoded.sub,
     platformRole: isPlatformRole(decoded.role) ? decoded.role : 'user',
     sessionId: decoded.sid,
     mfa: decoded.mfa === true,
+    ...(decoded.ksi === true ? { keepSignedIn: true } : {}),
   };
 }
 
@@ -121,7 +160,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   const header = req.headers.authorization;
   const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null;
   if (!token) {
-    res.status(401).json({ error: 'missing bearer token' });
+    res.status(401).json({ error: 'missing bearer token', code: SESSION_EXPIRED });
     return;
   }
   try {
@@ -131,7 +170,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     authed.userId = principal.id; // compatibility alias for existing handlers
     next();
   } catch {
-    res.status(401).json({ error: 'invalid or expired token' });
+    res.status(401).json({ error: 'invalid or expired token', code: SESSION_EXPIRED });
   }
 }
 
@@ -182,7 +221,7 @@ export function createRequireAuth(deps: { repo: Repository }) {
     const header = req.headers.authorization;
     const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null;
     if (!token) {
-      res.status(401).json({ error: 'missing bearer token' });
+      res.status(401).json({ error: 'missing bearer token', code: SESSION_EXPIRED });
       return;
     }
 
@@ -205,7 +244,10 @@ export function createRequireAuth(deps: { repo: Repository }) {
     // does not create them. Either way it cannot be revoked, so it is not honoured.
     const check = await checkSessionToken(deps.repo, token);
     if (!check.ok) {
-      res.status(401).json({ error: check.reason === 'ended' ? 'this session has ended; sign in again' : 'invalid or expired token' });
+      res.status(401).json({
+        error: check.reason === 'ended' ? 'this session has ended; sign in again' : 'invalid or expired token',
+        code: SESSION_EXPIRED,
+      });
       return;
     }
     const { principal, session } = check;
@@ -351,6 +393,39 @@ export interface AuthRouterDeps {
   onRegistered?: (user: UserRecord) => void;
 }
 
+/**
+ * The remembered device this request's cookie names, when it belongs to `userId`
+ * and still counts (`deviceIsCurrent`). One that has run out is deleted on sight.
+ */
+async function rememberedDeviceOf(
+  repo: Repository,
+  req: Request,
+  userId: string,
+  now: number
+): Promise<RememberedDeviceRecord | null> {
+  const secret = readCookie(req.headers.cookie, DEVICE_COOKIE);
+  if (!secret) return null;
+  const device = await repo.getRememberedDeviceByHash(hashDeviceSecret(secret));
+  if (!device || device.userId !== userId) return null;
+  if (!deviceIsCurrent(device, now, rememberDeviceDays())) {
+    await repo.deleteRememberedDevice(device.id);
+    return null;
+  }
+  return device;
+}
+
+/** A device as its owner may see it: never the digest. */
+function toPublicDevice(device: RememberedDeviceRecord, current: boolean) {
+  return {
+    id: device.id,
+    label: device.label,
+    createdAt: device.createdAt,
+    expiresAt: device.expiresAt,
+    lastUsedAt: device.lastUsedAt,
+    current,
+  };
+}
+
 /** Public auth routes (login, registration). Mount before `requireAuth`. */
 export function createAuthRouter(deps: AuthRouterDeps): Router {
   const { users, repo } = deps;
@@ -393,23 +468,50 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
     // or the code field would be an unlimited guessing surface.
     const account = await repo.getUser(principal.id);
     let mfa = false;
+    const now = Date.now();
+    // How long "Remember this device" lasts here; 0 means the box is not offered.
+    const rememberDays = rememberDeviceDays();
     if (account?.totpEnabledAt && account.totpSecret) {
       const code = typeof req.body?.code === 'string' ? req.body.code : '';
-      if (!code) {
+      // A browser that gave a code earlier and ticked "Remember this device"
+      // skips the code — never the password, which was checked above.
+      const device = code ? null : await rememberedDeviceOf(repo, req, account.id, now);
+      if (device) {
+        await repo.touchRememberedDevice(device.id, new Date(now).toISOString());
+        mfa = true;
+      } else if (!code) {
         limiter.fail(keys);
         // This does reveal that the password was right, which is unavoidable:
         // the person has to be told to reach for their phone. It is only ever
         // returned to someone who already holds the password.
-        return res.status(401).json({ error: 'a two-factor code is required', totpRequired: true });
+        return res.status(401).json({ error: 'a two-factor code is required', totpRequired: true, rememberDays });
+      } else {
+        const recovery = looksLikeRecoveryCode(code);
+        const accepted = recovery
+          ? await repo.consumeRecoveryCode(account.id, hashRecoveryCode(code))
+          : verifyTotp(account.totpSecret, code, now);
+        if (!accepted) {
+          limiter.fail(keys);
+          return res.status(401).json({ error: 'that two-factor code is not valid', totpRequired: true, rememberDays });
+        }
+        mfa = true;
+        if (recovery) {
+          // A recovery code is what you use when the phone is gone — and maybe
+          // in someone else's hands with a browser that remembers it. Every
+          // remembered device is forgotten, and this one is not remembered.
+          await repo.deleteRememberedDevicesForUser(account.id);
+          res.setHeader('Set-Cookie', clearDeviceCookie(req.secure));
+        } else if (req.body?.rememberDevice === true && rememberDays > 0) {
+          const { secret, hash } = generateDeviceSecret();
+          await repo.createRememberedDevice({
+            userId: account.id,
+            secretHash: hash,
+            label: deviceLabel(req.headers['user-agent']),
+            expiresAt: deviceExpiry(now, rememberDays),
+          });
+          res.setHeader('Set-Cookie', deviceCookie(secret, rememberDays * 24 * 60 * 60, req.secure));
+        }
       }
-      const accepted = looksLikeRecoveryCode(code)
-        ? await repo.consumeRecoveryCode(account.id, hashRecoveryCode(code))
-        : verifyTotp(account.totpSecret, code, Date.now());
-      if (!accepted) {
-        limiter.fail(keys);
-        return res.status(401).json({ error: 'that two-factor code is not valid', totpRequired: true });
-      }
-      mfa = true;
     }
 
     // A correct password means this was never an attack, so nothing is held
@@ -424,7 +526,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       ipAddress: req.ip ?? null,
     });
     return res.json({
-      token: signToken({ ...principal, sessionId: session.id, mfa }),
+      token: signToken({ ...principal, sessionId: session.id, mfa, keepSignedIn: req.body?.keepSignedIn === true }),
       // The panel needs to know to send the person to enrolment before anything
       // else will answer (#229).
       ...(isTotpRequired() && !mfa ? { mustEnrolTotp: true } : {}),
@@ -485,6 +587,8 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
     // — being logged out of the page you just used is a punishment for doing the
     // right thing.
     await repo.deleteSessionsForUser(principal.id, principal.sessionId);
+    // The same suspicion covers a browser that remembers the second factor.
+    await repo.deleteRememberedDevicesForUser(principal.id);
     return res.status(204).end();
   });
 
@@ -515,10 +619,52 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
     return res.status(204).end();
   });
 
-  /** End every other session, keeping this one. */
+  /**
+   * End every other session, keeping this one — and forget every remembered
+   * device, this browser's included: "sign out everywhere" means the code is
+   * asked again everywhere.
+   */
   router.delete('/me/sessions', async (req: Request, res: Response) => {
     const principal = principalOf(req);
     await repo.deleteSessionsForUser(principal.id, principal.sessionId);
+    await repo.deleteRememberedDevicesForUser(principal.id);
+    res.setHeader('Set-Cookie', clearDeviceCookie(req.secure));
+    res.status(204).end();
+  });
+
+  // ── Remembered devices — browsers that may skip the 2FA code a while ──────
+
+  /** Yours, still current, with the one this browser holds marked. */
+  router.get('/me/devices', async (req: Request, res: Response) => {
+    const principal = principalOf(req);
+    const now = Date.now();
+    const days = rememberDeviceDays();
+    const secret = readCookie(req.headers.cookie, DEVICE_COOKIE);
+    const here = secret ? hashDeviceSecret(secret) : null;
+    const devices = await repo.listRememberedDevices(principal.id);
+    const current: RememberedDeviceRecord[] = [];
+    for (const device of devices) {
+      if (deviceIsCurrent(device, now, days)) current.push(device);
+      else await repo.deleteRememberedDevice(device.id);
+    }
+    res.json(current.map((d) => toPublicDevice(d, d.secretHash === here)));
+  });
+
+  /** Forget one: that browser is asked for the code at its next sign-in. */
+  router.delete('/me/devices/:id', async (req: Request, res: Response) => {
+    const principal = principalOf(req);
+    const device = await repo.getRememberedDevice(req.params.id);
+    // Not yours answers 404, as sessions and tokens do.
+    if (!device || device.userId !== principal.id) return res.status(404).json({ error: 'device not found' });
+    await repo.deleteRememberedDevice(device.id);
+    return res.status(204).end();
+  });
+
+  /** Forget them all. */
+  router.delete('/me/devices', async (req: Request, res: Response) => {
+    const principal = principalOf(req);
+    await repo.deleteRememberedDevicesForUser(principal.id);
+    res.setHeader('Set-Cookie', clearDeviceCookie(req.secure));
     res.status(204).end();
   });
 
@@ -574,7 +720,13 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
 
     return res.status(201).json({
       recoveryCodes,
-      token: signToken({ id: user.id, platformRole: principal.platformRole, sessionId: principal.sessionId, mfa: true }),
+      token: signToken({
+        id: user.id,
+        platformRole: principal.platformRole,
+        sessionId: principal.sessionId,
+        mfa: true,
+        keepSignedIn: principal.keepSignedIn,
+      }),
     });
   });
 
@@ -601,6 +753,9 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
 
     await repo.setUserTotp(user.id, { secret: null, enabledAt: null });
     await repo.replaceRecoveryCodes(user.id, []);
+    // Nothing to skip any more, and a later enrolment must not inherit them.
+    await repo.deleteRememberedDevicesForUser(user.id);
+    res.setHeader('Set-Cookie', clearDeviceCookie(req.secure));
     return res.status(204).end();
   });
 
@@ -747,6 +902,7 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
     if (!result.ok) return res.status(result.status).json({ error: result.error });
 
     await repo.deleteSessionsForUser(target.id);
+    await repo.deleteRememberedDevicesForUser(target.id);
     return res.status(204).end();
   });
 

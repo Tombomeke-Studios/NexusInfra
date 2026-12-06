@@ -144,6 +144,7 @@ scrape_configs:
 | `INTERNAL_API_TOKEN` | yes | Shared secret for reaching the node agent. Must match the agents'. |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | yes | The administrator seeded on first start. A warning is logged on every start while the default password is in place. |
 | `REQUIRE_TOTP` | no | `true` requires a second factor of every account (#229). Un-enrolled accounts can still sign in, but reach only enrolment — refusing the login would lock out everyone the moment it is switched on. |
+| `TOTP_REMEMBER_DAYS` | no | How long "Remember this device" lets a browser skip the 2FA code: `1`–`7` days, `0` hides the box, unset is `7`. Never above 7; lowering it shortens devices already remembered. The password is always asked. |
 | `NODE_AGENT_URL` | no | Single-node fallback. Multi-node setups learn each agent's address from its heartbeat. |
 | `CONTROL_ROOM_URL` | no | For surfacing platform health in the panel. |
 | `TRUST_PROXY` | no | Number of proxies in front: `1` for the dashboard's own nginx (the bundles' default, #401), `2` with a reverse proxy in front of that ([deployment.md](deployment.md#putting-it-behind-tls-245)). Makes per-IP rate limiting measure the caller rather than the proxy. Leave unset unless only the proxy can reach this process — `X-Forwarded-For` is caller-supplied. |

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, login, register, requestPasswordReset } from '../api';
-import { setToken } from '../session';
+import { safeNext, setToken } from '../session';
 import { useEdition } from '../edition';
 import { IconHexagon } from '../components/Icons';
 import { ThemeToggle } from '../components/ThemeToggle';
@@ -17,9 +17,19 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
   // Only after the password has been accepted; see onSubmit (#229).
   const [needsCode, setNeedsCode] = useState(false);
   const [code, setCode] = useState('');
+  const [keepSignedIn, setKeepSignedIn] = useState(false);
+  // How many days this panel lets a browser skip the code; 0 = not offered. The
+  // server says so when it asks for the code.
+  const [rememberDays, setRememberDays] = useState(0);
+  const [rememberDevice, setRememberDevice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
+  // Sent here because the session ran out (`RequireAuth`, or the API client on a
+  // `session_expired` 401): say so, and go back to where they were afterwards.
+  const [params] = useSearchParams();
+  const expired = params.get('expired') === '1';
+  const next = safeNext(params.get('next'));
   const { isHosted, passwordResetByEmail } = useEdition();
   // "Forgot your password?" (#344): a link by email where the installation can
   // send one, otherwise who to ask — never a dead end.
@@ -44,15 +54,16 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
     setBusy(true);
     setError(null);
     try {
-      const { token } = registering ? await register(email, password) : await login(email, password, code || undefined);
+      const { token } = registering ? await register(email, password) : await login(email, password, code || undefined, { keepSignedIn, rememberDevice });
       setToken(token);
-      navigate('/', { replace: true });
+      navigate(registering ? '/' : next, { replace: true });
     } catch (err) {
       // The server says a code is needed only once the password is right (#229),
       // so this is the moment to ask for one rather than showing the field to
       // everybody up front.
       if (err instanceof ApiError && err.body?.totpRequired === true) {
         setNeedsCode(true);
+        setRememberDays(typeof err.body.rememberDays === 'number' ? err.body.rememberDays : 0);
         setError(code ? 'That code is not valid — try the next one your app shows' : null);
       } else {
         setError(err instanceof Error ? err.message : registering ? 'Could not create the account' : 'Login failed');
@@ -91,6 +102,12 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
             <h1 style={{ fontSize: '1.4rem' }}>{registering ? 'Create your account' : 'Sign in'}</h1>
             <p style={{ color: 'var(--color-text-muted)', margin: '4px 0 22px' }}>Server management panel</p>
 
+            {expired && !registering && !error && (
+              <p role="status" className="alert alert--warning" style={{ marginBottom: 'var(--space-4)' }}>
+                Your session has expired — sign in again.
+              </p>
+            )}
+
             <form onSubmit={onSubmit}>
               <label className="field">
                 <span className="field__label">Email</span>
@@ -126,6 +143,13 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
                 </span>
               </label>
 
+              {!registering && (
+                <label className="check-line">
+                  <input type="checkbox" checked={keepSignedIn} onChange={(e) => setKeepSignedIn(e.target.checked)} />
+                  Keep me signed in for 7 days
+                </label>
+              )}
+
               {needsCode && !registering && (
                 <label className="field" style={{ display: 'block' }}>
                   <span className="field__label">Two-factor code</span>
@@ -140,6 +164,13 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
                     aria-label="Two-factor code"
                   />
                   <span className="field__hint">From your authenticator app — or one of the recovery codes you saved.</span>
+                </label>
+              )}
+
+              {needsCode && !registering && rememberDays > 0 && (
+                <label className="check-line">
+                  <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} />
+                  Remember this device for {rememberDays} {rememberDays === 1 ? 'day' : 'days'}
                 </label>
               )}
 

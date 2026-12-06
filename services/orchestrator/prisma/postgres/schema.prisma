@@ -327,6 +327,23 @@ model ApiToken {
   @@index([userId])
 }
 
+// A browser that may skip the two-factor code for a while ("Remember this
+// device"). The browser keeps the secret; only its digest is stored. Ends at
+// expiresAt, fixed when it was ticked, and is forgotten by anything that says
+// someone else may be in the account.
+model RememberedDevice {
+  id         String    @id
+  userId     String
+  secretHash String    @unique
+  // Which browser, from its user agent, so a person can recognise it in a list.
+  label      String?
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  lastUsedAt DateTime?
+
+  @@index([userId])
+}
+
 // A self-service password reset (#344). Like an API token, the secret is only
 // ever stored as its digest; it is single-use and short-lived.
 model PasswordReset {

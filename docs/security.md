@@ -160,6 +160,13 @@ way in uses it — the HTTP middleware and the terminal's WebSocket handshake. T
 verify only the signature, so a session that had been signed out, ended from another device, or
 cleared by a password change could still open a **root shell** until its token expired.
 
+**How long a session lasts.** 12 hours, or 7 days when "Keep me signed in" is ticked at sign-in. The
+length is fixed when the token is issued — use does not extend it — and the choice rides on the token,
+so the fresh token 2FA enrolment hands back keeps it. A longer session is no harder to end: signing
+out, a password change or reset, and "sign out everywhere" end it at once, as they end any other.
+When a session is over, the API's `401` carries `code: "session_expired"` and the panel goes to its
+login page; a wrong password on a form is a `401` without it and signs nobody out.
+
 ### Password reset by email (#344)
 
 The other half of #226: somebody who forgot their password can have a link mailed to them, where the
@@ -215,6 +222,18 @@ Two consequences worth stating plainly:
   correct — unavoidable, since the person has to be told to reach for their phone, and only ever said
   to someone who already holds the password. A missing or wrong code still counts as a failed attempt
   against the login limiter (#225), so the code field is not an unlimited guessing surface.
+- **"Remember this device" skips the code, never the password.** A browser that gave a TOTP code and
+  ticked the box holds a random 256-bit secret in an **httpOnly, SameSite=Strict** cookie — no script
+  on the page can read it, and no other site's request carries it; only its SHA-256 digest is stored,
+  with the account, the browser's name, and when it ends. It counts for at most 7 days from when it was
+  ticked (`TOTP_REMEMBER_DAYS` may only shorten that, and lowering it shortens devices already
+  remembered; `0` turns it off), and is never renewed by use. Everything that says someone else may be
+  in the account forgets **every** remembered device: a password change or reset, turning 2FA off,
+  "sign out everywhere" — and using a recovery code, which is what you do when the phone is gone; the
+  browser that used one is not remembered. A person sees and forgets their devices on the Account page.
+  A failed or missing code still counts against the login limiter; a device belonging to another
+  account is ignored. The cookie is `Secure` when the request reached the orchestrator over HTTPS as
+  Express sees it (`TRUST_PROXY`).
 - **API tokens are unaffected.** One was created by somebody who had already satisfied the
   requirement, and blocking them would take CI down the moment the flag flips without adding a factor
   any script could supply. A token cannot change how you sign in.

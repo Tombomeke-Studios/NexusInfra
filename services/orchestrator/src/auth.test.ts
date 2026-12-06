@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import jwt from 'jsonwebtoken';
 import { InMemoryRepository } from './repository.js';
 import { createUserService, type UserService } from './users.js';
 import {
@@ -142,6 +143,36 @@ describe('sessions', () => {
     // Immediately, not whenever the token happened to expire.
     const after = await request(app).get('/protected').set('authorization', `Bearer ${token}`);
     expect(after.status).toBe(401);
+    // Marked, so the panel can send the person to the login page.
+    expect(after.body.code).toBe('session_expired');
+  });
+
+  /** How long a token lasts, in hours, from its own claims. */
+  const lifetimeHours = (token: string) => {
+    const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
+    return (exp - iat) / 3600;
+  };
+
+  it('lasts 12 hours, or 7 days with "Keep me signed in"', async () => {
+    expect(lifetimeHours(await signIn())).toBe(12);
+    const kept = (await request(app).post('/auth/login').send({ email: 'admin@local', password: 'admin123!', keepSignedIn: true })).body.token;
+    expect(lifetimeHours(kept)).toBe(7 * 24);
+    // Still a session like any other: signing out ends it at once.
+    await request(app).post('/auth/logout').set('authorization', `Bearer ${kept}`).expect(204);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${kept}`)).status).toBe(401);
+  });
+
+  it('marks an expired or missing sign-in, but not a wrong password', async () => {
+    expect((await request(app).get('/protected')).body.code).toBe('session_expired');
+    expect((await request(app).get('/protected').set('authorization', 'Bearer not-a-jwt')).body.code).toBe('session_expired');
+
+    // A wrong password on a form is a 401 too, and must not sign anyone out.
+    const token = await signIn();
+    const wrong = await request(app).delete('/me/totp').set('authorization', `Bearer ${token}`).send({ password: 'nope' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.code).toBeUndefined();
+    const badLogin = await request(app).post('/auth/login').send({ email: 'admin@local', password: 'nope' });
+    expect(badLogin.body.code).toBeUndefined();
   });
 
   it('refuses a token that names no session at all', async () => {
@@ -462,6 +493,14 @@ describe('password reset by an administrator', () => {
     expect((await request(app).get('/protected').set('authorization', `Bearer ${hers}`)).status).toBe(401);
   });
 
+  it('forgets every device that remembered her second factor', async () => {
+    const ada = await makeUser('ada@example.com', 'forgotten-one');
+    await repo.createRememberedDevice({ userId: ada.id, secretHash: 'h', expiresAt: new Date(Date.now() + 1e6).toISOString() });
+    const admin = await tokenFor('admin@local', 'admin123!');
+    await request(app).post(`/users/${ada.id}/password`).set('authorization', `Bearer ${admin}`).send({ newPassword: 'a-fresh-start' }).expect(204);
+    expect(await repo.listRememberedDevices(ada.id)).toHaveLength(0);
+  });
+
   it('refuses to reset an account that outranks the caller', async () => {
     // Otherwise any administrator an owner appoints can lock the owner out and
     // take the installation.
@@ -743,6 +782,13 @@ describe('two-factor authentication', () => {
     delete process.env.REQUIRE_TOTP;
   });
 
+  it('keeps the chosen session length when enrolment issues a new token', async () => {
+    const kept = await signIn({ keepSignedIn: true });
+    const { verified } = await enrol(kept);
+    const { iat, exp } = jwt.decode(verified.body.token) as { iat: number; exp: number };
+    expect((exp - iat) / 3600).toBe(7 * 24);
+  });
+
   it('is off until someone turns it on', async () => {
     const jwt = await signIn();
     const status = await request(app).get('/me/totp').set('Authorization', `Bearer ${jwt}`);
@@ -834,6 +880,139 @@ describe('two-factor authentication', () => {
 
     const user = await repo.getUserByEmail('admin@local');
     expect(await repo.countRecoveryCodes(user!.id)).toBe(0);
+  });
+
+  describe('remembering a device', () => {
+    afterEach(() => {
+      delete process.env.TOTP_REMEMBER_DAYS;
+    });
+
+    /** The `nxi_device=…` pair from a response's Set-Cookie, as a browser would send it back. */
+    const cookieFrom = (res: request.Response) => {
+      const header = ([] as string[]).concat(res.headers['set-cookie'] ?? [])[0] ?? '';
+      return header.split(';')[0];
+    };
+
+    async function enrolled() {
+      const jwt = await signIn();
+      const { secret } = await enrol(jwt);
+      const code = () => totpCode(secret, counterFor(Date.now()));
+      return { jwt, code };
+    }
+
+    it('offers the box with how many days, and skips the code next time — not the password', async () => {
+      const { code } = await enrolled();
+      const asked = await login({ email: 'admin@local', password: 'admin123!' });
+      expect(asked.body).toMatchObject({ totpRequired: true, rememberDays: 7 });
+
+      const first = await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true });
+      expect(first.status).toBe(200);
+      const setCookie = ([] as string[]).concat(first.headers['set-cookie'])[0];
+      expect(setCookie).toMatch(/HttpOnly/);
+      const cookie = cookieFrom(first);
+
+      const again = await request(app).post('/auth/login').set('Cookie', cookie).send({ email: 'admin@local', password: 'admin123!' });
+      expect(again.status).toBe(200);
+      // A remembered device satisfies the factor, so enrolment-only rules do not apply.
+      expect(again.body.mustEnrolTotp).toBeUndefined();
+
+      const wrongPassword = await request(app).post('/auth/login').set('Cookie', cookie).send({ email: 'admin@local', password: 'nope' });
+      expect(wrongPassword.status).toBe(401);
+    });
+
+    it('does nothing for a browser that did not tick it', async () => {
+      const { code } = await enrolled();
+      const res = await login({ email: 'admin@local', password: 'admin123!', code: code() });
+      expect(res.headers['set-cookie']).toBeUndefined();
+      const user = await repo.getUserByEmail('admin@local');
+      expect(await repo.listRememberedDevices(user!.id)).toHaveLength(0);
+    });
+
+    it('is not offered when the installation sets 0 days, and 0 ends the ones already remembered', async () => {
+      const { code } = await enrolled();
+      const cookie = cookieFrom(await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true }));
+      process.env.TOTP_REMEMBER_DAYS = '0';
+      const asked = await request(app).post('/auth/login').set('Cookie', cookie).send({ email: 'admin@local', password: 'admin123!' });
+      expect(asked.body).toMatchObject({ totpRequired: true, rememberDays: 0 });
+      const res = await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true });
+      expect(res.headers['set-cookie']).toBeUndefined();
+    });
+
+    it("never lets one account's device skip another account's code", async () => {
+      const { code } = await enrolled();
+      const cookie = cookieFrom(await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true }));
+      await users.register({ email: 'bob@local', password: 'bobpass123!' });
+      const bob = await repo.getUserByEmail('bob@local');
+      await repo.setUserTotp(bob!.id, { secret: 'JBSWY3DPEHPK3PXP', enabledAt: new Date().toISOString() });
+      const res = await request(app).post('/auth/login').set('Cookie', cookie).send({ email: 'bob@local', password: 'bobpass123!' });
+      expect(res.body.totpRequired).toBe(true);
+    });
+
+    it('lists your devices, marks this one, and forgets one or all', async () => {
+      const { jwt, code } = await enrolled();
+      const cookie = cookieFrom(await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true }));
+      await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true });
+
+      const list = await request(app).get('/me/devices').set('Authorization', `Bearer ${jwt}`).set('Cookie', cookie);
+      expect(list.body).toHaveLength(2);
+      expect(list.body.filter((d: { current: boolean }) => d.current)).toHaveLength(1);
+      expect(list.body[0]).not.toHaveProperty('secretHash');
+
+      const here = list.body.find((d: { current: boolean }) => d.current);
+      await request(app).delete(`/me/devices/${here.id}`).set('Authorization', `Bearer ${jwt}`).expect(204);
+      const asked = await request(app).post('/auth/login').set('Cookie', cookie).send({ email: 'admin@local', password: 'admin123!' });
+      expect(asked.body.totpRequired).toBe(true);
+
+      await request(app).delete('/me/devices').set('Authorization', `Bearer ${jwt}`).expect(204);
+      expect((await request(app).get('/me/devices').set('Authorization', `Bearer ${jwt}`)).body).toHaveLength(0);
+    });
+
+    it("answers 404 for somebody else's device", async () => {
+      const { jwt } = await enrolled();
+      const other = await repo.createRememberedDevice({ userId: 'someone-else', secretHash: 'x', expiresAt: new Date(Date.now() + 1e6).toISOString() });
+      expect((await request(app).delete(`/me/devices/${other.id}`).set('Authorization', `Bearer ${jwt}`)).status).toBe(404);
+      expect(await repo.getRememberedDevice(other.id)).not.toBeNull();
+    });
+
+    async function rememberedCount() {
+      const user = await repo.getUserByEmail('admin@local');
+      return (await repo.listRememberedDevices(user!.id)).length;
+    }
+
+    it('is forgotten on a password change', async () => {
+      const { jwt, code } = await enrolled();
+      await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true });
+      await request(app).post('/me/password').set('Authorization', `Bearer ${jwt}`).send({ currentPassword: 'admin123!', newPassword: 'another-pass-9' }).expect(204);
+      expect(await rememberedCount()).toBe(0);
+    });
+
+    it('is forgotten when 2FA is turned off', async () => {
+      const { jwt, code } = await enrolled();
+      await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true });
+      await request(app).delete('/me/totp').set('Authorization', `Bearer ${jwt}`).send({ password: 'admin123!' }).expect(204);
+      expect(await rememberedCount()).toBe(0);
+    });
+
+    it('is forgotten on "sign out everywhere"', async () => {
+      const { jwt, code } = await enrolled();
+      await login({ email: 'admin@local', password: 'admin123!', code: code(), rememberDevice: true });
+      const res = await request(app).delete('/me/sessions').set('Authorization', `Bearer ${jwt}`).expect(204);
+      expect(await rememberedCount()).toBe(0);
+      expect(([] as string[]).concat(res.headers['set-cookie'])[0]).toMatch(/Max-Age=0/);
+    });
+
+    it('is forgotten, all of them, when a recovery code is used — and not remembered then', async () => {
+      const jwt = await signIn();
+      const { secret, verified } = await enrol(jwt);
+      const [recovery] = verified.body.recoveryCodes as string[];
+      await login({ email: 'admin@local', password: 'admin123!', code: totpCode(secret, counterFor(Date.now())), rememberDevice: true });
+      expect(await rememberedCount()).toBe(1);
+
+      const res = await login({ email: 'admin@local', password: 'admin123!', code: recovery, rememberDevice: true });
+      expect(res.status).toBe(200);
+      expect(await rememberedCount()).toBe(0);
+      expect(([] as string[]).concat(res.headers['set-cookie'])[0]).toMatch(/Max-Age=0/);
+    });
   });
 
   describe('when the installation requires it', () => {
