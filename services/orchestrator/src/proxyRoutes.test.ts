@@ -9,9 +9,12 @@ import {
   MAX_LAN_RANGES,
   createProxyRouter,
   createProxySync,
-  domainConflict,
   entryPortBusy,
+  entryPortsOf,
   extraEntryPorts,
+  extraPortCount,
+  publishedHostPort,
+  routeConflict,
   parseDomain,
   parseEntry,
   parseLanRanges,
@@ -71,23 +74,37 @@ describe('parseLanRanges', () => {
 });
 
 describe('parseRouteInput', () => {
-  const both = [{ entryPort: 80, tls: false }, { entryPort: 443, tls: true }];
-  it('is a new domain on 80 and 443, LAN only, unless said otherwise', () => {
+  const both = [{ entryPort: 80, protocol: 'http' }, { entryPort: 443, protocol: 'https' }];
+  it('is :80 HTTP and :443 HTTPS, LAN only, for an older client that names no port', () => {
     expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80 })).toEqual({ domain: 'a.example.com', containerPort: 80, lanOnly: true, entries: both });
     expect(parseRouteInput({ domain: 'a.example.com', containerPort: '8080', lanOnly: false })).toEqual({ domain: 'a.example.com', containerPort: 8080, lanOnly: false, entries: both });
   });
-  it('is one route with an entry port: any port, HTTP or HTTPS as it says', () => {
-    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, entryPort: '9000', tls: false })).toMatchObject({ entries: [{ entryPort: 9000, tls: false }] });
-    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, entryPort: 9443, tls: true })).toMatchObject({ entries: [{ entryPort: 9443, tls: true }] });
-    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, entryPort: 443 })).toMatchObject({ entries: [{ entryPort: 443, tls: true }] });
+  it('is one route with an entry port and protocol: any port, any protocol', () => {
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, entryPort: '9000', protocol: 'http' })).toMatchObject({ entries: [{ entryPort: 9000, protocol: 'http' }] });
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, entryPort: 9443, protocol: 'https' })).toMatchObject({ entries: [{ entryPort: 9443, protocol: 'https' }] });
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, entryPort: 443 })).toMatchObject({ entries: [{ entryPort: 443, protocol: 'https' }] });
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 25565, entryPort: 25565 })).toMatchObject({ entries: [{ entryPort: 25565, protocol: 'minecraft' }] });
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 25565, entryPort: 25566, protocol: 'minecraft' })).toMatchObject({ entries: [{ entryPort: 25566, protocol: 'minecraft' }] });
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 7777, entryPort: 7777, protocol: 'tcp' })).toMatchObject({ lanOnly: true, entries: [{ entryPort: 7777, protocol: 'tcp' }] });
+    // A client from before protocols.
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, entryPort: 9443, tls: true })).toMatchObject({ entries: [{ entryPort: 9443, protocol: 'https' }] });
+  });
+  it('makes TCP + UDP two routes on one port, and never holds UDP to the LAN', () => {
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 7777, entryPort: 7777, protocol: 'tcp+udp' })).toEqual({
+      domain: 'a.example.com', containerPort: 7777, lanOnly: false, entries: [{ entryPort: 7777, protocol: 'tcp' }, { entryPort: 7777, protocol: 'udp' }],
+    });
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 2456, entryPort: 2456, protocol: 'udp' })).toMatchObject({ lanOnly: false });
+    expect(parseRouteInput({ domain: 'a.example.com', containerPort: 2456, entryPort: 2456, protocol: 'udp', lanOnly: true })).toEqual({ error: expect.stringMatching(/UDP route cannot be LAN only/) });
   });
   it.each([
-    ['an entry port that is not a number', { entryPort: 'web', tls: false }],
-    ['port 0', { entryPort: 0, tls: false }],
+    ['an entry port that is not a number', { entryPort: 'web', protocol: 'http' }],
+    ['port 0', { entryPort: 0, protocol: 'http' }],
     ['an extra port that does not say its protocol', { entryPort: 9000 }],
-    ['HTTPS on 80', { entryPort: 80, tls: true }],
-    ['HTTP on 443', { entryPort: 443, tls: false }],
-    ['a protocol without a port', { tls: true }],
+    ['HTTPS on 80', { entryPort: 80, protocol: 'https' }],
+    ['HTTP on 443', { entryPort: 443, protocol: 'http' }],
+    ['TCP on 25565', { entryPort: 25565, protocol: 'tcp' }],
+    ['an unknown protocol', { entryPort: 9000, protocol: 'sctp' }],
+    ['a protocol without a port', { protocol: 'https' }],
   ])('refuses %s', (_why, entry) => {
     expect(parseRouteInput({ domain: 'a.example.com', containerPort: 80, ...entry })).toHaveProperty('error');
   });
@@ -110,12 +127,18 @@ describe('parseRouteChange', () => {
     expect(parseRouteChange({ containerPort: 80, lanOnly: true })).toEqual({ containerPort: 80, lanOnly: true });
   });
   it('moves a route to another entry port, keeping its protocol unless told', () => {
-    const http = { entryPort: 9000, tls: false };
+    const http = { entryPort: 9000, protocol: 'http' as const };
     expect(parseRouteChange({ entryPort: 9001 }, http)).toEqual({ entryPort: 9001 });
-    expect(parseRouteChange({ tls: true }, http)).toEqual({ tls: true });
-    expect(parseRouteChange({ entryPort: 443 }, http)).toEqual({ entryPort: 443, tls: true });
-    expect(parseRouteChange({ entryPort: 9000, tls: false }, http)).toHaveProperty('error');
-    expect(parseRouteChange({ tls: true }, { entryPort: 80, tls: false })).toHaveProperty('error');
+    expect(parseRouteChange({ protocol: 'https' }, http)).toEqual({ protocol: 'https' });
+    expect(parseRouteChange({ tls: true }, http)).toEqual({ protocol: 'https' });
+    expect(parseRouteChange({ entryPort: 443 }, http)).toEqual({ entryPort: 443, protocol: 'https' });
+    expect(parseRouteChange({ entryPort: 25565 }, http)).toEqual({ entryPort: 25565, protocol: 'minecraft' });
+    expect(parseRouteChange({ entryPort: 9000, protocol: 'http' }, http)).toHaveProperty('error');
+    expect(parseRouteChange({ protocol: 'https' }, { entryPort: 80, protocol: 'http' })).toHaveProperty('error');
+  });
+  it('opens a route to everyone when it becomes UDP, and will not hold UDP to the LAN', () => {
+    expect(parseRouteChange({ protocol: 'udp' }, { entryPort: 7777, protocol: 'tcp' })).toEqual({ protocol: 'udp', lanOnly: false });
+    expect(parseRouteChange({ lanOnly: true }, { entryPort: 7777, protocol: 'udp' })).toEqual({ error: expect.stringMatching(/UDP/) });
   });
   it.each([
     [{}],
@@ -129,40 +152,77 @@ describe('parseRouteChange', () => {
 });
 
 describe('parseEntry', () => {
-  it('knows what 80 and 443 speak, and takes any other port with its protocol', () => {
-    expect(parseEntry(80, undefined)).toEqual({ entryPort: 80, tls: false });
-    expect(parseEntry('443', undefined)).toEqual({ entryPort: 443, tls: true });
-    expect(parseEntry(9000, true)).toEqual({ entryPort: 9000, tls: true });
+  it('knows what 80, 443 and 25565 speak, and takes any other port with its protocol', () => {
+    expect(parseEntry(80, undefined)).toEqual({ entryPort: 80, protocol: 'http' });
+    expect(parseEntry('443', undefined)).toEqual({ entryPort: 443, protocol: 'https' });
+    expect(parseEntry(25565, undefined)).toEqual({ entryPort: 25565, protocol: 'minecraft' });
+    expect(parseEntry(9000, 'udp')).toEqual({ entryPort: 9000, protocol: 'udp' });
   });
   it.each([
-    ['HTTPS on 80', 80, true, /always HTTP/],
-    ['HTTP on 443', 443, false, /always HTTPS/],
-    ['port 0', 0, false, /port number/],
-    ['no protocol on another port', 9000, undefined, /HTTP or HTTPS/],
-    ['a protocol as text', 9000, 'yes', /tls/],
-  ])('refuses %s', (_why, port, tls, error) => {
-    expect(parseEntry(port, tls)).toEqual({ error: expect.stringMatching(error) });
+    ['HTTPS on 80', 80, 'https', /always HTTP/],
+    ['HTTP on 443', 443, 'http', /always HTTPS/],
+    ['UDP on 25565', 25565, 'udp', /always Minecraft/],
+    ['port 0', 0, 'http', /port number/],
+    ['no protocol on another port', 9000, undefined, /say what port 9000 speaks/],
+    ['an unknown protocol', 9000, 'yes', /protocol must be one of/],
+  ])('refuses %s', (_why, port, protocol, error) => {
+    expect(parseEntry(port, protocol)).toEqual({ error: expect.stringMatching(error) });
   });
 });
 
-describe('extraEntryPorts', () => {
-  it('is the ports routes use besides 80 and 443, once each, leaving out Minecraft routes', () => {
-    expect(extraEntryPorts([{ entryPort: 9443 }, { entryPort: 80 }, { entryPort: 9000 }, { entryPort: 9443 }, { entryPort: 443 }, { entryPort: 8000, game: true }])).toEqual([9000, 9443]);
+describe('entryPortsOf', () => {
+  it('sorts the extra ports routes use by what opens them, once each, leaving out 80, 443 and 25565', () => {
+    const ports = entryPortsOf([
+      { entryPort: 9443, protocol: 'https' },
+      { entryPort: 80, protocol: 'http' },
+      { entryPort: 9000, protocol: 'http' },
+      { entryPort: 9443, protocol: 'http' },
+      { entryPort: 25565, protocol: 'minecraft' },
+      { entryPort: 25566, protocol: 'minecraft' },
+      { entryPort: 7777, protocol: 'udp' },
+      { entryPort: 7777, protocol: 'tcp' },
+    ]);
+    expect(ports).toEqual({ web: [9000, 9443], game: [25566], streams: [{ port: 7777, protocol: 'tcp' }, { port: 7777, protocol: 'udp' }] });
+    expect(extraPortCount(ports)).toBe(5);
+    expect(extraEntryPorts([{ entryPort: 9000, protocol: 'http' }, { entryPort: 7777, protocol: 'udp' }])).toEqual(['9000', '7777/udp']);
   });
 });
 
-describe('domainConflict', () => {
-  const web = { domain: 'a.example.com', entryPort: 443, game: false, serverName: 'site' };
-  it('lets one domain go to different places on different entry ports', () => {
-    expect(domainConflict('a.example.com', false, [9000], [web])).toBeNull();
-    expect(domainConflict('b.example.com', false, [80], [web])).toBeNull();
+describe('routeConflict', () => {
+  const web = { domain: 'a.example.com', entryPort: 443, protocol: 'https' as const, serverName: 'site' };
+  const mc = { domain: 'a.example.com', entryPort: 25565, protocol: 'minecraft' as const, serverName: 'mc' };
+  const tcp = { domain: 'terraria.example.com', entryPort: 7777, protocol: 'tcp' as const, serverName: 'terraria' };
+  it('lets one domain carry a website, a Minecraft server and anything else, each on its own port', () => {
+    expect(routeConflict({ domain: 'a.example.com', entryPort: 9000, protocol: 'http' }, [web, mc])).toBeNull();
+    expect(routeConflict({ domain: 'a.example.com', entryPort: 25565, protocol: 'minecraft' }, [web])).toBeNull();
+    expect(routeConflict({ domain: 'a.example.com', entryPort: 80, protocol: 'http' }, [mc])).toBeNull();
+    expect(routeConflict({ domain: 'b.example.com', entryPort: 25565, protocol: 'minecraft' }, [mc])).toBeNull();
   });
-  it('refuses a domain on an entry port it already has, naming where it goes', () => {
-    expect(domainConflict('a.example.com', false, [443, 9000], [web])).toBe('a.example.com already goes to site on port 443');
+  it('refuses a name on a web or Minecraft port it already has, naming where it goes', () => {
+    expect(routeConflict({ domain: 'a.example.com', entryPort: 443, protocol: 'https' }, [web])).toBe('a.example.com already goes to site on port 443');
+    expect(routeConflict({ domain: 'a.example.com', entryPort: 25565, protocol: 'minecraft' }, [mc])).toMatch(/already goes to mc/);
   });
-  it('gives a Minecraft domain the whole name, both ways', () => {
-    expect(domainConflict('a.example.com', true, [80, 443], [web])).toMatch(/needs the name to itself/);
-    expect(domainConflict('a.example.com', false, [9000], [{ ...web, entryPort: 80, game: true, serverName: 'mc' }])).toMatch(/mc's Minecraft domain/);
+  it('gives a TCP or UDP port to one server, whatever the name — but TCP and UDP on one number are two', () => {
+    expect(routeConflict({ domain: 'other.example.com', entryPort: 7777, protocol: 'tcp' }, [tcp])).toMatch(/7777 TCP already goes to terraria \(as terraria.example.com\)/);
+    expect(routeConflict({ domain: 'terraria.example.com', entryPort: 7777, protocol: 'udp' }, [tcp])).toBeNull();
+    expect(routeConflict({ domain: 'x.example.com', entryPort: 7777, protocol: 'udp' }, [{ ...tcp, protocol: 'udp' }])).toMatch(/UDP already goes/);
+  });
+  it('keeps one kind per port: web, Minecraft or TCP', () => {
+    expect(routeConflict({ domain: 'b.example.com', entryPort: 7777, protocol: 'http' }, [tcp])).toMatch(/already a TCP port/);
+    expect(routeConflict({ domain: 'b.example.com', entryPort: 443, protocol: 'tcp' }, [web])).toMatch(/already a web port/);
+    expect(routeConflict({ domain: 'b.example.com', entryPort: 9000, protocol: 'minecraft' }, [{ ...web, entryPort: 9000 }])).toMatch(/already a web port/);
+    expect(routeConflict({ domain: 'b.example.com', entryPort: 9000, protocol: 'http' }, [{ ...web, entryPort: 9000 }])).toBeNull();
+  });
+});
+
+describe('publishedHostPort', () => {
+  it('finds the host port a server publishes a container port on, for that protocol', () => {
+    const ports = { '30001': '7777', '30002': '2456/udp', '30003': '27015/tcp+udp' };
+    expect(publishedHostPort(ports, 7777, 'tcp')).toBe(30001);
+    expect(publishedHostPort(ports, 7777, 'udp')).toBeNull();
+    expect(publishedHostPort(ports, 2456, 'udp')).toBe(30002);
+    expect(publishedHostPort(ports, 27015, 'udp')).toBe(30003);
+    expect(publishedHostPort(undefined, 7777, 'tcp')).toBeNull();
   });
 });
 
@@ -181,6 +241,10 @@ describe('entryPortBusy', () => {
   });
   it('assumes 80 and 443 from an agent that did not say', () => {
     expect(entryPortBusy(80, on({ facts: undefined }))).toMatch(/HTTP port/);
+  });
+  it('lets a UDP port be one of the proxy\'s own TCP ports', () => {
+    expect(entryPortBusy(8480, on(), 'udp')).toBeNull();
+    expect(entryPortBusy(8480, on(), 'tcp')).toMatch(/forwarding port/);
   });
   it('refuses a port a server or another program publishes there, naming it', () => {
     expect(entryPortBusy(9000, on({ servers: new Map([[9000, 'shop']]) }))).toBe('port 9000 on home is published by shop');
@@ -230,7 +294,7 @@ const routeRecord = (over: Partial<ProxyRouteRecord>): ProxyRouteRecord => ({
   containerPort: 80,
   lanOnly: true,
   entryPort: 80,
-  tls: false,
+  protocol: 'http',
   createdBy: 'admin',
   createdAt: new Date().toISOString(),
   ...over,
@@ -276,14 +340,17 @@ describe('planCluster', () => {
       remoteRoutes: [{ domain: 'b.example.com', address: '192.168.0.229', port: 9480, lanOnly: false, entryPort: 80, tls: false }],
       gameRoutes: [],
       remoteGameRoutes: [],
+      gamePorts: [],
+      streamRoutes: [],
+      remoteStreamRoutes: [],
     });
   });
 
   it('hands every proxy the extra ports the routes use, and each route its own port and protocol', () => {
     const onPorts = [
-      routeRecord({ entryPort: 9443, tls: true }),
+      routeRecord({ entryPort: 9443, protocol: 'https' }),
       routeRecord({ id: 'r2', deploymentId: 'dep-2', domain: 'a.example.com' }),
-      routeRecord({ id: 'r3', deploymentId: 'dep-2', domain: 'b.example.com', entryPort: 9000 }),
+      routeRecord({ id: 'r3', deploymentId: 'dep-2', domain: 'b.example.com', entryPort: 9000, protocol: 'http' }),
     ];
     const { states } = planCluster([entry, inner], onPorts, deployments, ports);
     expect(states.get('node-a')!.entryPorts).toEqual([9000, 9443]);
@@ -369,7 +436,10 @@ describe('planCluster', () => {
   });
 
   describe('Minecraft servers', () => {
-    const mc = [routeRecord({ domain: 'mc.example.com', deploymentId: 'dep-2', containerPort: 25565 }), routeRecord({ id: 'r2', domain: 'map.example.com', deploymentId: 'dep-2', containerPort: 8123 })];
+    const mc = [
+      routeRecord({ domain: 'mc.example.com', deploymentId: 'dep-2', containerPort: 25565, entryPort: 25565, protocol: 'minecraft' }),
+      routeRecord({ id: 'r2', domain: 'mc.example.com', deploymentId: 'dep-2', containerPort: 8123 }),
+    ];
     const placed = [{ id: 'dep-2', nodeId: 'node-b', type: 'minecraft-java' }];
     const facts = (over: Record<string, unknown> = {}) =>
       new Map([
@@ -377,29 +447,63 @@ describe('planCluster', () => {
         ['node-b', { forward: 9480, hostAddress: null, game: 25566 }],
       ]);
 
-    it('go to the router for games, and the same server\'s web map to the web proxy', () => {
-      const { states, gameReach } = planCluster([entry, inner], mc, placed, facts());
-      expect(states.get('node-b')).toMatchObject({ gameRoutes: [{ domain: 'mc.example.com', containerPort: 25565 }], routes: [{ domain: 'map.example.com' }] });
-      expect(states.get('node-a')).toMatchObject({ remoteGameRoutes: [{ domain: 'mc.example.com', address: '192.168.0.229', port: 25566 }], remoteRoutes: [{ domain: 'map.example.com', port: 9480 }] });
-      expect(gameReach.get('dep-2')).toEqual({ nodeId: 'node-b', entryNodeIds: ['node-a'], problem: null });
+    it('go to the router for games, and a web map on the same name to the web proxy', () => {
+      const { states, routeReach } = planCluster([entry, inner], mc, placed, facts());
+      expect(states.get('node-b')).toMatchObject({ gameRoutes: [{ domain: 'mc.example.com', containerPort: 25565, entryPort: 25565 }], routes: [{ domain: 'mc.example.com', entryPort: 80 }] });
+      expect(states.get('node-a')).toMatchObject({ remoteGameRoutes: [{ domain: 'mc.example.com', address: '192.168.0.229', port: 25566, entryPort: 25565 }], remoteRoutes: [{ domain: 'mc.example.com', port: 9480 }] });
+      expect(routeReach.get('r1')).toEqual({ nodeId: 'node-b', entryNodeIds: ['node-a'], problem: null });
+    });
+
+    it('take another Minecraft entry port as one more port for the router, always to the other node\'s own', () => {
+      const two = [...mc, routeRecord({ id: 'r3', domain: 'mc.example.com', deploymentId: 'dep-2', containerPort: 25565, entryPort: 25570, protocol: 'minecraft' })];
+      const { states } = planCluster([entry, inner], two, placed, facts());
+      expect(states.get('node-a')!.gamePorts).toEqual([25570]);
+      expect(states.get('node-a')!.remoteGameRoutes.map((r) => [r.entryPort, r.port])).toEqual([[25565, 25566], [25570, 25566]]);
     });
 
     it('leave the router\'s port alone while a server publishes it, and say whose it is', () => {
       const onEntry = [{ ...placed[0], nodeId: 'node-a' }];
-      const { states, gameReach, reach } = planCluster([entry], mc, onEntry, facts(), new Map([['node-a', 'Survival']]));
+      const { states, routeReach, reach } = planCluster([entry], mc, onEntry, facts(), new Map([['node-a', 'Survival']]));
       expect(states.get('node-a')!.gameRoutes).toEqual([]);
-      expect(gameReach.get('dep-2')).toMatchObject({ entryNodeIds: [], problem: expect.stringMatching(/port 25565 on node-a is published by Survival/) });
-      expect(reach.get('dep-2')).toMatchObject({ entryNodeIds: ['node-a'], problem: null });
+      expect(routeReach.get('r1')).toMatchObject({ entryNodeIds: [], problem: expect.stringMatching(/port 25565 on node-a is published by Survival/) });
+      expect(routeReach.get('r2')).toMatchObject({ entryNodeIds: ['node-a'], problem: null });
+      expect(reach.get('dep-2')).toMatchObject({ entryNodeIds: [], problem: expect.stringMatching(/published by Survival/) });
     });
 
     it('keep being tried when the router could not start, and say why', () => {
-      const { states, gameReach } = planCluster([entry, inner], mc, placed, facts({ gameProblem: 'port 25565 is still in use' }));
+      const { states, routeReach } = planCluster([entry, inner], mc, placed, facts({ gameProblem: 'port 25565 is still in use' }));
       expect(states.get('node-a')!.remoteGameRoutes).toHaveLength(1);
-      expect(gameReach.get('dep-2')).toMatchObject({ entryNodeIds: [], problem: 'port 25565 is still in use' });
+      expect(routeReach.get('r1')).toMatchObject({ entryNodeIds: [], problem: 'port 25565 is still in use' });
     });
 
     it('wait for an agent that has the router', () => {
-      expect(planCluster([entry, inner], mc, placed, facts({ game: null })).gameReach.get('dep-2')!.problem).toMatch(/update it/);
+      expect(planCluster([entry, inner], mc, placed, facts({ game: null })).routeReach.get('r1')!.problem).toMatch(/update it/);
+    });
+  });
+
+  describe('TCP and UDP routes', () => {
+    const streams = [
+      routeRecord({ id: 't1', domain: 'terraria.example.com', containerPort: 7777, entryPort: 7777, protocol: 'tcp' }),
+      routeRecord({ id: 't2', domain: 'valheim.example.com', deploymentId: 'dep-2', containerPort: 2456, entryPort: 2456, protocol: 'udp', lanOnly: false }),
+    ];
+    const placed = (ports?: Record<string, string>) => [{ id: 'dep-1', nodeId: 'node-a' }, { id: 'dep-2', nodeId: 'node-b', name: 'Valheim', ports }];
+
+    it('go from an entry node straight to its own server, and to another node\'s at the host port it publishes', () => {
+      const { states, routeReach } = planCluster([entry, inner], streams, placed({ '30002': '2456/udp' }), ports);
+      expect(states.get('node-a')).toMatchObject({
+        streamRoutes: [{ domain: 'terraria.example.com', deploymentId: 'dep-1', containerPort: 7777, lanOnly: true, entryPort: 7777, protocol: 'tcp' }],
+        remoteStreamRoutes: [{ domain: 'valheim.example.com', address: '192.168.0.229', port: 30002, lanOnly: false, entryPort: 2456, protocol: 'udp' }],
+        entryPorts: [],
+      });
+      // An internal node gets none: entry nodes reach its server at its published port.
+      expect(states.get('node-b')).toMatchObject({ streamRoutes: [], remoteStreamRoutes: [] });
+      expect(routeReach.get('t2')).toEqual({ nodeId: 'node-b', entryNodeIds: ['node-a'], problem: null });
+    });
+
+    it('say why a server on another node cannot be reached when it publishes no such port', () => {
+      const { states, routeReach } = planCluster([entry, inner], streams, placed({ '30002': '2456' }), ports);
+      expect(states.get('node-a')!.remoteStreamRoutes).toEqual([]);
+      expect(routeReach.get('t2')!.problem).toMatch(/Valheim is on gpu, and publishes no UDP host port for 2456 there/);
     });
   });
 
@@ -511,7 +615,19 @@ describe('proxy routes', () => {
         {
           url: 'http://agent-node-a:9100/proxy',
           method: 'PUT',
-          body: { role: 'entry', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: ['192.168.0.50'], entryPorts: [], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [] },
+          body: {
+            role: 'entry',
+            lanRanges: DEFAULT_LAN_RANGES,
+            entryAddresses: ['192.168.0.50'],
+            entryPorts: [],
+            routes: [],
+            remoteRoutes: [],
+            gameRoutes: [],
+            remoteGameRoutes: [],
+            gamePorts: [],
+            streamRoutes: [],
+            remoteStreamRoutes: [],
+          },
         },
       ]);
     });
@@ -622,8 +738,8 @@ describe('proxy routes', () => {
       const shop = { domain: 'shop.example.com', serverName: 'site', node: { id: 'node-a', name: 'node-a' }, entryNodeIds: ['node-a'], problem: null };
       // By domain, then port: the panel groups them.
       expect(res.body.routes).toEqual([
-        expect.objectContaining({ ...a, entryPort: 80, tls: false }),
-        expect.objectContaining({ ...a, entryPort: 443, tls: true }),
+        expect.objectContaining({ ...a, entryPort: 80, protocol: 'http' }),
+        expect.objectContaining({ ...a, entryPort: 443, protocol: 'https' }),
         expect.objectContaining({ ...shop, entryPort: 80 }),
         expect.objectContaining({ ...shop, entryPort: 443 }),
       ]);
@@ -645,30 +761,35 @@ describe('proxy routes', () => {
       const res = await addRoute({ domain: 'Shop.Example.com', containerPort: 80, lanOnly: false });
       expect(res.status).toBe(201);
       expect(res.body.routes).toEqual([
-        expect.objectContaining({ domain: 'shop.example.com', entryPort: 80, tls: false, containerPort: 80, lanOnly: false, createdBy: ADMIN.id }),
-        expect.objectContaining({ domain: 'shop.example.com', entryPort: 443, tls: true, containerPort: 80, lanOnly: false, createdBy: ADMIN.id }),
+        expect.objectContaining({ domain: 'shop.example.com', entryPort: 80, protocol: 'http', containerPort: 80, lanOnly: false, createdBy: ADMIN.id }),
+        expect.objectContaining({ domain: 'shop.example.com', entryPort: 443, protocol: 'https', containerPort: 80, lanOnly: false, createdBy: ADMIN.id }),
       ]);
       expect(res.body.sync).toMatchObject({ ok: true });
       const r = { domain: 'shop.example.com', deploymentId, containerPort: 80, lanOnly: false };
       expect(lastPutTo('node-a')).toMatchObject({ routes: [{ ...r, entryPort: 80, tls: false }, { ...r, entryPort: 443, tls: true }] });
       const events = (await repo.getDeployment(deploymentId))!.events;
-      expect(events.some((e) => e.message === 'shop.example.com on :80 and :443 HTTPS now goes to port 80')).toBe(true);
+      expect(events.some((e) => e.message === 'shop.example.com on :80 HTTP and :443 HTTPS now goes to port 80')).toBe(true);
     });
 
-    it('takes a domain for a Minecraft server, and refuses one for a game that does not say which name was typed', async () => {
+    it('routes a game\'s own port as Minecraft, TCP or UDP, never as a website', async () => {
       const make = async (eggId: string, body = {}) => (await request(admin()).post('/deployments').send({ name: eggId, eggId, ...body })).body.id;
-      const add = (id: string, containerPort: number) => request(admin()).post(`/deployments/${id}/routes`).send({ domain: `p${containerPort}.example.com`, containerPort });
-      expect((await add(await make('minecraft-java', { hostPort: 'none' }), 25565)).status).toBe(201);
+      const add = (id: string, containerPort: number, entry = {}) => request(admin()).post(`/deployments/${id}/routes`).send({ domain: `p${containerPort}.example.com`, containerPort, ...entry });
+      const mc = await make('minecraft-java', { hostPort: 'none' });
+      expect((await add(mc, 25565)).body.error).toMatch(/game port, which does not speak HTTP — route it as Minecraft/);
+      expect((await add(mc, 25565, { entryPort: 25565 })).status).toBe(201);
       const valheim = await make('valheim');
       const refused = await add(valheim, 2456);
       expect(refused.status).toBe(400);
-      expect(refused.body.error).toMatch(/game port.*players connect to name:port/);
+      expect(refused.body.error).toMatch(/route it as TCP or UDP/);
+      // Its own published port is taken on the entry node; another entry port goes to it.
+      expect((await add(valheim, 2456, { entryPort: 2456, protocol: 'udp' })).body.error).toMatch(/port 2456 on node-a is published by valheim/);
+      expect((await add(valheim, 2456, { entryPort: 2500, protocol: 'udp' })).status).toBe(201);
       expect((await add(valheim, 8080)).status).toBe(201);
     });
 
     it('says so for a game-port domain made before that was refused', async () => {
       const game = (await request(admin()).post('/deployments').send({ name: 'v', eggId: 'valheim' })).body.id;
-      await repo.createProxyRoute({ deploymentId: game, domain: 'v.example.com', containerPort: 2456, lanOnly: true, entryPort: 80, tls: false, createdBy: 'u' });
+      await repo.createProxyRoute({ deploymentId: game, domain: 'v.example.com', containerPort: 2456, lanOnly: true, entryPort: 80, protocol: 'http', createdBy: 'u' });
       const own = await request(admin()).get(`/deployments/${game}/routes`);
       expect(own.body.routes[0].gamePortProblem).toMatch(/game port/);
       const all = await request(admin()).get('/proxy');
@@ -732,7 +853,7 @@ describe('proxy routes', () => {
       expect(res.status).toBe(200);
       expect(await repo.listProxyRoutes()).toEqual([expect.objectContaining({ entryPort: 443 })]);
       expect(lastPutTo('node-a')).toMatchObject({ routes: [{ domain: 'shop.example.com', entryPort: 443 }] });
-      expect((await repo.getDeployment(deploymentId))!.events.some((e) => e.message === 'shop.example.com on :80 no longer goes to this server')).toBe(true);
+      expect((await repo.getDeployment(deploymentId))!.events.some((e) => e.message === 'shop.example.com on :80 HTTP no longer goes to this server')).toBe(true);
     });
 
     it('changes a route\'s port and who may use it, logs it, and hands the node the new route', async () => {
@@ -745,7 +866,7 @@ describe('proxy routes', () => {
       // Only that route: the domain on 443 still goes where it did.
       expect(lastPutTo('node-a')).toMatchObject({ routes: [{ entryPort: 80, containerPort: 8080, lanOnly: false }, { entryPort: 443, containerPort: 80, lanOnly: true }] });
       const events = (await repo.getDeployment(deploymentId))!.events;
-      expect(events.some((e) => e.message === 'shop.example.com on :80: port 80 → 8080, now open to everyone')).toBe(true);
+      expect(events.some((e) => e.message === 'shop.example.com on :80 HTTP: port 80 → 8080, now open to everyone')).toBe(true);
     });
 
     it('refuses a bad change, a new domain, another server\'s route, and anyone but an administrator', async () => {
@@ -806,7 +927,7 @@ describe('proxy routes', () => {
       expect((await addRoute()).status).toBe(201);
       const second = await addOn(other, { entryPort: 9000, tls: false });
       expect(second.status).toBe(201);
-      expect(second.body.routes).toEqual([expect.objectContaining({ entryPort: 9000, tls: false })]);
+      expect(second.body.routes).toEqual([expect.objectContaining({ entryPort: 9000, protocol: 'http' })]);
       expect(lastPutTo('node-a')).toMatchObject({
         entryPorts: [9000],
         routes: [
@@ -816,8 +937,8 @@ describe('proxy routes', () => {
         ],
       });
       const events = (await repo.getDeployment(other))!.events;
-      expect(events.some((e) => e.message === 'shop.example.com on :9000 now goes to port 3000 (LAN only)')).toBe(true);
-      expect((await request(admin()).get('/proxy')).body.entryPorts).toEqual([9000]);
+      expect(events.some((e) => e.message === 'shop.example.com on :9000 HTTP now goes to port 3000 (LAN only)')).toBe(true);
+      expect((await request(admin()).get('/proxy')).body.entryPorts).toEqual(['9000']);
       // Gone when no route uses it any more.
       await request(admin()).delete(`/deployments/${other}/routes/${second.body.route.id}`);
       expect(lastPutTo('node-a')).toMatchObject({ entryPorts: [] });
@@ -833,7 +954,7 @@ describe('proxy routes', () => {
       await addRoute();
       await addOn(other, { entryPort: 9000, tls: false });
       const res = await request(admin()).get(`/deployments/${deploymentId}/routes`);
-      expect(res.body.elsewhere).toEqual([{ domain: 'shop.example.com', entryPort: 9000, serverName: 'api' }]);
+      expect(res.body.elsewhere).toEqual([{ domain: 'shop.example.com', entryPort: 9000, protocol: 'http', serverName: 'api' }]);
     });
 
     it('refuses a domain on a port it already has, naming where it goes', async () => {
@@ -852,7 +973,7 @@ describe('proxy routes', () => {
       inUse['node-a'] = new Map([[9100, 'earshot']]);
       const byServer = await addOn(other, { entryPort: 9000, tls: false });
       expect(byServer.status).toBe(409);
-      expect(byServer.body.error).toBe('port 9000 on node-a is published by site — every entry node opens the ports domains use');
+      expect(byServer.body.error).toBe('port 9000 on node-a is published by site — every entry node opens the ports routes use');
       expect((await addOn(other, { entryPort: 9100, tls: false })).body.error).toMatch(/in use by earshot/);
       expect((await addOn(other, { entryPort: 8480, tls: false })).body.error).toMatch(/forwarding port on node-a/);
       expect(await repo.listProxyRoutes()).toEqual([]);
@@ -868,7 +989,7 @@ describe('proxy routes', () => {
     });
 
     it('holds the cluster to its most extra ports', async () => {
-      for (let i = 0; i < MAX_EXTRA_ENTRY_PORTS; i++) await repo.createProxyRoute({ deploymentId: other, domain: `d${i}.example.com`, containerPort: 80, lanOnly: true, entryPort: 9000 + i, tls: false, createdBy: 'u' });
+      for (let i = 0; i < MAX_EXTRA_ENTRY_PORTS; i++) await repo.createProxyRoute({ deploymentId: other, domain: `d${i}.example.com`, containerPort: 80, lanOnly: true, entryPort: 9000 + i, protocol: 'http', createdBy: 'u' });
       const res = await addOn(other, { entryPort: 9500, tls: false });
       expect(res.status).toBe(409);
       expect(res.body.error).toMatch(/the most it opens/);
@@ -889,23 +1010,57 @@ describe('proxy routes', () => {
       const route = (await addOn(other, { entryPort: 9000, tls: false })).body.route;
       const moved = await request(admin()).patch(`/deployments/${other}/routes/${route.id}`).send({ entryPort: 9443, tls: true });
       expect(moved.status).toBe(200);
-      expect(moved.body.route).toMatchObject({ entryPort: 9443, tls: true });
+      expect(moved.body.route).toMatchObject({ entryPort: 9443, protocol: 'https' });
       expect(lastPutTo('node-a')).toMatchObject({ entryPorts: [9443] });
-      expect((await repo.getDeployment(other))!.events.some((e) => e.message === 'shop.example.com on :9000: :9000 → :9443 HTTPS')).toBe(true);
+      expect((await repo.getDeployment(other))!.events.some((e) => e.message === 'shop.example.com on :9000 HTTP: :9000 HTTP → :9443 HTTPS')).toBe(true);
       const clash = await request(admin()).patch(`/deployments/${other}/routes/${route.id}`).send({ entryPort: 443 });
       expect(clash.status).toBe(409);
-      expect((await repo.listProxyRoutes(other))[0]).toMatchObject({ entryPort: 9443, tls: true });
+      expect((await repo.listProxyRoutes(other))[0]).toMatchObject({ entryPort: 9443, protocol: 'https' });
     });
 
-    it('gives a Minecraft domain the whole name, on no port', async () => {
+    it('lets one name carry a website and a Minecraft server, like any other ports', async () => {
       const mc = (await request(admin()).post('/deployments').send({ name: 'mc', eggId: 'minecraft-java', hostPort: 'none' })).body.id;
+      await repo.updateDeploymentStatus(mc, { status: 'running', containerId: 'c3', nodeId: 'node-a' });
       await addRoute({ domain: 'play.example.com', containerPort: 80 });
-      const res = await request(admin()).post(`/deployments/${mc}/routes`).send({ domain: 'play.example.com', containerPort: 25565 });
-      expect(res.status).toBe(409);
-      expect(res.body.error).toMatch(/needs the name to itself/);
-      const own = await request(admin()).post(`/deployments/${mc}/routes`).send({ domain: 'mc.example.com', containerPort: 25565, entryPort: 9000, tls: false });
-      expect(own.body.routes).toEqual([expect.objectContaining({ entryPort: 80, tls: false })]);
-      expect(lastPutTo('node-a')).toMatchObject({ entryPorts: [] });
+      const res = await request(admin()).post(`/deployments/${mc}/routes`).send({ domain: 'play.example.com', containerPort: 25565, entryPort: 25565 });
+      expect(res.status).toBe(201);
+      expect(res.body.routes).toEqual([expect.objectContaining({ entryPort: 25565, protocol: 'minecraft' })]);
+      // Once per name on a Minecraft port, as on a web one; a second Minecraft port opens on the router.
+      expect((await request(admin()).post(`/deployments/${mc}/routes`).send({ domain: 'play.example.com', containerPort: 25565, entryPort: 25565 })).status).toBe(409);
+      expect((await request(admin()).post(`/deployments/${mc}/routes`).send({ domain: 'play.example.com', containerPort: 25565, entryPort: 25570, protocol: 'minecraft' })).status).toBe(201);
+      expect(lastPutTo('node-a')).toMatchObject({ entryPorts: [], gamePorts: [25570] });
+      // A Minecraft port is not also a web one.
+      expect((await addOn(other, { domain: 'x.example.com', entryPort: 25570, protocol: 'http' })).body.error).toMatch(/already a Minecraft port/);
+    });
+
+    it('gives a TCP or UDP port to one server for every name, and both to one server in one go', async () => {
+      const both = await addOn(other, { domain: 'terraria.example.com', containerPort: 7777, entryPort: 7777, protocol: 'tcp+udp' });
+      expect(both.status).toBe(201);
+      expect(both.body.routes).toEqual([
+        expect.objectContaining({ entryPort: 7777, protocol: 'tcp', lanOnly: false }),
+        expect.objectContaining({ entryPort: 7777, protocol: 'udp', lanOnly: false }),
+      ]);
+      expect(lastPutTo('node-a')).toMatchObject({
+        entryPorts: [],
+        streamRoutes: [
+          { domain: 'terraria.example.com', deploymentId: other, containerPort: 7777, entryPort: 7777, protocol: 'tcp', lanOnly: false },
+          { domain: 'terraria.example.com', deploymentId: other, containerPort: 7777, entryPort: 7777, protocol: 'udp', lanOnly: false },
+        ],
+      });
+      expect((await request(admin()).get('/proxy')).body.entryPorts).toEqual(['7777', '7777/udp']);
+      const taken = await addOn(deploymentId, { domain: 'other.example.com', containerPort: 7777, entryPort: 7777, protocol: 'udp' });
+      expect(taken.status).toBe(409);
+      expect(taken.body.error).toMatch(/port 7777 UDP already goes to api \(as terraria.example.com\)/);
+      // The other server sees the port is taken.
+      expect((await request(admin()).get(`/deployments/${deploymentId}/routes`)).body.elsewhere).toEqual(
+        expect.arrayContaining([{ domain: 'terraria.example.com', entryPort: 7777, protocol: 'udp', serverName: 'api' }])
+      );
+      expect((await addOn(other, { domain: 'v.example.com', entryPort: 2456, protocol: 'udp', lanOnly: true })).status).toBe(400);
+    });
+
+    it('lets a UDP port be one the proxy itself uses for TCP', async () => {
+      expect((await addOn(other, { entryPort: 8480, protocol: 'tcp' })).body.error).toMatch(/forwarding port on node-a/);
+      expect((await addOn(other, { entryPort: 8480, protocol: 'udp' })).status).toBe(201);
     });
   });
 

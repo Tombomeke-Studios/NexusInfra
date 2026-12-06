@@ -1219,7 +1219,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     const query = getEgg(deployment.type)?.query;
     let target: QueryTarget | null = queryTargetFor(query, deployment.ports);
     // No published port, but a domain: the node asks over the proxy's network.
-    if (!target && query?.protocol === 'minecraft' && (await repo.listProxyRoutes(deployment.id)).some((r) => r.containerPort === Number(query.port))) {
+    if (!target && query?.protocol === 'minecraft' && (await repo.listProxyRoutes(deployment.id)).some((r) => r.protocol === 'minecraft' && r.containerPort === Number(query.port))) {
       target = { protocol: 'minecraft', hostPort: Number(query.port), throughProxy: deployment.id };
     }
     if (!target) return res.json(emptyQuery('unsupported'));

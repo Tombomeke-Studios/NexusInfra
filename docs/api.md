@@ -827,17 +827,23 @@ share — the port need not be published — and a server on another node throug
 the node's **address**, on its forwarding port, with the domain kept. Point the domain's DNS at an entry
 node; it does not change when the server moves.
 
-A route is a domain on one **entry port**: `80` and `443` are every entry node's HTTP and HTTPS
-entry points (wherever its `PROXY_HTTP_PORT`/`PROXY_HTTPS_PORT` publish them, and always HTTP and HTTPS),
-and any other number is an **extra entry port**, HTTP or HTTPS as the route says. A new domain starts
-as two routes, on `80` and `443`; more are added one port at a time. One domain may go to one server on
-`:80`/`:443` and to another on `:9000`; on any one entry port a domain goes to one place. Every entry
-node opens the extra ports the routes use (at most 20) while a route uses them — opening or closing one
-makes its Traefik again, a second or two without its domains — and two domains may share one, one HTTP
-and the other HTTPS. A Minecraft domain takes the whole name (the game router carries it, on no entry
-port; it is stored on `80`). HTTPS answers with Traefik's own self-signed
-certificate until certificates exist. Every route below is administrators only (`403` otherwise; `404`
-as usual for someone without access to the server). The hosted edition does not have these routes.
+A route is a domain on one **entry port** with one **protocol** — `http`, `https`, `minecraft`, `tcp` or
+`udp` — to one of a server's container ports, so one name can carry a website on `:80`/`:443` and a game
+on its own port, each to its own server. `80` is always HTTP and `443` always HTTPS (every entry node's
+own entry points, wherever its `PROXY_HTTP_PORT`/`PROXY_HTTPS_PORT` publish them); `25565` is always
+Minecraft (the game router's port). Any other number is an **extra entry port** and speaks what its route
+says. HTTP, HTTPS and Minecraft are routed by the name the client used, so one port carries many
+domains, each once. TCP and UDP carry no name: such a port goes to **one server for every domain** (and
+for the entry nodes' bare address) — the domain only labels it. An entry port is one kind — web (HTTP and
+HTTPS share it), Minecraft or TCP — and UDP is a socket of its own, so a TCP and a UDP route may share a
+number (to one server or two). **UDP is never LAN only**: the proxy cannot check where UDP comes from.
+An entry node reaches a TCP or UDP server on another node at the host port that server publishes there,
+not through the forwarding port. Every entry node opens the extra ports the routes use (at most 20 of
+every kind together) while a route uses them — opening or closing one makes its Traefik (or, for
+Minecraft, its game router) again, a second or two without its domains. HTTPS answers with Traefik's own
+self-signed certificate until certificates exist. Every route below is administrators only (`403`
+otherwise; `404` as usual for someone without access to the server). The hosted edition does not have
+these routes.
 
 Every change is handed to every node with a proxy at once, and the answer carries how that went:
 `sync: { ok, nodes: [{ id, name, ok, error? }] }` — one entry per node told (none when no node has a
@@ -846,17 +852,19 @@ agent starts, and when a routed server starts somewhere.
 
 | Method + path | Purpose |
 |---|---|
-| `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, game, node: { id, name } \| null, entryNodeIds, problem }], entryPorts: number[] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain, then entry port, each with its `entryPort` and `tls`; `entryPorts` are the extra ports the routes use, which a router in front must forward too |
+| `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, node: { id, name } \| null, entryNodeIds, problem }], entryPorts: string[] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain, entry port, then protocol, each with its `entryPort` and `protocol`; `entryPorts` are the extra ports the routes use (`"9000"`, `"7777/udp"`; `25565` is not among them), which a router in front must forward too |
 | `GET /nodes/:id/proxy` | `{ role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, routes: [{ …route, serverName }], entryNodes: [{ id, name, address }], agent }` — `routes` are those of servers on this node; `agent` is `{ reachable: true, status: { running, role, ports, routes, configuredPorts: { http, https, forward }, hostAddress, problem } }` or `{ reachable: false, error }`. `address` is the typed override (or `null`); `effectiveAddress` is `{ address, source: 'set' \| 'agent-link' \| 'machine' }` or `null` — the typed one, else the IP in the agent URL, else the one the agent found on the machine (its `GET /proxy` reports `hostAddress`), worked out again on every call |
 | `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` overrides the detected address with the node's own LAN IP (not `0.0.0.0`); `null` goes back to detecting it. No address is needed to set a role; two nodes cannot share a typed one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value. Making a node an entry node answers `409` while one of the extra ports the domains use is not free on it |
-| `GET /deployments/:id/routes` | `{ routes: [{ …route, game, gamePortProblem }], elsewhere: [{ domain, entryPort, serverName }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — routes sorted by domain, then entry port; `elsewhere` are the ports other servers' routes hold on this server's domains; `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
-| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean, entryPort?, tls?: boolean }` → `201 { route, routes, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. **Without `entryPort` it is a new domain: one route on 80 and one on 443** (both or neither); with one it is that one route — `tls` is required for a port other than 80/443, which are always HTTP and HTTPS (`400` otherwise). `409` when the domain already goes somewhere on that port, or is (or would be) a Minecraft domain; `409` when a port no route uses yet is not free on **every entry node** — the node's own proxy ports (HTTP, HTTPS, forwarding, Minecraft), a server's host port there, or another program's (its agent's `/ports/in-use`); the nodes' port ranges do not apply — or would be the 21st; `400` for a game's own port, except Minecraft Java's, which players then join by that name (a game's other ports are fine). A route is kept whether or not anything can answer for it yet |
-| `PATCH /deployments/:id/routes/:routeId` | Body `{ containerPort?, lanOnly?: boolean, entryPort?, tls?: boolean }` (at least one) → `{ route, sync }`. Changes that one route; a new `entryPort` alone keeps its protocol (80 and 443 decide their own). The domain cannot be changed — another name is a new route (`400`). `400` for a game's own port, as on create; `409` for a port another route of the domain has, or a new port that is not free on an entry node (nothing changes); `404` for a route of another server. The change goes in the activity log (`fluxer.example.com on :80: port 80 → 8080, now open to everyone`) |
+| `GET /deployments/:id/routes` | `{ routes: [{ …route, gamePortProblem, problem }], elsewhere: [{ domain, entryPort, protocol, serverName }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — routes sorted by domain, entry port, then protocol, each with why it is not answered everywhere (`problem`); `elsewhere` are other servers' routes on this server's domains and every other TCP/UDP route (those hold their port for every name); `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
+| `POST /deployments/:id/routes` | Body `{ domain, containerPort, entryPort, protocol, lanOnly?: boolean }` → `201 { route, routes, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`** (UDP: never, and `lanOnly: true` is `400`). `protocol` may be left out on 80, 443 and 25565 and must match them (`400`); `tcp+udp` makes two routes on that port to this server, as one. A client from before protocols may send `tls` instead, or no `entryPort` at all for `:80` HTTP and `:443` HTTPS together. `409` when the port is another kind already (one port, one kind), the domain already goes somewhere on that web or Minecraft port, or that TCP/UDP port already goes to a server; `409` when a port no route uses yet is not free on **every entry node** — the node's own proxy ports (HTTP, HTTPS, forwarding, Minecraft; TCP only), a server's host port there, or another program's (its agent's `/ports/in-use`); the nodes' port ranges do not apply — or would be the 21st; `400` for HTTP or HTTPS to a game's own port, which does not speak it (route it as Minecraft, TCP or UDP). A route is kept whether or not anything can answer for it yet |
+| `PATCH /deployments/:id/routes/:routeId` | Body `{ containerPort?, lanOnly?: boolean, entryPort?, protocol? }` (at least one) → `{ route, sync }`. Changes that one route (a `tcp+udp` pair is two routes); a new `entryPort` alone keeps its protocol (80, 443 and 25565 decide their own), and a route made UDP stops being LAN only. The domain cannot be changed — another name is a new route (`400`). `400` and `409` as on create (nothing changes); `404` for a route of another server. The change goes in the activity log (`fluxer.example.com on :80 HTTP: port 80 → 8080, now open to everyone`) |
 | `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
 
 A LAN-only route answers only connections **from** an address in the entry node's LAN ranges (the
 address the connection comes from, never a forwarded header); anything else gets `403`. A node's
-forwarding port answers only the entry nodes' addresses. A domain with no route gets `404` from the proxy.
+forwarding port answers only the entry nodes' addresses. A domain with no route gets `404` from the proxy
+(on Minecraft, the game router's own "no server by that name" message); a TCP connection outside the LAN
+ranges to a LAN-only TCP port is closed.
 
 ### Backups  *(running deployment)*
 

@@ -211,17 +211,18 @@ model ProxyRoute {
   deployment    Deployment @relation(fields: [deploymentId], references: [id])
   deploymentId  String
   domain        String
-  // The entry port it answers on (80, 443 or any other) and whether it is
-  // HTTPS there. One domain on one entry port goes to one place: this index is
-  // the real guard. A Minecraft route is stored on 80.
+  // The entry port it answers on and what it speaks there: http, https,
+  // minecraft, tcp or udp. One domain on one entry port and protocol goes to one
+  // place: this index is the guard against two at once. The rest (HTTP and
+  // HTTPS on one port, a TCP or UDP port for one server) is checked before.
   entryPort     Int        @default(80)
-  tls           Boolean    @default(false)
+  protocol      String     @default("http")
   containerPort Int
   lanOnly       Boolean    @default(true)
   createdBy     String
   createdAt     DateTime   @default(now())
 
-  @@unique([domain, entryPort])
+  @@unique([domain, entryPort, protocol])
   @@index([deploymentId])
 }
 

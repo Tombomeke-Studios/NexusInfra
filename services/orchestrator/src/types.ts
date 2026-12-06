@@ -235,6 +235,14 @@ export interface DeploymentView extends DeploymentRecord {
 
 export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgres';
 
+/**
+ * What a route speaks on its entry port. http, https and minecraft are routed
+ * by the name a client used; tcp and udp carry no name, so their entry port
+ * goes to one server whatever the domain.
+ */
+export type RouteProtocol = 'http' | 'https' | 'minecraft' | 'tcp' | 'udp';
+export const ROUTE_PROTOCOLS: RouteProtocol[] = ['http', 'https', 'minecraft', 'tcp', 'udp'];
+
 /** A domain the node's reverse proxy sends to one of a server's container ports (proxyRoutes.ts). */
 export interface ProxyRouteRecord {
   id: string;
@@ -244,10 +252,10 @@ export interface ProxyRouteRecord {
   containerPort: number;
   /** Answered only for addresses in the node's LAN ranges. */
   lanOnly: boolean;
-  /** The entry port it answers on: 80 (HTTP), 443 (HTTPS) or any other, which the entry nodes open while a route uses it. Minecraft routes are stored on 80. */
+  /** The entry port it answers on: 80 (HTTP), 443 (HTTPS), 25565 (Minecraft) or any other, which the entry nodes open while a route uses it. */
   entryPort: number;
-  /** HTTPS on that port. Always false on 80 and true on 443. */
-  tls: boolean;
+  /** What it speaks there. 80 is always http and 443 always https. */
+  protocol: RouteProtocol;
   /** The administrator who made it. */
   createdBy: string;
   createdAt: string;
@@ -738,7 +746,7 @@ export interface Repository {
   /** One server's routes, or every route when no server is named. Oldest first. */
   listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]>;
   /** Change where a route goes, who may use it, and its entry port and protocol; the domain stays. Null when there is no such route. */
-  updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; tls?: boolean }): Promise<ProxyRouteRecord | null>;
+  updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol }): Promise<ProxyRouteRecord | null>;
   deleteProxyRoute(id: string): Promise<void>;
 
   // Backups (#110).
