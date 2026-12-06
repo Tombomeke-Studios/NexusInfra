@@ -166,6 +166,8 @@ describe('ServerDomains', () => {
     // Folded, the name, how many ports, and the + — whatever its routes speak.
     expect(screen.getByRole('button', { name: 'Add a port to shop.example.com' })).toBeInTheDocument();
     expect(screen.getByText('4 ports')).toBeInTheDocument();
+    // On a phone the name may break only after a dot, never inside "com".
+    expect(screen.getByText('shop.example.com', { selector: '.domain-group__name' }).querySelectorAll('wbr')).toHaveLength(2);
     await openGroup('shop.example.com');
     const list = screen.getByRole('list', { name: 'Where shop.example.com goes' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(4);

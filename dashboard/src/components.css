@@ -1904,7 +1904,8 @@ summary.domain-group__head::before {
 }
 .domain-group__name {
   font-weight: 600;
-  overflow-wrap: anywhere;
+  /* Breaks after a dot (ProxyCards atDots); mid-word only when one part alone is too wide. */
+  overflow-wrap: break-word;
   min-width: 0;
 }
 .domain-group__count {
@@ -2160,8 +2161,26 @@ summary.domain-group__head::before {
   .route--no-server {
     grid-template-areas: 'entry to access actions' 'note note note note';
   }
+  /* The form as a small grid: server; port and protocol; container port and
+     LAN only; the buttons; the notes. */
+  .route--form {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: 'server server' 'entry entry' 'to access' 'actions actions' 'note note';
+    gap: 6px 12px;
+  }
+  .route--form.route--no-server {
+    grid-template-areas: 'entry entry' 'to access' 'actions actions' 'note note';
+  }
   .route--form .route__server {
-    flex-basis: 100%;
+    flex-basis: auto;
+  }
+  .route--form .route__actions {
+    margin-left: 0;
+  }
+  .route--form .route__proto {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .domain-groups__filter {
     flex: 1 1 100%;

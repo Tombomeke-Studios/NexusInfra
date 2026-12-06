@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   addServerRoute,
@@ -455,7 +455,7 @@ export function DomainGroups({
       {form?.mode === 'new' && (
         <section className="domain-group" aria-label={form.domain}>
           <div className="domain-group__head domain-group__head--new">
-            <span className="mono domain-group__name">{form.domain}</span>
+            <span className="mono domain-group__name">{atDots(form.domain)}</span>
           </div>
           {renderForm(form)}
         </section>
@@ -467,7 +467,7 @@ export function DomainGroups({
         return (
           <details key={g.domain} className="domain-group" open={isOpen} onToggle={(e) => toggle(g.domain, e.currentTarget.open)}>
             <summary className="domain-group__head">
-              <span className="mono domain-group__name">{g.domain}</span>
+              <span className="mono domain-group__name">{atDots(g.domain)}</span>
               <span className="domain-group__count subtle">{isOpen ? '' : `${g.lines.length} ${g.lines.length === 1 ? 'port' : 'ports'}`}</span>
               <button
                 type="button"
@@ -660,4 +660,18 @@ export function NodeProxyLink() {
       This node&apos;s part in the reverse proxy — its role, LAN address and LAN ranges — is set on the <Link to="/proxy">Proxy</Link> tab, next to the other nodes.
     </p>
   );
+}
+
+/** A domain that may break only after a dot, so a phone never splits "stammeleer.com" into "stammeleer.co" and "m". */
+function atDots(domain: string) {
+  return domain.split('.').map((part, i, all) => (
+    <Fragment key={i}>
+      {part}
+      {i < all.length - 1 && (
+        <>
+          .<wbr />
+        </>
+      )}
+    </Fragment>
+  ));
 }
