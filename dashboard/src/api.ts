@@ -1,4 +1,5 @@
 import { endExpiredSession } from './session';
+import type { PlatformPermission } from './platformAccess';
 // Typed client for the Orchestrator HTTP API (:9200). In dev the base URL is
 // `/api`, which Vite proxies to the Orchestrator (see vite.config.ts); override
 // with VITE_ORCHESTRATOR_URL for other setups. The JWT (set by the login page)
@@ -386,6 +387,8 @@ export interface CurrentUser {
   twoFactorEnabled?: boolean;
   /** Whether the address has been confirmed by a mailed link (#367). */
   emailVerified?: boolean;
+  /** What this account may do to the panel (`GET /me` only) — read it with `hasPermission`. */
+  permissions?: PlatformPermission[];
 }
 
 /**

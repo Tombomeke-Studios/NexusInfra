@@ -25,6 +25,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { DangerZone, DangerAction } from '../components/DangerZone';
+import { hasPermission } from '../platformAccess';
 
 // Teams (#177) — sharing at the level of a group rather than one server at a
 // time. The server-side rules this page reflects: only the team owner may
@@ -110,7 +111,7 @@ export function Teams() {
   };
 
   const isOwner = !!selected && !!me && selected.ownerId === me.id;
-  const isPlatformAdmin = me?.platformRole === 'admin' || me?.platformRole === 'owner';
+  const isPlatformAdmin = hasPermission(me, 'servers.all.manage');
   const nameProblem = name.trim() ? teamNameProblem(name) : null;
 
   // A server can be added by whoever owns it (the API asks for ownership), and

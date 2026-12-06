@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ApiError, getCurrentUser } from '../api';
 import { useDialog } from './Dialog';
+import { hasPermission } from '../platformAccess';
 
 /**
  * A port outside a node's range (#520): the API refuses it with
@@ -33,7 +34,7 @@ export function useOutsideRangeOverride(): (err: unknown) => Promise<OutsideRang
   const [admin, setAdmin] = useState(false);
   useEffect(() => {
     void getCurrentUser()
-      .then((me) => setAdmin(me.platformRole === 'admin' || me.platformRole === 'owner'))
+      .then((me) => setAdmin(hasPermission(me, 'ports.outsideRange')))
       .catch(() => undefined);
   }, []);
 

@@ -6,6 +6,7 @@ import { NewDeployment } from './NewDeployment';
 import { EditionProvider } from '../edition';
 import { DialogProvider } from '../components/Dialog';
 import { resetDeploymentDefaults, setDeploymentDefaults } from '../prefs';
+import { permissionsFor } from '../test/permissions';
 
 // The catalogue the orchestrator serves (#231). The form renders itself from this,
 // so a new egg needs no dashboard change — and these tests assert exactly that.
@@ -187,7 +188,7 @@ describe('NewDeployment — the wizard', () => {
       serve(fetchMock, { create: () => (++posts === 1 ? refusal() : ({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response)) });
       const base = fetchMock.getMockImplementation()!;
       fetchMock.mockImplementation((url: string, init?: RequestInit) =>
-        String(url).endsWith('/me') ? Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'u', email: 'a@b.c', platformRole: role }) } as Response) : base(url, init)
+        String(url).endsWith('/me') ? Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'u', email: 'a@b.c', platformRole: role, permissions: permissionsFor(role) }) } as Response) : base(url, init)
       );
     };
     const posted = () => fetchMock.mock.calls.filter(([u, o]) => String(u).includes('/deployments') && (o as RequestInit | undefined)?.method === 'POST').map(([, o]) => JSON.parse((o as RequestInit).body as string));
@@ -441,7 +442,7 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       fetchMock.mockImplementation((url: string, init?: RequestInit) => {
         const path = String(url);
         const json = (body: Json, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body } as Response);
-        if (path.endsWith('/me')) return json({ id: 'u', email: 'a@b.c', platformRole: 'owner' });
+        if (path.endsWith('/me')) return json({ id: 'u', email: 'a@b.c', platformRole: 'owner', permissions: permissionsFor('owner') });
         if (path.endsWith('/proxy')) return json({ nodes: [{ id: 'n1', name: 'box', role }, { id: 'n2', name: 'web', role: 'entry' }], routes });
         if (path.endsWith('/routes')) {
           const answer = addRoute() as { error?: string };

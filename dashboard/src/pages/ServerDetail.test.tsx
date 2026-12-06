@@ -5,6 +5,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { ServerDetail } from './ServerDetail';
 import { ToastProvider } from '../components/Toast';
 import { DialogProvider } from '../components/Dialog';
+import { permissionsFor } from '../test/permissions';
 
 // The detail view offers only the actions the caller's role allows (#178). The
 // API enforces this regardless — these tests are about not presenting a button
@@ -315,7 +316,7 @@ describe('ServerDetail Settings tab', () => {
             : ({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: "port 7881 is outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881] }) } as Response)
         );
       }
-      const body = path.endsWith('/me') ? { id: 'u', email: 'a@b.c', platformRole: 'admin' } : path.endsWith('/deployments/dep-1') ? { ...BASE, role: 'owner', name: 'fluxer' } : [];
+      const body = path.endsWith('/me') ? { id: 'u', email: 'a@b.c', platformRole: 'admin', permissions: permissionsFor('admin') } : path.endsWith('/deployments/dep-1') ? { ...BASE, role: 'owner', name: 'fluxer' } : [];
       return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -926,7 +927,7 @@ describe('ServerDetail moving a server (#234)', () => {
       if (migrate && path.endsWith('/migrate') && init?.method === 'POST') return Promise.resolve(migrate());
       let body: unknown = [];
       if (path.endsWith('/deployments/dep-1')) body = { ...BASE, status, containerId: null, role: 'owner' };
-      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, permissions: permissionsFor(platformRole), createdAt: '' };
       else if (path.endsWith('/nodes')) body = NODES;
       else if (path.endsWith('/migrate') && init?.method === 'POST') body = { status: 'migrating', nodeId: 'node-b' };
       return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);

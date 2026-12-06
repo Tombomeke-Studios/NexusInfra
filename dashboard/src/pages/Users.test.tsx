@@ -5,12 +5,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { Users } from './Users';
 import { ToastProvider } from '../components/Toast';
 import { DialogProvider } from '../components/Dialog';
+import { permissionsFor } from '../test/permissions';
 
 // `GET /users` and `POST /users` shipped with accounts (#174) and no page called
 // them, so onboarding a second person in the community edition — where people do
 // not register themselves — meant curl (#222).
 
-const ADMIN = { id: 'u1', email: 'root@example.com', displayName: 'Root', platformRole: 'admin', createdAt: new Date().toISOString() };
+const ADMIN = { id: 'u1', email: 'root@example.com', displayName: 'Root', platformRole: 'admin', permissions: permissionsFor('admin'), createdAt: new Date().toISOString() };
 const LIST = [ADMIN, { id: 'u2', email: 'ada@example.com', displayName: 'Ada', platformRole: 'user', createdAt: new Date().toISOString() }];
 
 function renderUsers() {

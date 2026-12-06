@@ -40,6 +40,7 @@ import { InfoHint } from './InfoHint';
 import { IconPencil, IconPlus } from './Icons';
 import { useDialog } from './Dialog';
 import { useToast } from './Toast';
+import { hasPermission } from '../platformAccess';
 
 // The built-in reverse proxy on other pages: a server's domains (its Settings
 // tab) and a pointer from a node's Settings tab to the Proxy tab (pages/Proxy.tsx),
@@ -54,7 +55,7 @@ export function useProxyAdmin(): boolean {
   const [admin, setAdmin] = useState(false);
   useEffect(() => {
     void getCurrentUser()
-      .then((me) => setAdmin(me.platformRole === 'admin' || me.platformRole === 'owner'))
+      .then((me) => setAdmin(hasPermission(me, 'proxy.manage')))
       .catch(() => undefined);
   }, []);
   return admin && !isHosted;

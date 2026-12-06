@@ -6,6 +6,7 @@ import { NodeProxyLink, ServerDomains } from './ProxyCards';
 import { ToastProvider } from './Toast';
 import { DialogProvider } from './Dialog';
 import type { DeploymentDetail } from '../api';
+import { permissionsFor } from '../test/permissions';
 
 // The reverse proxy's two cards: a server's domains and a node's proxy. Both
 // administrators only; the API decides, these only avoid offering what it refuses.
@@ -25,7 +26,7 @@ function stubFetch(role: string, handler: Handler) {
     vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       const path = String(url);
       calls.push({ path, init });
-      const body = path.endsWith('/me') || path.includes('/auth/me') ? { id: 'u', email: 'a@b.c', platformRole: role } : handler(path, init);
+      const body = path.endsWith('/me') || path.includes('/auth/me') ? { id: 'u', email: 'a@b.c', platformRole: role, permissions: permissionsFor(role) } : handler(path, init);
       return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
     })
   );
