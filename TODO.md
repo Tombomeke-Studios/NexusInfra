@@ -403,13 +403,6 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
 
-### Reverse proxy — what is left after #506 and #507
-- [ ] Next: failover — a shared LAN address between entry nodes (keepalived), moved when an entry node's Traefik stops answering (#516)
-- [ ] Part B: certificates — Let's Encrypt over HTTP-01 and Cloudflare DNS-01, an encrypted store for the Cloudflare token, HTTP → HTTPS redirect (#517)
-- [ ] Later: external routes to any URL (admins), path-based routes, domains for non-admins (custom roles, delegated zones) (#518)
-- [ ] Polish: proxy networks take a subnet each from Docker's default pools (~30 with the database networks) — consider small explicit subnets (#519)
-- [ ] Later: several port ranges per node (#520; administrators naming a port outside the range is done on `feature/LS/env-editor`)
-
 ### Final Work — the MVP for the March showcase
 
 > The Final Work (EhB, 2026–2027) turns NexusInfra, FinVault and NexusWatch into one ecosystem you
