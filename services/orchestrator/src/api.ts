@@ -7,7 +7,7 @@ import { isValidCron, isValidTimeZone } from './cron.js';
 import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
-import { principalOf, requirePlatformAdmin } from './auth.js';
+import { principalOf, requirePlatformPermission } from './auth.js';
 import { memberNodeView, seesFullNodes } from './nodeView.js';
 import { HISTORY_RANGES, nodeHistory, parseRange, rangeStart, serverHistory } from './resourceHistory.js';
 import { accessGuard, accessOf, requirePermission, resolveAccess, teamStandingOn } from './accessGuard.js';
@@ -37,6 +37,7 @@ import { committedRamMb } from './capacity.js';
 import { createQueryCache, emptyQuery, fromAgentAnswer, queryTargetFor, type QueryProtocol, type QueryTarget } from './playerQuery.js';
 import type { DatabaseEngine, DeploymentDetail, NodeRecord, Repository, ServerConfigRecord, UpdateServerConfigInput } from './types.js';
 import type { ResourceLimits } from 'shared';
+import { canOnPlatform } from './platform.js';
 
 const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
 
@@ -497,8 +498,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   const portRangeOverride = (req: Request, value: unknown): { allow: boolean } | { status: 400 | 403; error: string } => {
     if (value === undefined || value === false) return { allow: false };
     if (value !== true) return { status: 400, error: 'allowPortsOutsideRange must be true or false' };
-    const { platformRole } = principalOf(req);
-    if (platformRole !== 'admin' && platformRole !== 'owner') return { status: 403, error: "only a platform administrator may use ports outside a node's port range" };
+    if (!canOnPlatform(principalOf(req).platformRole, 'ports.outsideRange')) return { status: 403, error: "only a platform administrator may use ports outside a node's port range" };
     return { allow: true };
   };
   /** A port refusal as the panel needs it: the sentence, and for the range alone the code and ports it offers to override. */
@@ -666,8 +666,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     // process that can see its own filesystem — and it checks again at start.
     let importedPath: string | null = null;
     if (dataPath !== undefined && dataPath !== null && dataPath !== '') {
-      const principal = principalOf(req);
-      if (principal.platformRole !== 'admin' && principal.platformRole !== 'owner') {
+      if (!canOnPlatform(principalOf(req).platformRole, 'servers.importDirectory')) {
         return res.status(403).json({ error: 'only a platform administrator may import a directory' });
       }
       if (!spec.dataPath) {
@@ -798,7 +797,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     const filter = parseFilter(req.query as Record<string, unknown>);
     const page = parsePage(req.query as Record<string, unknown>);
 
-    if (principal.platformRole === 'owner' || principal.platformRole === 'admin') {
+    if (canOnPlatform(principal.platformRole, 'servers.all.manage')) {
       const all = (await repo.listDeployments()).map((d) => ({ ...d, role: 'owner' as const }));
       return res.json(pageOf(all, filter, page));
     }
@@ -1275,7 +1274,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // call: it moves data between machines, which is fleet management, not
   // something a server role decides. Answers once the move is validated; the
   // copy runs in the background and reports in the audit trail.
-  router.post('/deployments/:id/migrate', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/deployments/:id/migrate', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const nodeId = typeof req.body?.nodeId === 'string' ? req.body.nodeId : '';
     if (!nodeId) return res.status(400).json({ error: 'nodeId is required' });
     const override = portRangeOverride(req, req.body?.allowPortsOutsideRange);
@@ -1482,7 +1481,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // started with NODE_ID=<id> heartbeats in. Body: { id?, name?, location?,
   // agentUrl?, connection? }. `connection: "outbound"` (#416) is a node whose
   // agent dials in over an agent link; it has no address, so agentUrl is ignored.
-  router.post('/nodes', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/nodes', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const { id, name, location, agentUrl, connection } = req.body ?? {};
     if (connection !== undefined && connection !== 'direct' && connection !== 'outbound') {
       return res.status(400).json({ error: 'connection must be "direct" or "outbound"' });
@@ -1508,7 +1507,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Mint (or rotate) a node's agent link token (#416). Returned once, stored only
   // as a digest. Whatever link the node had is closed: a rotation that left the
   // old link up would not have revoked anything.
-  router.post('/nodes/:id/link-token', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/nodes/:id/link-token', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'node not found' });
     const { token, hash } = mintLinkToken();
@@ -1525,7 +1524,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // only: it lists every account's servers. A volume the panel has no server
   // for is named as such — data a deletion left behind is the first place to
   // look when a disk fills.
-  router.get('/nodes/:id/disk', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/nodes/:id/disk', requirePlatformPermission('nodes.view'), async (req: Request, res: Response) => {
     const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
     if (!node) return res.status(404).json({ error: 'node not found' });
     // This answer is how a client proves it can control a node (NexusFleet relies
@@ -1547,7 +1546,7 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // A node's resource history. Administrators only, like the rest of a node's
   // detail: it is the whole machine, every account's servers included.
-  router.get('/nodes/:id/history', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/nodes/:id/history', requirePlatformPermission('nodes.view'), async (req: Request, res: Response) => {
     const range = parseRange(req.query.range);
     if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
     const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
@@ -1557,7 +1556,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     return res.json(nodeHistory(samples, range, at));
   });
 
-  router.patch('/nodes/:id/ports', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.patch('/nodes/:id/ports', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const parsed = parsePortRange(req.body?.range === undefined ? undefined : req.body.range);
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
     const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
@@ -1571,7 +1570,7 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // Every port held on a node, and by which server — administrators only, since
   // it names servers the caller may not otherwise see.
-  router.get('/nodes/:id/ports', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/nodes/:id/ports', requirePlatformPermission('nodes.view'), async (req: Request, res: Response) => {
     const names = new Map((await repo.listDeployments()).map((d) => [d.id, d.name]));
     const allocations = await repo.listPortAllocations({ nodeId: req.params.id });
     return res.json(allocations.map((a) => ({ port: a.port, deploymentId: a.deploymentId, name: names.get(a.deploymentId) ?? null, primary: a.primary })));
@@ -1580,7 +1579,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Drain a node, or put it back in the pool (#258). Maintenance means "keep
   // running what you have, take nothing new"; it deliberately does not stop the
   // deployments already there, which is the operator's separate decision.
-  router.patch('/nodes/:id/maintenance', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.patch('/nodes/:id/maintenance', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const { maintenance } = req.body ?? {};
     if (typeof maintenance !== 'boolean') {
       return res.status(400).json({ error: 'maintenance must be a boolean' });
@@ -1595,7 +1594,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Deregister a node — refused while it still hosts a running deployment. An id
   // with no node is a 404 like on every other node route (#411): Prisma's delete
   // throws on a missing row, which used to answer 500.
-  router.delete('/nodes/:id', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.delete('/nodes/:id', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'node not found' });
     const running = (await repo.listDeployments()).some((d) => d.nodeId === req.params.id && (d.status === 'running' || d.status === 'pending'));

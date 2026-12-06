@@ -2,6 +2,7 @@ import { createHmac } from 'crypto';
 import { isIP } from 'net';
 import { nodeHealth } from './nodeRegistry.js';
 import type { NodeHealth, NodeRecord } from './types.js';
+import { canOnPlatform } from './platform.js';
 
 // Notifications (#236) — the pure half: what can be announced, what a message
 // looks like on the wire, and who may subscribe to what. Delivery, retries and
@@ -115,7 +116,7 @@ export function parseChannelInput(
 ): { ok: true; channel: ChannelInput } | { ok: false; error: string } {
   const input = (body ?? {}) as Record<string, unknown>;
   const events = input.events;
-  const admin = account.platformRole === 'admin' || account.platformRole === 'owner';
+  const admin = canOnPlatform(account.platformRole, 'notify.nodeEvents');
   // Node events are refused with their own reason below; here only what this edition has.
   const known = eventsFor({ admin: true, hosted: account.hosted === true }) as readonly unknown[];
   if (!Array.isArray(events) || events.length === 0) return { ok: false, error: 'choose at least one event' };

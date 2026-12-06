@@ -10,7 +10,7 @@ import {
   createUserAdminRouter,
   principalOf,
   createRequireAuth,
-  requirePlatformAdmin,
+  requirePlatformPermission,
   requireTokenScope,
   requireTotpEnrolment,
   signToken,
@@ -36,7 +36,7 @@ function buildApp(
   app.get('/protected', (req, res) => {
     res.json({ userId: (req as express.Request & { userId?: string }).userId, principal: principalOf(req) });
   });
-  app.get('/admin-only', requirePlatformAdmin, (_req, res) => res.json({ ok: true }));
+  app.get('/admin-only', requirePlatformPermission('nodes.manage'), (_req, res) => res.json({ ok: true }));
   return app;
 }
 

@@ -2,6 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import jwt from 'jsonwebtoken';
 import { canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
 import type { ApiTokenRecord, RememberedDeviceRecord, Repository, SessionRecord, UserRecord } from './types.js';
+import { canOnPlatform, holdsPlatformPermission, type PlatformPermission } from './platform.js';
 import { createLoginLimiter, loginKeys, type LoginLimiter } from './loginLimiter.js';
 import {
   formatScopes,
@@ -11,7 +12,6 @@ import {
   isApiTokenSecret,
   isExpired,
   parseScopes,
-  scopeAllowsAdmin,
   scopeAllowsMethod,
   type ApiScope,
 } from './apiTokens.js';
@@ -363,21 +363,21 @@ export function principalOf(req: Request): Principal {
   return principal;
 }
 
-/** Guards routes that administer the panel itself (nodes, accounts). */
-export function requirePlatformAdmin(req: Request, res: Response, next: NextFunction): void {
-  const { platformRole, scopes } = principalOf(req);
-  if (platformRole !== 'owner' && platformRole !== 'admin') {
-    res.status(403).json({ error: 'platform administrator role required' });
-    return;
-  }
-  // An administrator's token administers the panel only if it was asked to (#228).
-  // A CI token that deploys should not also be able to create accounts, and the
-  // account holding it usually has no idea it could.
-  if (scopes && !scopeAllowsAdmin(scopes)) {
-    res.status(403).json({ error: 'this API token does not have the admin scope' });
-    return;
-  }
-  next();
+/**
+ * Guards a route with a platform permission (`platform.ts`). The caller's role
+ * must hold it, and an API token also needs the `admin` scope for the
+ * permissions that administer the installation (#228).
+ */
+export function requirePlatformPermission(permission: PlatformPermission) {
+  return function requirePlatform(req: Request, res: Response, next: NextFunction): void {
+    const principal = principalOf(req);
+    if (holdsPlatformPermission(principal, permission)) return next();
+    if (canOnPlatform(principal.platformRole, permission)) {
+      res.status(403).json({ error: 'this API token does not have the admin scope' });
+      return;
+    }
+    res.status(403).json({ error: 'your account may not do this', permission });
+  };
 }
 
 export interface AuthRouterDeps {
@@ -857,11 +857,11 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
   const { users, repo } = deps;
   const router = Router();
 
-  router.get('/users', requirePlatformAdmin, async (_req: Request, res: Response) => {
+  router.get('/users', requirePlatformPermission('accounts.view'), async (_req: Request, res: Response) => {
     res.json((await repo.listUsers()).map(toPublicUser));
   });
 
-  router.post('/users', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/users', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
     const { email, password, displayName, platformRole } = req.body ?? {};
     if (platformRole !== undefined && !isPlatformRole(platformRole)) {
       return res.status(400).json({ error: 'platformRole must be owner, admin or user' });
@@ -888,7 +888,7 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
    *   when you think somebody else is in the account — leaving their existing
    *   token working would defeat the entire exercise.
    */
-  router.post('/users/:id/password', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/users/:id/password', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
     const actor = principalOf(req);
     const target = await repo.getUser(req.params.id);
     if (!target) return res.status(404).json({ error: 'account not found' });

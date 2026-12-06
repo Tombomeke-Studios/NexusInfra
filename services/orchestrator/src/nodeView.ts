@@ -1,5 +1,5 @@
-import { scopeAllowsAdmin } from './apiTokens.js';
 import type { Principal } from './auth.js';
+import { holdsPlatformPermission } from './platform.js';
 
 /**
  * What `GET /nodes` shows to whom.
@@ -40,11 +40,9 @@ export function memberNodeView(node: Record<string, unknown>): Record<string, un
 }
 
 /**
- * Whether the caller sees nodes whole. The same test `requirePlatformAdmin`
- * applies: a platform owner or admin, and for an API token only one holding the
- * `admin` scope (#228) — a deploy token has no use for the fleet's addresses.
+ * Whether the caller sees nodes whole. The `nodes.view` permission, and for
+ * an API token only one holding the `admin` scope (#228) — a deploy token has no use for the fleet's addresses.
  */
 export function seesFullNodes(principal: Principal): boolean {
-  if (principal.platformRole !== 'owner' && principal.platformRole !== 'admin') return false;
-  return !principal.scopes || scopeAllowsAdmin(principal.scopes);
+  return holdsPlatformPermission(principal, 'nodes.view');
 }
