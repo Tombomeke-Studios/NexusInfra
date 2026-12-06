@@ -225,6 +225,26 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     const node = (await repo.listNodes()).find((n) => n.id === 'node-a');
     expect([node?.portRangeStart, node?.portRangeEnd]).toEqual([30000, 30100]);
   });
+  it('moves an account to another address with its shares, invitations and email channels', async () => {
+    const user = await repo.createUser({ id: 'u-move', email: 'move@old.example', displayName: 'm', passwordHash: '!', platformRole: 'user' });
+    const a = await server('moving-a');
+    const b = await server('moving-b');
+    await repo.createSubuser({ deploymentId: a, email: 'move@old.example', role: 'operator', userId: user.id, status: 'active' });
+    await repo.createSubuser({ deploymentId: a, email: 'move@new.example', role: 'viewer' });
+    await repo.createSubuser({ deploymentId: b, email: 'move@new.example', role: 'viewer' });
+    await repo.createNotificationChannel({ userId: user.id, kind: 'email', target: 'move@old.example', format: 'json', events: [], secret: null, allowPrivate: true, enabled: true });
+
+    const moved = await repo.changeUserEmail(user.id, 'move@new.example');
+    expect(moved).toMatchObject({ email: 'move@new.example' });
+    expect(moved?.emailVerifiedAt).toBeTruthy();
+    expect(await repo.getSubuserFor(a, 'move@new.example')).toMatchObject({ userId: user.id, role: 'operator' });
+    expect(await repo.getSubuserFor(b, 'move@new.example')).toMatchObject({ userId: user.id, status: 'active' });
+    expect((await repo.listNotificationChannels([user.id]))[0].target).toBe('move@new.example');
+
+    await repo.restrictUserWebhooks(user.id);
+    expect((await repo.listNotificationChannels([user.id]))[0].allowPrivate).toBe(false);
+  });
+
   // #344: a reset link is single-use even when it is submitted twice at once,
   // and a newer link supersedes the older one.
   it('spends a password reset exactly once, and only the newest works', async () => {

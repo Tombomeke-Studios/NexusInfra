@@ -1110,3 +1110,98 @@ describe('two-factor authentication', () => {
     });
   });
 });
+
+describe('editing an account', () => {
+  let repo: InMemoryRepository;
+  let users: UserService;
+  let app: express.Express;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    users = createUserService({ repo });
+    app = buildApp(users, repo);
+    await seedOwner(users);
+  });
+
+  const tokenFor = async (email: string, password: string) =>
+    (await request(app).post('/auth/login').send({ email, password })).body.token as string;
+  async function makeUser(email: string, password: string, platformRole: 'user' | 'admin' | 'owner' = 'user') {
+    const result = await users.register({ email, password, platformRole });
+    if (!result.ok) throw new Error(result.error);
+    return result.user;
+  }
+  const patch = (token: string, id: string, body: object) => request(app).patch(`/users/${id}`).set('authorization', `Bearer ${token}`).send(body);
+
+  it('lets an owner make someone an administrator, which applies on their next request', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const hers = await tokenFor('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${hers}`)).status).toBe(403);
+
+    const res = await patch(owner, ada.id, { platformRole: 'admin' });
+    expect(res.status).toBe(200);
+    expect(res.body.platformRole).toBe('admin');
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${hers}`)).status).toBe(200);
+  });
+
+  it('refuses an administrator promoting anyone, and an unknown role', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    await makeUser('admin2@example.com', 'admin-password', 'admin');
+    const admin = await tokenFor('admin2@example.com', 'admin-password');
+    expect((await patch(admin, ada.id, { platformRole: 'admin' })).status).toBe(403);
+    expect((await patch(admin, ada.id, { platformRole: 'superuser' })).status).toBe(400);
+    expect((await repo.getUser(ada.id))?.platformRole).toBe('user');
+  });
+
+  it('lets an owner step down only while another owner remains', async () => {
+    const me = (await repo.getUserByEmail('admin@local'))!;
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, me.id, { platformRole: 'admin' })).status).toBe(403);
+
+    await makeUser('owner2@example.com', 'second-owner', 'owner');
+    expect((await patch(owner, me.id, { platformRole: 'admin' })).status).toBe(200);
+    // Now an admin: the same token can no longer touch the remaining owner.
+    const second = (await repo.getUserByEmail('owner2@example.com'))!;
+    expect((await patch(owner, second.id, { displayName: 'Mine now' })).status).toBe(403);
+  });
+
+  it('renames an account and refuses a name that is empty or carries control characters', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, ada.id, { displayName: '  Ada Lovelace ' })).body.displayName).toBe('Ada Lovelace');
+    expect((await patch(owner, ada.id, { displayName: '   ' })).status).toBe(400);
+    expect((await patch(owner, ada.id, { displayName: 'Ada‮' })).status).toBe(400);
+  });
+
+  it('moves an address with its shares and email notifications, and claims invitations to the new one', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    await repo.createSubuser({ deploymentId: 'd1', email: 'ada@example.com', role: 'operator', userId: ada.id, status: 'active' });
+    await repo.createSubuser({ deploymentId: 'd1', email: 'ada@new.example', role: 'viewer' });
+    await repo.createSubuser({ deploymentId: 'd2', email: 'ada@new.example', role: 'viewer' });
+    await repo.createNotificationChannel({ userId: ada.id, kind: 'email', target: 'ada@example.com', format: 'json', events: [], secret: null, allowPrivate: false, enabled: true });
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const res = await patch(owner, ada.id, { email: 'Ada@New.Example' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ email: 'ada@new.example', emailVerified: true });
+    expect(await repo.getSubuserFor('d1', 'ada@new.example')).toMatchObject({ userId: ada.id, role: 'operator' });
+    expect(await repo.getSubuserFor('d2', 'ada@new.example')).toMatchObject({ userId: ada.id, status: 'active' });
+    expect((await repo.listNotificationChannels([ada.id]))[0].target).toBe('ada@new.example');
+    expect((await request(app).post('/auth/login').send({ email: 'ada@new.example', password: 'her-password' })).status).toBe(200);
+  });
+
+  it('refuses an address another account has', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, ada.id, { email: 'admin@local' })).status).toBe(409);
+    expect((await patch(owner, ada.id, { email: 'not-an-address' })).status).toBe(400);
+  });
+
+  it('stops a demoted account’s webhooks reaching private addresses', async () => {
+    const admin = await makeUser('admin2@example.com', 'admin-password', 'admin');
+    await repo.createNotificationChannel({ userId: admin.id, kind: 'webhook', target: 'http://10.0.0.5/hook', format: 'json', events: [], secret: 's', allowPrivate: true, enabled: true });
+    const owner = await tokenFor('admin@local', 'admin123!');
+    await patch(owner, admin.id, { platformRole: 'user' }).expect(200);
+    expect((await repo.listNotificationChannels([admin.id]))[0].allowPrivate).toBe(false);
+  });
+});

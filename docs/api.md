@@ -197,6 +197,15 @@ answered here so the panel keeps no copy of them. `POST /users` creates one
 (`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner
 (`403`). `GET /me` lists the roles you may create as `creatableRoles` when you manage accounts.
 
+### `PATCH /users/:id`  *(`accounts.manage`; a role change also `accounts.roles`)*
+
+Change an account's `platformRole`, `displayName` or `email` — each optional, each held to the rank
+rules below (`403`). A role change applies on that account's next request; the role is read from the
+account, not the token. A new address must be free (`409`); it counts as confirmed (the administrator
+vouches for it, as at creation), and the account's server shares, invitations waiting for the new
+address and email notifications move with it. A role that may no longer reach private addresses stops
+the account's webhooks doing so. Answers the account.
+
 ### `POST /users/:id/password`  *(platform administrators)*
 
 Set somebody's password without knowing the old one (#226) — the community edition's answer to a

@@ -455,6 +455,28 @@ export class PrismaRepository implements Repository {
     }
   }
 
+  async changeUserEmail(id: string, email: string): Promise<UserRecord | null> {
+    const user = await this.client.user.findUnique({ where: { id } });
+    if (!user) return null;
+    const shared = (await this.client.serverSubuser.findMany({ where: { userId: id }, select: { deploymentId: true } })).map((s) => s.deploymentId);
+    const [updated] = await this.client.$transaction([
+      this.client.user.update({ where: { id }, data: { email, emailVerifiedAt: new Date() } }),
+      // An invitation to the new address on a server the account already shares
+      // would collide with its share there, and grants nothing it does not have.
+      // (`OR`, not `NOT`: a pending invitation has no user, and `NOT userId = x`
+      // is never true of a NULL in SQL.)
+      this.client.serverSubuser.deleteMany({ where: { email, deploymentId: { in: shared }, OR: [{ userId: null }, { userId: { not: id } }] } }),
+      this.client.serverSubuser.updateMany({ where: { userId: id }, data: { email } }),
+      this.client.serverSubuser.updateMany({ where: { email, status: { not: 'active' } }, data: { userId: id, status: 'active' } }),
+      this.client.notificationChannel.updateMany({ where: { userId: id, kind: 'email' }, data: { target: email } }),
+    ]);
+    return toUserRecord(updated);
+  }
+
+  async restrictUserWebhooks(userId: string): Promise<void> {
+    await this.client.notificationChannel.updateMany({ where: { userId }, data: { allowPrivate: false } });
+  }
+
   // ── Teams (#177) ────────────────────────────────────────────────────────────
   async createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord> {
     return toTeamRecord(await this.client.team.create({ data: input }));

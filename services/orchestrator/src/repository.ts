@@ -109,6 +109,31 @@ export class InMemoryRepository implements Repository {
     return updated;
   }
 
+  async changeUserEmail(id: string, email: string): Promise<UserRecord | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    const updated = { ...user, email, emailVerifiedAt: new Date().toISOString() };
+    this.users.set(id, updated);
+    const shared = new Set([...this.subusers.values()].filter((s) => s.userId === id).map((s) => s.deploymentId));
+    for (const [sid, s] of this.subusers) {
+      if (s.email === email && s.userId !== id && shared.has(s.deploymentId)) this.subusers.delete(sid);
+    }
+    for (const [sid, s] of this.subusers) {
+      if (s.userId === id) this.subusers.set(sid, { ...s, email });
+    }
+    await this.claimSubuserInvites(id, email);
+    for (const [cid, c] of this.channels) {
+      if (c.userId === id && c.kind === 'email') this.channels.set(cid, { ...c, target: email });
+    }
+    return updated;
+  }
+
+  async restrictUserWebhooks(userId: string): Promise<void> {
+    for (const [cid, c] of this.channels) {
+      if (c.userId === userId) this.channels.set(cid, { ...c, allowPrivate: false });
+    }
+  }
+
   // ── Teams (#177) ────────────────────────────────────────────────────────────
   async createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord> {
     const team: TeamRecord = { ...input, createdAt: new Date().toISOString() };

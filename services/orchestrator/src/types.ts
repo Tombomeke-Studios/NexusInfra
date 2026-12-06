@@ -620,6 +620,16 @@ export interface Repository {
   setUserPassword(id: string, passwordHash: string): Promise<UserRecord | null>;
   /** Change an account's role, name or address; an omitted field is left alone. Null when there is no such account. */
   updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null>;
+  /**
+   * Move an account to another address, as one change: the account (confirmed —
+   * an administrator vouches for it), its shares (looked up by address; a
+   * pending invitation to the new address on a server it already shares is
+   * dropped), invitations waiting for the new address, and its email
+   * notification channels, which may only ever mail the account's own address.
+   */
+  changeUserEmail(id: string, email: string): Promise<UserRecord | null>;
+  /** Stop every webhook of this account reaching private addresses — it no longer may. */
+  restrictUserWebhooks(userId: string): Promise<void>;
 
   // Teams (#177).
   createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord>;

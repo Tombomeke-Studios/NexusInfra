@@ -1,6 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { PLATFORM_ROLES, canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
+import { PLATFORM_ROLES, canSelfRegister, displayNameProblem, isPlatformRole, isValidEmail, normalizeEmail, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
 import type { ApiTokenRecord, RememberedDeviceRecord, Repository, SessionRecord, UserRecord } from './types.js';
 import {
   accountActionProblem,
@@ -925,6 +925,58 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
     const result = await users.register({ email: String(email ?? ''), password: String(password ?? ''), displayName, platformRole, verified: true });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     return res.status(201).json(toPublicUser(result.user));
+  });
+
+  /**
+   * Change an account's role, name or address — each field optional, each held
+   * to the rank rules. A role change applies on that account's next request
+   * (the role is read live); the address moves its shares and email
+   * notifications with it.
+   */
+  router.patch('/users/:id', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
+    const actor = principalOf(req);
+    const target = await repo.getUser(req.params.id);
+    if (!target) return res.status(404).json({ error: 'account not found' });
+    const body = (req.body ?? {}) as { platformRole?: unknown; displayName?: unknown; email?: unknown };
+    const ownerCount = await countOwners(repo);
+
+    const role = body.platformRole !== undefined && body.platformRole !== target.platformRole ? body.platformRole : undefined;
+    if (role !== undefined) {
+      if (!isPlatformRole(role)) return res.status(400).json({ error: 'platformRole must be owner, admin or user' });
+      if (!holdsPlatformPermission(actor, 'accounts.roles')) return res.status(403).json({ error: 'your account may not change roles', permission: 'accounts.roles' });
+      const refused = accountActionProblem({ actor, target, action: 'role', newRole: role, ownerCount });
+      if (refused) return res.status(403).json({ error: refused });
+    }
+
+    const name = body.displayName !== undefined ? body.displayName : undefined;
+    const email = typeof body.email === 'string' ? normalizeEmail(body.email) : body.email;
+    const newEmail = email !== undefined && email !== target.email ? email : undefined;
+    if (name !== undefined || newEmail !== undefined) {
+      const refused = accountActionProblem({ actor, target, action: 'edit', ownerCount });
+      if (refused) return res.status(403).json({ error: refused });
+    }
+    if (name !== undefined) {
+      const problem = displayNameProblem(name);
+      if (problem) return res.status(400).json({ error: problem });
+    }
+    if (newEmail !== undefined) {
+      if (typeof newEmail !== 'string' || !isValidEmail(newEmail)) return res.status(400).json({ error: 'a valid email is required' });
+      if (await repo.getUserByEmail(newEmail)) return res.status(409).json({ error: 'an account with that email already exists' });
+    }
+
+    if (role !== undefined || name !== undefined) {
+      await repo.updateUser(target.id, {
+        ...(role !== undefined ? { platformRole: role } : {}),
+        ...(name !== undefined ? { displayName: (name as string).trim() } : {}),
+      });
+    }
+    if (newEmail !== undefined) await repo.changeUserEmail(target.id, newEmail as string);
+    // A webhook made while the account could reach private addresses keeps
+    // that only while it still may.
+    if (role !== undefined && !canOnPlatform(role, 'notify.privateWebhooks')) await repo.restrictUserWebhooks(target.id);
+
+    const updated = await repo.getUser(target.id);
+    return res.json(toPublicUser(updated!));
   });
 
   /**

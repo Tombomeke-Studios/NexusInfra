@@ -59,6 +59,15 @@ export function passwordProblem(password: unknown): string | null {
   return null;
 }
 
+/** Why a display name is unacceptable, or null. Shown beside every account, so plain text. */
+export function displayNameProblem(name: unknown): string | null {
+  if (typeof name !== 'string' || !name.trim()) return 'a name is required';
+  if (name.trim().length > 64) return 'a name is at most 64 characters';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(name)) return 'a name cannot contain control characters';
+  return null;
+}
+
 /**
  * Whether anyone may create their own account.
  *
