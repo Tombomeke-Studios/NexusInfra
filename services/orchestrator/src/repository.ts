@@ -105,6 +105,7 @@ export class InMemoryRepository implements Repository {
     if (patch.platformRole !== undefined) updated.platformRole = patch.platformRole;
     if (patch.displayName !== undefined) updated.displayName = patch.displayName;
     if (patch.email !== undefined) updated.email = patch.email;
+    if (patch.disabledAt !== undefined) updated.disabledAt = patch.disabledAt;
     this.users.set(id, updated);
     return updated;
   }

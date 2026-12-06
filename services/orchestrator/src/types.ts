@@ -25,6 +25,8 @@ export interface UserRecord {
   totpEnabledAt?: string | null;
   /** When the address was shown to reach its owner (#367); null or absent until then. */
   emailVerifiedAt?: string | null;
+  /** Set while an administrator has locked the account out; null or absent otherwise. */
+  disabledAt?: string | null;
 }
 
 export interface CreateUserInput {
@@ -42,6 +44,8 @@ export interface UpdateUserInput {
   displayName?: string;
   /** Already normalised and checked to be free by the caller. */
   email?: string;
+  /** Lock the account out (a time) or let it back in (null). */
+  disabledAt?: string | null;
 }
 
 export type NodeHealth = 'healthy' | 'degraded' | 'offline';

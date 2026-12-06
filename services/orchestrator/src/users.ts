@@ -94,6 +94,8 @@ export interface PublicUser {
   twoFactorEnabled: boolean;
   /** Whether the address has been shown to reach its owner (#367). */
   emailVerified: boolean;
+  /** Whether an administrator has locked the account out. */
+  disabled: boolean;
 }
 
 export function toPublicUser(user: UserRecord): PublicUser {
@@ -107,6 +109,7 @@ export function toPublicUser(user: UserRecord): PublicUser {
     // this is built from, and both are credentials.
     twoFactorEnabled: Boolean(user.totpEnabledAt),
     emailVerified: Boolean(user.emailVerifiedAt),
+    disabled: Boolean(user.disabledAt),
   };
 }
 

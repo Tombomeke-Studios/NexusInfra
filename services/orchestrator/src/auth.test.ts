@@ -1205,3 +1205,77 @@ describe('editing an account', () => {
     expect((await repo.listNotificationChannels([admin.id]))[0].allowPrivate).toBe(false);
   });
 });
+
+describe('disabling an account', () => {
+  let repo: InMemoryRepository;
+  let users: UserService;
+  let app: express.Express;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    users = createUserService({ repo });
+    app = buildApp(users, repo);
+    await seedOwner(users);
+  });
+
+  const tokenFor = async (email: string, password: string) =>
+    (await request(app).post('/auth/login').send({ email, password })).body.token as string;
+  const patch = (token: string, id: string, body: object) => request(app).patch(`/users/${id}`).set('authorization', `Bearer ${token}`).send(body);
+
+  async function ada() {
+    const result = await users.register({ email: 'ada@example.com', password: 'her-password' });
+    if (!result.ok) throw new Error(result.error);
+    return result.user;
+  }
+
+  it('locks the account out at once, and enabling lets it back in', async () => {
+    const user = await ada();
+    const hers = await tokenFor('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const res = await patch(owner, user.id, { disabled: true });
+    expect(res.status).toBe(200);
+    expect(res.body.disabled).toBe(true);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${hers}`)).status).toBe(401);
+    expect(await repo.listSessions(user.id)).toEqual([]);
+
+    const login = await request(app).post('/auth/login').send({ email: 'ada@example.com', password: 'her-password' });
+    expect(login.status).toBe(403);
+    expect(login.body.disabled).toBe(true);
+    // A wrong password learns nothing about it.
+    const wrong = await request(app).post('/auth/login').send({ email: 'ada@example.com', password: 'not-hers-at-all' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.disabled).toBeUndefined();
+
+    await patch(owner, user.id, { disabled: false }).expect(200);
+    expect((await request(app).post('/auth/login').send({ email: 'ada@example.com', password: 'her-password' })).status).toBe(200);
+  });
+
+  it('rests its API tokens while disabled and restores them after', async () => {
+    const user = await ada();
+    const hers = await tokenFor('ada@example.com', 'her-password');
+    const minted = await request(app).post('/me/tokens').set('authorization', `Bearer ${hers}`).send({ name: 'ci' });
+    const secret = minted.body.secret as string;
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    await patch(owner, user.id, { disabled: true }).expect(200);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${secret}`)).status).toBe(401);
+    await patch(owner, user.id, { disabled: false }).expect(200);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${secret}`)).status).toBe(200);
+  });
+
+  it('refuses disabling yourself, an owner, or an admin unless you are an owner', async () => {
+    const me = (await repo.getUserByEmail('admin@local'))!;
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, me.id, { disabled: true })).status).toBe(403);
+
+    const admin = await users.register({ email: 'admin2@example.com', password: 'admin-password', platformRole: 'admin' });
+    const peer = await users.register({ email: 'admin3@example.com', password: 'their-password', platformRole: 'admin' });
+    if (!admin.ok || !peer.ok) throw new Error('setup');
+    const adminToken = await tokenFor('admin2@example.com', 'admin-password');
+    expect((await patch(adminToken, peer.user.id, { disabled: true })).status).toBe(403);
+    expect((await patch(adminToken, me.id, { disabled: true })).status).toBe(403);
+    expect((await patch(owner, peer.user.id, { disabled: true })).status).toBe(200);
+    expect((await patch(owner, peer.user.id, { disabled: 'yes' })).status).toBe(400);
+  });
+});

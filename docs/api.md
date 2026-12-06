@@ -199,8 +199,11 @@ answered here so the panel keeps no copy of them. `POST /users` creates one
 
 ### `PATCH /users/:id`  *(`accounts.manage`; a role change also `accounts.roles`)*
 
-Change an account's `platformRole`, `displayName` or `email` — each optional, each held to the rank
-rules below (`403`). A role change applies on that account's next request; the role is read from the
+Change an account's `platformRole`, `displayName`, `email` or `disabled` — each optional, each held to
+the rank rules below (`403`). `disabled: true` locks the account out at once: its sessions end, and
+signing in, its API tokens and SFTP are refused while its servers keep running; `false` restores all of
+it. A disabled account signing in with the right password gets `403` with `disabled: true`; a wrong
+password still gets the usual `401`. A role change applies on that account's next request; the role is read from the
 account, not the token. A new address must be free (`409`); it counts as confirmed (the administrator
 vouches for it, as at creation), and the account's server shares, invitations waiting for the new
 address and email notifications move with it. A role that may no longer reach private addresses stops

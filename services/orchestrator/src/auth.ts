@@ -213,7 +213,7 @@ export async function checkSessionToken(repo: Pick<Repository, 'getSession' | 'g
   // role it was signed with, and an administrator who was demoted must stop
   // administering on their next request, not when that token runs out.
   const account = await repo.getUser(principal.id);
-  if (!account) return { ok: false, reason: 'ended' };
+  if (!account || account.disabledAt) return { ok: false, reason: 'ended' };
   return { ok: true, principal: { ...principal, platformRole: roleOf(account) }, session };
 }
 
@@ -302,8 +302,9 @@ export async function authenticateApiToken(repo: Repository, secret: string): Pr
 
   const user = await repo.getUser(record.userId);
   // The account is gone, so the token is too — the same rule that makes a session
-  // stop working when its account does (#227).
-  if (!user) return null;
+  // stop working when its account does (#227). A disabled account's tokens rest
+  // until it is enabled again.
+  if (!user || user.disabledAt) return null;
 
   const now = Date.now();
   if (!record.lastUsedAt || now - new Date(record.lastUsedAt).getTime() > TOKEN_TOUCH_INTERVAL_MS) {
@@ -486,6 +487,12 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
     // missing code is still a failed attempt as far as the limiter is concerned,
     // or the code field would be an unlimited guessing surface.
     const account = await repo.getUser(principal.id);
+    // Locked out by an administrator. Said only to someone who has the
+    // password, who needs to know whom to ask; nothing is held against them.
+    if (account?.disabledAt) {
+      limiter.succeed(keys);
+      return res.status(403).json({ error: 'this account is disabled; ask an administrator', disabled: true });
+    }
     let mfa = false;
     const now = Date.now();
     // How long "Remember this device" lasts here; 0 means the box is not offered.
@@ -928,7 +935,7 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
   });
 
   /**
-   * Change an account's role, name or address — each field optional, each held
+   * Change an account's role, name, address or whether it is disabled — each field optional, each held
    * to the rank rules. A role change applies on that account's next request
    * (the role is read live); the address moves its shares and email
    * notifications with it.
@@ -937,7 +944,7 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
     const actor = principalOf(req);
     const target = await repo.getUser(req.params.id);
     if (!target) return res.status(404).json({ error: 'account not found' });
-    const body = (req.body ?? {}) as { platformRole?: unknown; displayName?: unknown; email?: unknown };
+    const body = (req.body ?? {}) as { platformRole?: unknown; displayName?: unknown; email?: unknown; disabled?: unknown };
     const ownerCount = await countOwners(repo);
 
     const role = body.platformRole !== undefined && body.platformRole !== target.platformRole ? body.platformRole : undefined;
@@ -959,17 +966,32 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
       const problem = displayNameProblem(name);
       if (problem) return res.status(400).json({ error: problem });
     }
+    // Disable or enable: locked out of signing in, API tokens and SFTP, while
+    // its servers keep running. Enabling restores all of it.
+    let disable: boolean | undefined;
+    if (body.disabled !== undefined) {
+      if (typeof body.disabled !== 'boolean') return res.status(400).json({ error: 'disabled must be true or false' });
+      if (body.disabled !== Boolean(target.disabledAt)) {
+        const refused = accountActionProblem({ actor, target, action: 'disable', ownerCount });
+        if (refused) return res.status(403).json({ error: refused });
+        disable = body.disabled;
+      }
+    }
     if (newEmail !== undefined) {
       if (typeof newEmail !== 'string' || !isValidEmail(newEmail)) return res.status(400).json({ error: 'a valid email is required' });
       if (await repo.getUserByEmail(newEmail)) return res.status(409).json({ error: 'an account with that email already exists' });
     }
 
-    if (role !== undefined || name !== undefined) {
+    if (role !== undefined || name !== undefined || disable !== undefined) {
       await repo.updateUser(target.id, {
         ...(role !== undefined ? { platformRole: role } : {}),
         ...(name !== undefined ? { displayName: (name as string).trim() } : {}),
+        ...(disable !== undefined ? { disabledAt: disable ? new Date().toISOString() : null } : {}),
       });
     }
+    // Every session ends at once: a disabled account is out now, not when its
+    // tokens expire. (They would be refused anyway; this also empties the list.)
+    if (disable === true) await repo.deleteSessionsForUser(target.id);
     if (newEmail !== undefined) await repo.changeUserEmail(target.id, newEmail as string);
     // A webhook made while the account could reach private addresses keeps
     // that only while it still may.

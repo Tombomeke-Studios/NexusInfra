@@ -245,6 +245,14 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.listNotificationChannels([user.id]))[0].allowPrivate).toBe(false);
   });
 
+  it('disables an account and enables it again', async () => {
+    await repo.createUser({ id: 'u-off', email: 'off@example.com', displayName: 'off', passwordHash: '!', platformRole: 'user' });
+    const at = new Date().toISOString();
+    expect((await repo.updateUser('u-off', { disabledAt: at }))?.disabledAt).toBe(at);
+    expect((await repo.getUser('u-off'))?.disabledAt).toBe(at);
+    expect((await repo.updateUser('u-off', { disabledAt: null }))?.disabledAt).toBeNull();
+  });
+
   // #344: a reset link is single-use even when it is submitted twice at once,
   // and a newer link supersedes the older one.
   it('spends a password reset exactly once, and only the newest works', async () => {

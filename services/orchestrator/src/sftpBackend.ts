@@ -54,7 +54,7 @@ export function createSftpAuthenticator(deps: SftpAuthDeps) {
     }
 
     const user = await users.authenticate(email, secret);
-    if (!user) return null;
+    if (!user || user.disabledAt) return null;
     // A password is one factor. An account that has a second one — or is required
     // to — does not get to skip it by speaking SFTP; it uses an API token, which it
     // could only have minted from a session that passed the second factor.
@@ -107,7 +107,8 @@ export function createAgentSftpFiles(deps: SftpFilesDeps, identity: SftpIdentity
 
   async function target(permission: 'file.read' | 'file.write'): Promise<string> {
     const user = await repo.getUser(identity.userId);
-    const access = user
+    // Checked on every operation, so disabling an account ends an open session too.
+    const access = user && !user.disabledAt
       ? await resolveAccess(repo, { id: user.id, platformRole: isPlatformRole(user.platformRole) ? user.platformRole : 'user' }, identity.deploymentId)
       : null;
     if (!access || !can(access.role, 'file.read')) throw new SftpError('PERMISSION_DENIED', 'you no longer have access to this server');

@@ -111,6 +111,12 @@ account. Without this, any administrator an owner appointed could lock that owne
 installation. A consequence worth knowing: an owner who forgets their password is let back in only by
 the mailed reset (#344) — another owner cannot do it for them.
 
+**Disabling an account** locks it out without deleting anything: its sessions end at once, and every way
+in — the panel, API tokens, SFTP (checked again on each operation, so an open session ends too), the
+terminal — refuses it. Its servers keep running and administrators still manage them; enabling it
+restores everything, tokens included. Only someone who has the password is told the account is
+disabled.
+
 The role is read from the account on every request, never from the token: a token carries the role it
 was signed with, and a demoted administrator must stop administering on their next request, not when
 that token runs out.
