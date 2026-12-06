@@ -183,7 +183,9 @@ the request is ignored — registration never grants privilege.
 
 ### `GET /me` · `POST /me/password`
 
-The signed-in account (never including any credential material), and a password change that requires
+The signed-in account (never including any credential material) with `permissions`: the platform
+permissions its role holds (`servers.create`, `nodes.manage`, …, see [security.md](security.md#platform-permissions)) —
+the panel shows only what they allow. And a password change that requires
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 

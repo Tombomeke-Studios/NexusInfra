@@ -2,7 +2,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import jwt from 'jsonwebtoken';
 import { canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
 import type { ApiTokenRecord, RememberedDeviceRecord, Repository, SessionRecord, UserRecord } from './types.js';
-import { canOnPlatform, holdsPlatformPermission, type PlatformPermission } from './platform.js';
+import { canOnPlatform, holdsPlatformPermission, platformPermissionsOf, type PlatformPermission } from './platform.js';
 import { createLoginLimiter, loginKeys, type LoginLimiter } from './loginLimiter.js';
 import {
   formatScopes,
@@ -191,7 +191,7 @@ export type SessionTokenCheck =
  * used to check only the signature — so a signed-out session could still open
  * a root shell until its token expired.
  */
-export async function checkSessionToken(repo: Pick<Repository, 'getSession'>, token: string): Promise<SessionTokenCheck> {
+export async function checkSessionToken(repo: Pick<Repository, 'getSession' | 'getUser'>, token: string): Promise<SessionTokenCheck> {
   let principal: Principal;
   try {
     principal = verifyToken(token);
@@ -201,7 +201,17 @@ export async function checkSessionToken(repo: Pick<Repository, 'getSession'>, to
   if (!principal.sessionId) return { ok: false, reason: 'invalid' };
   const session = await repo.getSession(principal.sessionId);
   if (!session || session.userId !== principal.id) return { ok: false, reason: 'ended' };
-  return { ok: true, principal, session };
+  // The role comes from the account, never from the token: a token carries the
+  // role it was signed with, and an administrator who was demoted must stop
+  // administering on their next request, not when that token runs out.
+  const account = await repo.getUser(principal.id);
+  if (!account) return { ok: false, reason: 'ended' };
+  return { ok: true, principal: { ...principal, platformRole: roleOf(account) }, session };
+}
+
+/** An account's platform role; anything unrecognised is the least: `user`. */
+export function roleOf(account: Pick<UserRecord, 'platformRole'>): PlatformRole {
+  return isPlatformRole(account.platformRole) ? account.platformRole : 'user';
 }
 
 /**
@@ -213,8 +223,9 @@ export async function checkSessionToken(repo: Pick<Repository, 'getSession'>, to
  * end their session, which made "log out everywhere" a claim the panel could not
  * honour.
  *
- * The cost is a database read per authenticated request. That is the price of the
- * answer being true, and it is one indexed lookup.
+ * The cost is two database reads per authenticated request — the session and the
+ * account, whose role is the one that counts. That is the price of the answer
+ * being true, and both are lookups by primary key.
  */
 export function createRequireAuth(deps: { repo: Repository }) {
   return async function requireAuthWithSession(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -573,7 +584,9 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
   router.get('/me', async (req: Request, res: Response) => {
     const user = await repo.getUser(principalOf(req).id);
     if (!user) return res.status(404).json({ error: 'user not found' });
-    return res.json(toPublicUser(user));
+    // What this account may do to the panel, so the dashboard shows only what
+    // will work — and never keeps its own copy of the matrix.
+    return res.json({ ...toPublicUser(user), permissions: platformPermissionsOf(roleOf(user)) });
   });
 
   router.post('/me/password', async (req: Request, res: Response) => {

@@ -103,6 +103,10 @@ An API token may use the permissions that administer the installation (`nodes.*`
 `accounts.*`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin` scope (#228).
 A scope never adds what the account's role lacks.
 
+The role is read from the account on every request, never from the token: a token carries the role it
+was signed with, and a demoted administrator must stop administering on their next request, not when
+that token runs out.
+
 ### Environment values are for who may change them
 
 A server's environment holds its secrets: generated database passwords, an app's SMTP password, API

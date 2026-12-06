@@ -38,6 +38,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UserRecord,
   NodeSampleRecord,
   ServerSampleRecord,
+  UpdateUserInput,
 } from './types.js';
 
 /**
@@ -93,6 +94,17 @@ export class InMemoryRepository implements Repository {
     const user = this.users.get(id);
     if (!user) return null;
     const updated = { ...user, passwordHash };
+    this.users.set(id, updated);
+    return updated;
+  }
+
+  async updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    const updated = { ...user };
+    if (patch.platformRole !== undefined) updated.platformRole = patch.platformRole;
+    if (patch.displayName !== undefined) updated.displayName = patch.displayName;
+    if (patch.email !== undefined) updated.email = patch.email;
     this.users.set(id, updated);
     return updated;
   }

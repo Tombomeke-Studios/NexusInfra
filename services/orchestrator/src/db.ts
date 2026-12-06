@@ -44,6 +44,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UserRecord,
   NodeSampleRecord,
   ServerSampleRecord,
+  UpdateUserInput,
 } from './types.js';
 
 // Prisma-backed Repository (SQLite). The mapping helpers below convert between
@@ -437,6 +438,18 @@ export class PrismaRepository implements Repository {
   async setUserPassword(id: string, passwordHash: string): Promise<UserRecord | null> {
     try {
       return toUserRecord(await this.client.user.update({ where: { id }, data: { passwordHash } }));
+    } catch {
+      return null; // no such user
+    }
+  }
+
+  async updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null> {
+    const data: UpdateUserInput = {};
+    if (patch.platformRole !== undefined) data.platformRole = patch.platformRole;
+    if (patch.displayName !== undefined) data.displayName = patch.displayName;
+    if (patch.email !== undefined) data.email = patch.email;
+    try {
+      return toUserRecord(await this.client.user.update({ where: { id }, data }));
     } catch {
       return null; // no such user
     }

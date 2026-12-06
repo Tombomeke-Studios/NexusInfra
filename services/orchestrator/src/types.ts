@@ -37,6 +37,13 @@ export interface CreateUserInput {
   emailVerifiedAt?: string | null;
 }
 
+export interface UpdateUserInput {
+  platformRole?: string;
+  displayName?: string;
+  /** Already normalised and checked to be free by the caller. */
+  email?: string;
+}
+
 export type NodeHealth = 'healthy' | 'degraded' | 'offline';
 
 /**
@@ -611,6 +618,8 @@ export interface Repository {
   listUsers(): Promise<UserRecord[]>;
   countUsers(): Promise<number>;
   setUserPassword(id: string, passwordHash: string): Promise<UserRecord | null>;
+  /** Change an account's role, name or address; an omitted field is left alone. Null when there is no such account. */
+  updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null>;
 
   // Teams (#177).
   createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord>;

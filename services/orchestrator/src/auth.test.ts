@@ -94,9 +94,10 @@ describe('authentication', () => {
     expect(res.status).toBe(401);
   });
 
-  it('defaults an unrecognised role claim to the least privilege', async () => {
+  it('defaults an unrecognised stored role to the least privilege, whatever the token claims', async () => {
+    await repo.createUser({ id: 'someone', email: 'someone@example.com', displayName: 'someone', passwordHash: '!', platformRole: 'nonsense' });
     const session = await repo.createSession({ userId: 'someone' });
-    const token = signToken({ id: 'someone', platformRole: 'nonsense' as never, sessionId: session.id });
+    const token = signToken({ id: 'someone', platformRole: 'owner', sessionId: session.id });
     const res = await request(app).get('/protected').set('authorization', `Bearer ${token}`);
     // `mfa: false` because this token was minted without a second factor being
     // satisfied — the claim is about that login, not about the account (#229).
@@ -342,6 +343,29 @@ describe('account administration', () => {
     expect((await request(app).get('/users').set('authorization', `Bearer ${token}`)).status).toBe(403);
     expect((await request(app).post('/users').set('authorization', `Bearer ${token}`).send({ email: 'x@example.com', password: 'password1' })).status).toBe(403);
     expect((await request(app).get('/admin-only').set('authorization', `Bearer ${token}`)).status).toBe(403);
+  });
+
+  it('takes the role from the account on every request, not from the token', async () => {
+    const created = await users.register({ email: 'ada@example.com', password: 'lovelace1', platformRole: 'admin' });
+    if (!created.ok) throw new Error('setup');
+    const token = await tokenFor('ada@example.com', 'lovelace1');
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${token}`)).status).toBe(200);
+
+    // Demoted: the same token, signed while an admin, administers nothing more.
+    await repo.updateUser(created.user.id, { platformRole: 'user' });
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${token}`)).status).toBe(403);
+    const me = await request(app).get('/protected').set('authorization', `Bearer ${token}`);
+    expect(me.body.principal.platformRole).toBe('user');
+  });
+
+  it('lists what the account may do on /me', async () => {
+    const owner = await tokenFor('admin@local', 'admin123!');
+    const mine = await request(app).get('/me').set('authorization', `Bearer ${owner}`);
+    expect(mine.body.permissions).toContain('accounts.manage');
+
+    await users.register({ email: 'ada@example.com', password: 'lovelace1' });
+    const ada = await tokenFor('ada@example.com', 'lovelace1');
+    expect((await request(app).get('/me').set('authorization', `Bearer ${ada}`)).body.permissions).toEqual(['servers.create']);
   });
 
   it('rejects an unknown platform role rather than storing it', async () => {
