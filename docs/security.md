@@ -97,6 +97,7 @@ dozen places, which is a dozen places to update for every new role and one place
 | Role | Holds |
 |---|---|
 | **user** | `servers.create` — servers of their own, and whatever is shared with them |
+| **observer** | `servers.all.view`, `nodes.view`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
 | **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
 
 An API token may use the permissions that administer the installation (`nodes.*`, `proxy.*`,

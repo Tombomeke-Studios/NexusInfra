@@ -23,6 +23,17 @@ describe('platform permissions', () => {
     expect(platformPermissionsOf('user')).toEqual(['servers.create']);
   });
 
+  it('lets an observer see the panel and change nothing, not even create a server', () => {
+    expect(platformPermissionsOf('observer')).toEqual(['servers.all.view', 'nodes.view', 'accounts.view', 'system.view', 'notify.nodeEvents']);
+    expect(canOnPlatform('observer', 'servers.create')).toBe(false);
+  });
+
+  it('lets an admin manage an observer, and turn a user into one', () => {
+    const admin = { id: 'a', platformRole: 'admin' };
+    expect(accountActionProblem({ actor: admin, target: { id: 'x', platformRole: 'observer' }, action: 'delete', ownerCount: 1 })).toBeNull();
+    expect(accountActionProblem({ actor: admin, target: { id: 'u', platformRole: 'user' }, action: 'role', newRole: 'observer', ownerCount: 1 })).toBeNull();
+  });
+
   it('gives an unknown or missing role nothing', () => {
     expect(platformPermissionsOf('superuser')).toEqual([]);
     expect(canOnPlatform(null, 'servers.create')).toBe(false);
@@ -105,18 +116,19 @@ describe('account rank', () => {
 });
 
 describe('account allowances', () => {
-  const roles = ['owner', 'admin', 'user'];
+  const roles = ['owner', 'admin', 'observer', 'user'];
   it('tells an admin what they may do to a user, and that they may not promote', () => {
     const a = accountAllowances({ id: 'a', platformRole: 'admin' }, { id: 'u', platformRole: 'user' }, 1, roles);
-    expect(a.actions).toEqual(['password', 'edit', 'disable', 'delete']);
-    expect(a.roles).toEqual([]);
+    expect(a.actions).toEqual(['password', 'edit', 'role', 'disable', 'delete']);
+    // Sideways is fine — a user may become an observer — but never up.
+    expect(a.roles).toEqual(['observer']);
   });
 
   it('offers an owner every role for a user, and stepping down for themselves when not the last', () => {
-    expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'u', platformRole: 'user' }, 1, roles).roles).toEqual(['owner', 'admin']);
+    expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'u', platformRole: 'user' }, 1, roles).roles).toEqual(['owner', 'admin', 'observer']);
     expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'o', platformRole: 'owner' }, 2, roles)).toEqual({
       actions: ['password', 'edit', 'role'],
-      roles: ['admin', 'user'],
+      roles: ['admin', 'observer', 'user'],
     });
     expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'o', platformRole: 'owner' }, 1, roles).roles).toEqual([]);
   });

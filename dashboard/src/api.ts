@@ -375,7 +375,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 // ── Accounts (#174) ───────────────────────────────────────────────────────────
-export type PlatformRole = 'owner' | 'admin' | 'user';
+export type PlatformRole = 'owner' | 'admin' | 'observer' | 'user';
 
 export interface CurrentUser {
   id: string;

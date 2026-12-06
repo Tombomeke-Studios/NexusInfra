@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { AppRoutes } from './routes';
 import { setToken, logout } from './session';
 import { markIntroSeen } from './prefs';
+import { permissionsFor } from './test/permissions';
 
 // Shell behaviour: unauthenticated users are bounced to /login; authenticated
 // users see the nav and the routed page.
@@ -97,6 +98,36 @@ describe('app shell', () => {
       expect(group).toContainElement(screen.getByRole('button', { name }));
     }
     expect(screen.getByRole('navigation', { name: 'Primary' })).not.toContainElement(account);
+  });
+
+  it('shows each link only to an account whose permissions allow it', async () => {
+    const as = (platformRole: string) => {
+      setToken('tok');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation((url: string) =>
+          Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () =>
+              url.endsWith('/me') ? { id: 'u1', email: 'a@example.com', displayName: 'A', platformRole, permissions: permissionsFor(platformRole), createdAt: '' } : [],
+          } as Response)
+        )
+      );
+      return renderAt('/servers');
+    };
+
+    const observer = as('observer');
+    expect(await screen.findByRole('link', { name: 'Accounts' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'System' })).toBeInTheDocument();
+    // Sees everything, creates nothing.
+    expect(screen.queryByRole('link', { name: 'New Deployment' })).not.toBeInTheDocument();
+    observer.unmount();
+
+    as('user');
+    expect(await screen.findByRole('link', { name: 'New Deployment' })).toBeInTheDocument();
+    await screen.findByRole('link', { name: /A/ });
+    expect(screen.queryByRole('link', { name: 'Accounts' })).not.toBeInTheDocument();
   });
 
   it('routes to the servers page', () => {

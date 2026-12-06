@@ -210,5 +210,7 @@ export function resolveRole(input: AccessInput): Role | null {
   // which would let a server admin hand out deletion rights.
   const granted = isGrantableRole(grant?.role) ? grant!.role : null;
   const viaTeam = isGrantableRole(membership?.role) ? membership!.role : null;
-  return strongestRole(granted, viaTeam);
+  // An observer sees every server as its viewer does; a share can still give more.
+  const observed: Role | null = canOnPlatform(principal.platformRole, 'servers.all.view') ? 'viewer' : null;
+  return strongestRole(granted, viaTeam, observed);
 }

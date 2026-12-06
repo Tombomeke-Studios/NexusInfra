@@ -567,8 +567,8 @@ describe('password reset by an administrator', () => {
     const token = await tokenFor('admin2@example.com', 'admin-password');
     const rows = (await request(app).get('/users').set('authorization', `Bearer ${token}`)).body as Array<{ id: string; allowed: string[]; assignableRoles: string[] }>;
     expect(rows.find((r) => r.id === peer.id)).toMatchObject({ allowed: [], assignableRoles: [] });
-    expect(rows.find((r) => r.id === ada.id)).toMatchObject({ allowed: ['password', 'edit', 'disable', 'delete'], assignableRoles: [] });
-    expect((await request(app).get('/me').set('authorization', `Bearer ${token}`)).body.creatableRoles).toEqual(['user']);
+    expect(rows.find((r) => r.id === ada.id)).toMatchObject({ allowed: ['password', 'edit', 'role', 'disable', 'delete'], assignableRoles: ['observer'] });
+    expect((await request(app).get('/me').set('authorization', `Bearer ${token}`)).body.creatableRoles).toEqual(['observer', 'user']);
   });
 
   it('lets only an owner create an administrator', async () => {
@@ -1188,6 +1188,20 @@ describe('editing an account', () => {
     expect(await repo.getSubuserFor('d2', 'ada@new.example')).toMatchObject({ userId: ada.id, status: 'active' });
     expect((await repo.listNotificationChannels([ada.id]))[0].target).toBe('ada@new.example');
     expect((await request(app).post('/auth/login').send({ email: 'ada@new.example', password: 'her-password' })).status).toBe(200);
+  });
+
+  it('makes someone an observer only once they own no servers', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const config = await repo.createServerConfig({ userId: ada.id, name: 'mc', dockerImage: 'nginx' });
+    const server = await repo.createDeployment(config.id, 'node-1');
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const refused = await patch(owner, ada.id, { platformRole: 'observer' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.servers).toBe(1);
+
+    await repo.deleteDeployment(server.id);
+    expect((await patch(owner, ada.id, { platformRole: 'observer' })).body.platformRole).toBe('observer');
   });
 
   it('refuses an address another account has', async () => {

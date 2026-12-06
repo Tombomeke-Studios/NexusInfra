@@ -32,8 +32,8 @@ checklist; every item carries its issue ref). The order matters and each step is
 **Phase 6 is complete.** Tag `vX.Y.Z` on `main` to cut a release; see [docs/deployment.md](docs/deployment.md).
 
 **Vocabulary** — keep these distinct, they are two different things:
-- **Platform role** (`owner` / `admin` / `user`) — panel-wide standing: who may manage nodes and
-  accounts. Rides on the JWT.
+- **Platform role** (`owner` / `admin` / `observer` / `user`) — panel-wide standing: who may manage
+  nodes and accounts, as named permissions in `platform.ts`. Read from the account on every request.
 - **Server role** (`owner` / `admin` / `operator` / `viewer`) — what one person may do to one
   server, granted directly or through a team. Resolved per request, never stored on the token.
 

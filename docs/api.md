@@ -192,7 +192,8 @@ password is wrong.
 ### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
 
 Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,
-`delete`) — and `assignableRoles`, the roles the caller may change it to. Both are the rank rules below,
+`delete`) — and `assignableRoles`, the roles the caller may change it to (`owner`, `admin`,
+`observer`, `user`). Both are the rank rules below,
 answered here so the panel keeps no copy of them. `POST /users` creates one
 (`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner
 (`403`). `GET /me` lists the roles you may create as `creatableRoles` when you manage accounts.

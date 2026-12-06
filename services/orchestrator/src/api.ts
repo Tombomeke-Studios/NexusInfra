@@ -523,7 +523,7 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
-  router.post('/deployments', async (req: Request, res: Response) => {
+  router.post('/deployments', requirePlatformPermission('servers.create'), async (req: Request, res: Response) => {
     const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database, allowPortsOutsideRange } = req.body ?? {};
     const override = portRangeOverride(req, allowPortsOutsideRange);
     if ('error' in override) return res.status(override.status).json({ error: override.error });
@@ -808,7 +808,9 @@ export function createApiRouter(deps: ApiDeps): Router {
     // Filter and cut the page *before* resolving roles: role resolution is two
     // reads per row, and doing it for rows nobody is about to see is the kind of
     // work that makes a list slow exactly when it is already long.
-    const visible = await repo.listDeploymentsForUser(caller);
+    // An observer sees every server, each with whatever role it resolves to
+    // (a viewer's, unless something was shared with them).
+    const visible = canOnPlatform(principal.platformRole, 'servers.all.view') ? await repo.listDeployments() : await repo.listDeploymentsForUser(caller);
     const selected = pageOf(visible, filter, page);
 
     // Each row carries the caller's role so the panel can offer only the actions
@@ -1987,6 +1989,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     // cannot wait, since a server with a pending owner is the orphan again.
     const newOwner = await repo.getUserByEmail(email);
     if (!newOwner) return res.status(404).json({ error: 'no account with that email — ask them to sign up first' });
+    if (!canOnPlatform(newOwner.platformRole, 'servers.create')) return res.status(400).json({ error: 'that account cannot own servers' });
 
     const planned = planTransfer({
       currentOwner: await repo.getUser(deployment.userId),

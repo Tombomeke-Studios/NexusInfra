@@ -924,7 +924,7 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
   router.post('/users', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
     const { email, password, displayName, platformRole } = req.body ?? {};
     if (platformRole !== undefined && !isPlatformRole(platformRole)) {
-      return res.status(400).json({ error: 'platformRole must be owner, admin or user' });
+      return res.status(400).json({ error: 'platformRole must be owner, admin, observer or user' });
     }
     const refused = createAccountProblem(principalOf(req), platformRole ?? 'user');
     if (refused) return res.status(403).json({ error: refused });
@@ -949,10 +949,16 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
 
     const role = body.platformRole !== undefined && body.platformRole !== target.platformRole ? body.platformRole : undefined;
     if (role !== undefined) {
-      if (!isPlatformRole(role)) return res.status(400).json({ error: 'platformRole must be owner, admin or user' });
+      if (!isPlatformRole(role)) return res.status(400).json({ error: 'platformRole must be owner, admin, observer or user' });
       if (!holdsPlatformPermission(actor, 'accounts.roles')) return res.status(403).json({ error: 'your account may not change roles', permission: 'accounts.roles' });
       const refused = accountActionProblem({ actor, target, action: 'role', newRole: role, ownerCount });
       if (refused) return res.status(403).json({ error: refused });
+      // A role that cannot own servers (an observer) is not given to an account
+      // that owns some: they would be held by someone who may not have them.
+      if (!canOnPlatform(role, 'servers.create')) {
+        const owned = (await repo.accountHoldings(target.id)).serverIds.length;
+        if (owned) return res.status(409).json({ error: `this account owns ${owned} server${owned === 1 ? '' : 's'}; transfer them first`, servers: owned });
+      }
     }
 
     const name = body.displayName !== undefined ? body.displayName : undefined;

@@ -15,9 +15,13 @@ import { isHosted, type Edition } from 'shared';
 import type { CreateUserInput, Repository, UserRecord } from './types.js';
 
 /** Panel-wide standing, distinct from the per-server role a user holds (#175). */
-export type PlatformRole = 'owner' | 'admin' | 'user';
+export type PlatformRole = 'owner' | 'admin' | 'observer' | 'user';
 
-export const PLATFORM_ROLES: readonly PlatformRole[] = ['owner', 'admin', 'user'];
+/**
+ * Most to least. `observer` sees the whole panel and changes nothing; it is not
+ * above `user` — it cannot even own a server — only beside it.
+ */
+export const PLATFORM_ROLES: readonly PlatformRole[] = ['owner', 'admin', 'observer', 'user'];
 
 /**
  * Marks an account that exists to own things but cannot sign in. It is not a

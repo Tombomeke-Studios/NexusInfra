@@ -123,6 +123,12 @@ describe('NodeDetail host ports (#233)', () => {
     expect(screen.getByLabelText('Port range start')).toHaveValue(30000);
   });
 
+  it('shows an observer the node without its Settings tab', async () => {
+    stub('observer');
+    expect(await screen.findByRole('button', { name: 'stats' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'settings' })).not.toBeInTheDocument();
+  });
+
   it('hides it from everyone else', async () => {
     stub('user');
     await screen.findByText('Home box');

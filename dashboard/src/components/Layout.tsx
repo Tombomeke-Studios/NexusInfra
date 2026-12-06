@@ -37,6 +37,9 @@ export function Layout() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [menuOpen]);
+  // Until /me has answered, offer New Deployment as before: hiding it for
+  // everyone while the request runs would make the bar jump for nearly all.
+  const createsServers = !user || hasPermission(user, 'servers.create');
   const seesProxy = hasPermission(user, 'proxy.manage');
   const seesAccounts = hasPermission(user, 'accounts.view');
   const seesSystem = hasPermission(user, 'system.view');
@@ -113,9 +116,11 @@ export function Layout() {
           <NavLink to="/" end className="navlink" data-ripple>
             Overview
           </NavLink>
-          <NavLink to="/new" className="navlink" data-ripple>
-            New Deployment
-          </NavLink>
+          {createsServers && (
+            <NavLink to="/new" className="navlink" data-ripple>
+              New Deployment
+            </NavLink>
+          )}
           <NavLink to="/servers" className="navlink" data-ripple>
             Servers
           </NavLink>

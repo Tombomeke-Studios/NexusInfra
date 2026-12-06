@@ -25,5 +25,6 @@ const ALL: PlatformPermission[] = [
 export function permissionsFor(role: string): PlatformPermission[] {
   if (role === 'owner' || role === 'admin') return ALL;
   if (role === 'user') return ['servers.create'];
+  if (role === 'observer') return ['servers.all.view', 'nodes.view', 'accounts.view', 'system.view', 'notify.nodeEvents'];
   return [];
 }

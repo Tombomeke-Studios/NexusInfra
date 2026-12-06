@@ -20,6 +20,7 @@ import { Loading } from '../components/Loading';
 const ROLE_HELP: Record<PlatformRole, string> = {
   user: 'Can deploy and manage their own servers, and anything shared with them.',
   admin: 'Everything a user can, plus managing nodes and the accounts of users.',
+  observer: 'Sees every server, node and account, and changes nothing — no files, console or secret values, and no servers of their own.',
   owner: 'Full control of the installation, including administrators. There may be several; owners cannot change each other.',
 };
 

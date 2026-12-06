@@ -72,6 +72,14 @@ export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
 const USER: readonly PlatformPermission[] = ['servers.create'];
 
 /**
+ * Sees the whole panel, changes nothing (Liam, 2026-12-06): every server as a
+ * server viewer — status, stats, logs, settings, but never environment values,
+ * files, the console or the terminal, which can hold passwords — the nodes
+ * whole, the accounts and the System page. Cannot create or own servers.
+ */
+const OBSERVER: readonly PlatformPermission[] = ['servers.all.view', 'nodes.view', 'accounts.view', 'system.view', 'notify.nodeEvents'];
+
+/**
  * Owner and admin hold everything. What sets an owner apart is not a permission
  * but rank: only an owner may touch an admin or make someone an owner
  * (`accountActionProblem`).
@@ -81,6 +89,7 @@ const ADMIN: readonly PlatformPermission[] = PLATFORM_PERMISSIONS;
 export const PLATFORM_ROLE_PERMISSIONS: Record<PlatformRole, readonly PlatformPermission[]> = {
   owner: ADMIN,
   admin: ADMIN,
+  observer: OBSERVER,
   user: USER,
 };
 
@@ -145,7 +154,8 @@ export function holdsPlatformPermission(
 /** What can be done to an account from the Accounts page. */
 export type AccountAction = 'password' | 'edit' | 'role' | 'disable' | 'delete';
 
-const RANK: Record<string, number> = { user: 1, admin: 2, owner: 3 };
+// An observer ranks with a user: any account manager may manage one.
+const RANK: Record<string, number> = { user: 1, observer: 1, admin: 2, owner: 3 };
 
 /** An unknown role ranks as the least. */
 export function rankOf(role: string): number {
