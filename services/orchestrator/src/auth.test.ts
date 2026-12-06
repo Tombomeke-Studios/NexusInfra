@@ -1279,3 +1279,87 @@ describe('disabling an account', () => {
     expect((await patch(owner, peer.user.id, { disabled: 'yes' })).status).toBe(400);
   });
 });
+
+describe('deleting an account', () => {
+  let repo: InMemoryRepository;
+  let users: UserService;
+  let app: express.Express;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    users = createUserService({ repo });
+    app = buildApp(users, repo);
+    await seedOwner(users);
+  });
+
+  const tokenFor = async (email: string, password: string) =>
+    (await request(app).post('/auth/login').send({ email, password })).body.token as string;
+  const remove = (token: string, id: string, body: object = {}) => request(app).delete(`/users/${id}`).set('authorization', `Bearer ${token}`).send(body);
+  async function make(email: string, platformRole: 'user' | 'admin' | 'owner' = 'user') {
+    const result = await users.register({ email, password: 'a-password', platformRole });
+    if (!result.ok) throw new Error(result.error);
+    return result.user;
+  }
+  async function serverOf(userId: string) {
+    const config = await repo.createServerConfig({ userId, name: 'mc', dockerImage: 'nginx' });
+    return (await repo.createDeployment(config.id, 'node-1')).id;
+  }
+
+  it('deletes an account that owns nothing, and everything that was only its', async () => {
+    const ada = await make('ada@example.com');
+    const hers = await tokenFor('ada@example.com', 'a-password');
+    await repo.createSubuser({ deploymentId: 'elsewhere', email: 'ada@example.com', role: 'viewer', userId: ada.id, status: 'active' });
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const res = await remove(owner, ada.id);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ serversMoved: 0, teamsMoved: 0 });
+    expect(await repo.getUser(ada.id)).toBeNull();
+    expect(await repo.getSubuserFor('elsewhere', 'ada@example.com')).toBeNull();
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${hers}`)).status).toBe(401);
+  });
+
+  it('asks who gets the servers and teams it owns, then hands them over', async () => {
+    const ada = await make('ada@example.com');
+    const bob = await make('bob@example.com');
+    const server = await serverOf(ada.id);
+    await repo.createSubuser({ deploymentId: server, email: 'bob@example.com', role: 'viewer', userId: bob.id, status: 'active' });
+    const team = await repo.createTeam({ id: 't1', name: 'crew', ownerId: ada.id });
+    await repo.addTeamMember({ teamId: team.id, userId: bob.id, role: 'viewer' });
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const asked = await remove(owner, ada.id);
+    expect(asked.status).toBe(409);
+    expect(asked.body).toMatchObject({ servers: 1, teams: 1 });
+    expect(await repo.getUser(ada.id)).not.toBeNull();
+
+    const res = await remove(owner, ada.id, { newOwnerId: bob.id });
+    expect(res.body).toEqual({ serversMoved: 1, teamsMoved: 1 });
+    expect((await repo.getDeploymentConfig(server))?.userId).toBe(bob.id);
+    // Owning it now, Bob's share and membership there would only confuse.
+    expect(await repo.getSubuserFor(server, 'bob@example.com')).toBeNull();
+    expect((await repo.getTeam(team.id))?.ownerId).toBe(bob.id);
+    expect(await repo.listTeamMembers(team.id)).toEqual([]);
+    expect((await repo.getDeployment(server))?.events.at(-1)).toMatchObject({ event: 'ownership-transferred' });
+  });
+
+  it('refuses an heir that does not exist or is the account itself', async () => {
+    const ada = await make('ada@example.com');
+    await serverOf(ada.id);
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await remove(owner, ada.id, { newOwnerId: 'nobody' })).status).toBe(400);
+    expect((await remove(owner, ada.id, { newOwnerId: ada.id })).status).toBe(400);
+  });
+
+  it('holds deleting to the rank rules', async () => {
+    const me = (await repo.getUserByEmail('admin@local'))!;
+    const peer = await make('peer@example.com', 'admin');
+    await make('admin2@example.com', 'admin');
+    const admin = await tokenFor('admin2@example.com', 'a-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await remove(owner, me.id)).status).toBe(403);
+    expect((await remove(admin, peer.id)).status).toBe(403);
+    expect((await remove(admin, me.id)).status).toBe(403);
+    expect((await remove(owner, peer.id)).status).toBe(200);
+  });
+});

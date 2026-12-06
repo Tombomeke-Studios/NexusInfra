@@ -1002,6 +1002,43 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
   });
 
   /**
+   * Delete an account. Its servers and the teams it owns go to `newOwnerId`,
+   * which is required when it owns any (`409` names how many) — a server
+   * without an owner is the orphan #230 was about, and nothing here deletes a
+   * server by accident. Everything that was only the account's goes with it.
+   */
+  router.delete('/users/:id', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
+    const actor = principalOf(req);
+    const target = await repo.getUser(req.params.id);
+    if (!target) return res.status(404).json({ error: 'account not found' });
+    const refused = accountActionProblem({ actor, target, action: 'delete', ownerCount: await countOwners(repo) });
+    if (refused) return res.status(403).json({ error: refused });
+
+    const held = await repo.accountHoldings(target.id);
+    const heirId = typeof req.body?.newOwnerId === 'string' && req.body.newOwnerId ? req.body.newOwnerId : null;
+    let heir: UserRecord | null = null;
+    if (held.serverIds.length || held.teamIds.length) {
+      if (!heirId) {
+        return res.status(409).json({
+          error: 'this account owns servers or teams; choose who gets them',
+          servers: held.serverIds.length,
+          teams: held.teamIds.length,
+        });
+      }
+      heir = await repo.getUser(heirId);
+      if (!heir || heir.id === target.id) return res.status(400).json({ error: 'choose another existing account to get them' });
+      if (!canOnPlatform(roleOf(heir), 'servers.create')) return res.status(400).json({ error: 'that account cannot own servers' });
+    }
+
+    const moved = await repo.deleteUser(target.id, heir?.id ?? null);
+    if (!moved) return res.status(404).json({ error: 'account not found' });
+    for (const id of moved.serverIds) {
+      await repo.appendDeploymentEvent(id, 'ownership-transferred', `owner ${target.email} was deleted; ${heir!.email} owns it now`);
+    }
+    return res.json({ serversMoved: moved.serverIds.length, teamsMoved: moved.teamIds.length });
+  });
+
+  /**
    * Reset somebody's password (#226).
    *
    * The community edition's answer to a forgotten password: there is no mail

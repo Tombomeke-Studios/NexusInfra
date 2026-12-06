@@ -634,6 +634,17 @@ export interface Repository {
   changeUserEmail(id: string, email: string): Promise<UserRecord | null>;
   /** Stop every webhook of this account reaching private addresses — it no longer may. */
   restrictUserWebhooks(userId: string): Promise<void>;
+  /** What an account owns that must go to someone else before it can be deleted. */
+  accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }>;
+  /**
+   * Delete an account, in one transaction: its servers and the teams it owns go
+   * to `heirId` (whose now-redundant share or membership there is dropped), and
+   * everything that was only the account's — sessions, tokens, recovery codes,
+   * remembered devices, reset and confirmation links, notification channels,
+   * its shares and team memberships — goes with it. `heirId` may be null only
+   * when it owns nothing. Null when there is no such account.
+   */
+  deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null>;
 
   // Teams (#177).
   createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord>;

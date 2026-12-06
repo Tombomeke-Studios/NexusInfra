@@ -253,6 +253,31 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.updateUser('u-off', { disabledAt: null }))?.disabledAt).toBeNull();
   });
 
+  it('deletes an account in one go, handing its servers and teams to an heir', async () => {
+    await repo.createUser({ id: 'u-gone', email: 'gone@example.com', displayName: 'g', passwordHash: '!', platformRole: 'user' });
+    await repo.createUser({ id: 'u-heir', email: 'heir@example.com', displayName: 'h', passwordHash: '!', platformRole: 'user' });
+    const config = await repo.createServerConfig({ userId: 'u-gone', name: 'inherited', dockerImage: 'nginx' });
+    const id = (await repo.createDeployment(config.id, 'node-a')).id;
+    await repo.createSubuser({ deploymentId: id, email: 'heir@example.com', role: 'viewer', userId: 'u-heir', status: 'active' });
+    await repo.createTeam({ id: 't-gone', name: 'crew', ownerId: 'u-gone' });
+    await repo.addTeamMember({ teamId: 't-gone', userId: 'u-heir', role: 'viewer' });
+    await repo.createSession({ userId: 'u-gone' });
+    const channel = await repo.createNotificationChannel({ userId: 'u-gone', kind: 'email', target: 'gone@example.com', format: 'json', events: [], secret: null, allowPrivate: false, enabled: true });
+    await repo.enqueueDeliveries([{ channelId: channel.id, event: 'server.crashed', payload: '{}' }]);
+
+    await expect(repo.deleteUser('u-gone', null)).rejects.toThrow(/heir/);
+    expect(await repo.getUser('u-gone')).not.toBeNull();
+
+    expect(await repo.deleteUser('u-gone', 'u-heir')).toEqual({ serverIds: [id], teamIds: ['t-gone'] });
+    expect(await repo.getUser('u-gone')).toBeNull();
+    expect((await repo.getDeploymentConfig(id))?.userId).toBe('u-heir');
+    expect(await repo.getSubuserFor(id, 'heir@example.com')).toBeNull();
+    expect((await repo.getTeam('t-gone'))?.ownerId).toBe('u-heir');
+    expect(await repo.listTeamMembers('t-gone')).toEqual([]);
+    expect(await client.notificationDelivery.count({ where: { channelId: channel.id } })).toBe(0);
+    expect(await repo.listSessions('u-gone')).toEqual([]);
+  });
+
   // #344: a reset link is single-use even when it is submitted twice at once,
   // and a newer link supersedes the older one.
   it('spends a password reset exactly once, and only the newest works', async () => {

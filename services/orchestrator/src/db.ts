@@ -475,6 +475,46 @@ export class PrismaRepository implements Repository {
     return toUserRecord(updated);
   }
 
+  async accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }> {
+    const [deployments, teams] = await Promise.all([
+      this.client.deployment.findMany({ where: { serverConfig: { userId } }, select: { id: true } }),
+      this.client.team.findMany({ where: { ownerId: userId }, select: { id: true } }),
+    ]);
+    return { serverIds: deployments.map((d) => d.id), teamIds: teams.map((t) => t.id) };
+  }
+
+  async deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null> {
+    return this.client.$transaction(async (tx) => {
+      if (!(await tx.user.findUnique({ where: { id } }))) return null;
+      const [deployments, teams] = await Promise.all([
+        tx.deployment.findMany({ where: { serverConfig: { userId: id } }, select: { id: true } }),
+        tx.team.findMany({ where: { ownerId: id }, select: { id: true } }),
+      ]);
+      const serverIds = deployments.map((d) => d.id);
+      const teamIds = teams.map((t) => t.id);
+      if ((serverIds.length || teamIds.length) && !heirId) throw new Error('an account that owns servers or teams needs an heir');
+      if (heirId) {
+        await tx.serverConfig.updateMany({ where: { userId: id }, data: { userId: heirId } });
+        await tx.serverSubuser.deleteMany({ where: { userId: heirId, deploymentId: { in: serverIds } } });
+        await tx.team.updateMany({ where: { ownerId: id }, data: { ownerId: heirId } });
+        await tx.teamMember.deleteMany({ where: { userId: heirId, teamId: { in: teamIds } } });
+      }
+      const channels = (await tx.notificationChannel.findMany({ where: { userId: id }, select: { id: true } })).map((c) => c.id);
+      await tx.notificationDelivery.deleteMany({ where: { channelId: { in: channels } } });
+      await tx.notificationChannel.deleteMany({ where: { userId: id } });
+      await tx.serverSubuser.deleteMany({ where: { userId: id } });
+      await tx.teamMember.deleteMany({ where: { userId: id } });
+      await tx.session.deleteMany({ where: { userId: id } });
+      await tx.apiToken.deleteMany({ where: { userId: id } });
+      await tx.recoveryCode.deleteMany({ where: { userId: id } });
+      await tx.rememberedDevice.deleteMany({ where: { userId: id } });
+      await tx.passwordReset.deleteMany({ where: { userId: id } });
+      await tx.emailVerification.deleteMany({ where: { userId: id } });
+      await tx.user.delete({ where: { id } });
+      return { serverIds, teamIds };
+    });
+  }
+
   async restrictUserWebhooks(userId: string): Promise<void> {
     await this.client.notificationChannel.updateMany({ where: { userId }, data: { allowPrivate: false } });
   }

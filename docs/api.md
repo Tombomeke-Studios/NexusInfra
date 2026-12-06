@@ -209,6 +209,17 @@ vouches for it, as at creation), and the account's server shares, invitations wa
 address and email notifications move with it. A role that may no longer reach private addresses stops
 the account's webhooks doing so. Answers the account.
 
+### `DELETE /users/:id`  *(`accounts.manage`)*
+
+Delete an account, held to the rank rules (`403`; nobody deletes themselves). When it owns servers or
+teams, the body must name who gets them — `{ "newOwnerId": "…" }` — or the answer is `409` with
+`{ servers, teams }`, the counts to show; nothing deletes a server by accident. The heir must be another
+account that may own servers (`400`). Their redundant share or membership there is dropped, each server's
+activity notes the change, and everything that was only the deleted account's (sessions, API tokens,
+recovery codes, remembered devices, reset and confirmation links, notification channels, its shares and
+memberships) goes in the same transaction. Answers `{ serversMoved, teamsMoved }`. In the hosted edition
+the account's billing records stay with the Billing Bridge.
+
 ### `POST /users/:id/password`  *(platform administrators)*
 
 Set somebody's password without knowing the old one (#226) — the community edition's answer to a
