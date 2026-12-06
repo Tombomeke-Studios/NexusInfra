@@ -209,7 +209,7 @@ export function Servers() {
         </span>
       </div>
 
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--space-4)' }}>
+      <div className="servers-bar">
         <input
           className="input"
           type="search"
@@ -217,14 +217,12 @@ export function Servers() {
           onChange={(e) => setQuery({ q: e.target.value })}
           placeholder="Search by name"
           aria-label="Search servers by name"
-          style={{ width: 'auto', minWidth: 220 }}
         />
         <select
           className="select"
           value={status}
           onChange={(e) => setQuery({ status: e.target.value })}
           aria-label="Filter by status"
-          style={{ width: 'auto' }}
         >
           <option value="">Any status</option>
           {STATUSES.map((s) => (
@@ -433,24 +431,11 @@ function ServerTable({
                   />
                 </td>
                 <td>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="server-name">
                     <button className="name-btn" onClick={() => navigate(`/servers/${d.id}`)}>
                       {d.name}
                     </button>
-                    <span
-                      style={{
-                        fontSize: '.66rem',
-                        fontWeight: 600,
-                        textTransform: 'uppercase',
-                        letterSpacing: '.04em',
-                        padding: '2px 7px',
-                        borderRadius: 'var(--radius-full)',
-                        background: 'var(--color-surface-2)',
-                        color: 'var(--color-text-subtle)',
-                      }}
-                    >
-                      {serverKind(d)}
-                    </span>
+                    <span className="server-kind">{serverKind(d)}</span>
                   </span>
                 </td>
                 <td className="mono wide-only md-only server-image" title={d.dockerImage}>

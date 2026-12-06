@@ -530,7 +530,11 @@ port is written to the server's activity with who allowed it, so an exception ca
   answers **only the entry nodes' addresses** (an `ipAllowList` on the connection's source address), and
   only for the domains of servers on its own node — so it is no way around an entry node's LAN-only
   check, which happens there. `X-Forwarded-For` is trusted on the forwarding port from the entry nodes
-  only, so a server sees its visitor's address and nobody else can set it. The traffic between nodes is
+  only, so a server sees its visitor's address and nobody else can set it. Which **entry port** a
+  forwarded request came in on travels in `X-Nexusinfra-Entry`: the entry node *sets* it (a client's own
+  value is replaced), the receiving node routes on it — one domain may go to different servers on
+  different entry ports — and removes it before the server sees it. Only the entry nodes' addresses get
+  through that port at all, so nobody else can choose another route with it. The traffic between nodes is
   not encrypted: the same as the agents' own traffic, a LAN you control is assumed. A node's address is
   never taken from a heartbeat: it is an administrator's override, else the IP in the agent URL the
   administrator gave, else what the node's agent reports over the authenticated internal API (checked

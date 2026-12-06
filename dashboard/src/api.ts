@@ -1120,12 +1120,22 @@ export function setNodePortRange(nodeId: string, range: { start: number; end: nu
 
 // ── The built-in reverse proxy (orchestrator proxyRoutes.ts) — administrators, community edition ──
 
+/**
+ * What a route speaks on its entry port. HTTP, HTTPS and Minecraft are routed
+ * by the name a client used; TCP and UDP carry none, so their entry port goes
+ * to one server whatever the domain.
+ */
+export type RouteProtocol = 'http' | 'https' | 'minecraft' | 'tcp' | 'udp';
+
 export interface ProxyRoute {
   id: string;
   deploymentId: string;
   domain: string;
   containerPort: number;
   lanOnly: boolean;
+  /** The entry node port it answers on: 80 is always HTTP, 443 HTTPS and 25565 Minecraft; any other port says in `protocol`. */
+  entryPort: number;
+  protocol: RouteProtocol;
   createdBy: string;
   createdAt: string;
 }
@@ -1142,7 +1152,15 @@ export interface ProxyAgentStatus {
   running: boolean;
   role: ProxyRole;
   /** What it publishes: an internal node only its forwarding port. */
-  ports: { forward: number; http?: number; https?: number } | null;
+  ports: {
+    forward: number;
+    http?: number;
+    https?: number;
+    /** The extra web entry ports an entry node publishes. */
+    extra?: number[];
+    /** Its TCP and UDP routes' ports. */
+    streams?: Array<{ port: number; protocol: 'tcp' | 'udp' }>;
+  } | null;
   routes: number | null;
   configuredPorts: { http: number; https: number; forward: number } | null;
   problem: string | null;
@@ -1187,8 +1205,6 @@ export type ProxyOverviewNode = Omit<NodeProxy, 'routes' | 'entryNodes'> & { id:
 /** One domain on the Proxy tab, with where it answers. */
 export interface ProxyOverviewRoute extends ProxyRoute {
   serverName: string | null;
-  /** A Minecraft server players join by this name, not a website. */
-  game?: boolean;
   node: { id: string; name: string } | null;
   /** The entry nodes that answer for it. */
   entryNodeIds: string[];
@@ -1196,15 +1212,22 @@ export interface ProxyOverviewRoute extends ProxyRoute {
   problem: string | null;
 }
 
-/** The whole cluster's reverse proxy at once — every node and every domain (administrators, community). */
-export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[] }> {
+/**
+ * The whole cluster's reverse proxy at once — every node and every route,
+ * sorted by domain, then entry port (administrators, community). `entryPorts`:
+ * the ports beside 80, 443 and 25565 the routes use, which every entry node
+ * opens — "9000", "7777/udp".
+ */
+export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[]; entryPorts?: string[] }> {
   return request('/proxy');
 }
 
 /** A server's domains, the node it is on, and which entry nodes answer for them. */
 export interface ServerRoutes {
-  /** `game`: a Minecraft server's own port, so players join by it. `gamePortProblem`: why this domain cannot work. */
-  routes: Array<ProxyRoute & { game?: boolean; gamePortProblem?: string | null }>;
+  /** `gamePortProblem`: why this route cannot work (a game's port over HTTP). `problem`: why not every entry node answers it. */
+  routes: Array<ProxyRoute & { gamePortProblem?: string | null; problem?: string | null }>;
+  /** The ports other servers hold on these same domains, and every other server's TCP and UDP ports (those hold the port for every name). */
+  elsewhere?: Array<{ domain: string; entryPort: number; protocol: RouteProtocol; serverName: string | null }>;
   node: { id: string; name: string; role: ProxyRole } | null;
   entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
   /** Why some or all entry nodes do not answer for them; null when every one does. */
@@ -1215,12 +1238,23 @@ export function listServerRoutes(id: string): Promise<ServerRoutes> {
   return request(`/deployments/${id}/routes`);
 }
 
-export function addServerRoute(id: string, route: { domain: string; containerPort: number; lanOnly: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+/**
+ * One route: a domain on an entry port and protocol, to one of this server's
+ * container ports. `tcp+udp` makes two, on the same port.
+ */
+export function addServerRoute(
+  id: string,
+  route: { domain: string; containerPort: number; lanOnly: boolean; entryPort: number; protocol: RouteProtocol | 'tcp+udp' },
+): Promise<{ route: ProxyRoute; routes?: ProxyRoute[]; sync: ProxySyncOutcome }> {
   return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
 }
 
-/** Change where an existing domain goes and who may use it; the domain itself stays. */
-export function updateServerRoute(id: string, routeId: string, change: { containerPort?: number; lanOnly?: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+/** Change where a route goes, who may use it, and its entry port and protocol; the domain itself stays. */
+export function updateServerRoute(
+  id: string,
+  routeId: string,
+  change: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol },
+): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
   return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', body: JSON.stringify(change) });
 }
 

@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Servers } from './Servers';
 
 const renderServers = () => render(<Servers />, { wrapper: MemoryRouter });
@@ -55,6 +57,13 @@ describe('Servers', () => {
     expect(screen.queryByText('cpu 50% · ram 50%')).not.toBeInTheDocument();
     expect(screen.getByText('game')).toBeInTheDocument();
     expect(screen.getByText('app')).toBeInTheDocument();
+    // Name and kind sit together, so a phone can drop the kind without the name moving.
+    expect(screen.getByText('game').closest('.server-name')).toHaveTextContent('my-nginx');
+  });
+
+  it('keeps the scrollbar\'s room, so the page does not shift when the list arrives', () => {
+    const css = readFileSync(join(__dirname, '..', 'index.css'), 'utf8');
+    expect(css).toMatch(/html\s*\{[^}]*scrollbar-gutter:\s*stable/);
   });
 
   // #380: indistinguishable from a server its owner stopped, before.

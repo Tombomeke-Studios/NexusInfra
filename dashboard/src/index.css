@@ -137,6 +137,12 @@ body {
   margin: 0;
 }
 
+/* The scrollbar's room is always kept, so a page that grows long enough to
+   scroll (the Servers list arriving) does not shift sideways. */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   font-family: var(--font-sans);
   background: var(--color-bg);

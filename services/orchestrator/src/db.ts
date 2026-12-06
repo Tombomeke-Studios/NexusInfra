@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import { assertMigrated, isPostgresUrl, migrationsDirFor, shippedMigrations, type AppliedMigration } from 'shared';
 import { parseRetention, type BackupRetention } from './retention.js';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
+import { ProxyDomainTakenError, ROUTE_PROTOCOLS, type ProxyRouteRecord, type RouteProtocol } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
   DeploymentDetail,
@@ -208,8 +208,18 @@ function parseLanRanges(raw: string | null): string[] | null {
   }
 }
 
-function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
-  return { id: r.id, deploymentId: r.deploymentId, domain: r.domain, containerPort: r.containerPort, lanOnly: r.lanOnly, createdBy: r.createdBy, createdAt: r.createdAt.toISOString() };
+function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; entryPort: number; protocol: string; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
+  return {
+    id: r.id,
+    deploymentId: r.deploymentId,
+    domain: r.domain,
+    entryPort: r.entryPort,
+    protocol: (ROUTE_PROTOCOLS as string[]).includes(r.protocol) ? (r.protocol as RouteProtocol) : 'http',
+    containerPort: r.containerPort,
+    lanOnly: r.lanOnly,
+    createdBy: r.createdBy,
+    createdAt: r.createdAt.toISOString(),
+  };
 }
 
 function toNodeRecord(n: PrismaNode): NodeRecord {
@@ -992,9 +1002,9 @@ export class PrismaRepository implements Repository {
     try {
       return toProxyRouteRecord(await this.client.proxyRoute.create({ data: { id: randomUUID(), ...input } }));
     } catch (err) {
-      // The unique index on the domain is the real guard: two administrators
+      // The unique (domain, entry port, protocol) index is the guard: two administrators
       // adding the same domain at once both pass any check made before this.
-      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain);
+      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain, input.entryPort);
       throw err;
     }
   }
@@ -1007,8 +1017,17 @@ export class PrismaRepository implements Repository {
     return rows.map(toProxyRouteRecord);
   }
 
-  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
-    const { count } = await this.client.proxyRoute.updateMany({ where: { id }, data: patch });
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol }): Promise<ProxyRouteRecord | null> {
+    let count: number;
+    try {
+      ({ count } = await this.client.proxyRoute.updateMany({ where: { id }, data: patch }));
+    } catch (err) {
+      if ((err as { code?: string }).code === 'P2002') {
+        const row = await this.client.proxyRoute.findUnique({ where: { id } });
+        throw new ProxyDomainTakenError(row?.domain ?? 'that domain', patch.entryPort ?? row?.entryPort);
+      }
+      throw err;
+    }
     if (!count) return null;
     const row = await this.client.proxyRoute.findUnique({ where: { id } });
     return row ? toProxyRouteRecord(row) : null;

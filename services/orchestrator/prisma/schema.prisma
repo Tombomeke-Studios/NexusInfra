@@ -205,12 +205,19 @@ model ProxyRoute {
   id            String     @id
   deployment    Deployment @relation(fields: [deploymentId], references: [id])
   deploymentId  String
-  domain        String     @unique
+  domain        String
+  // The entry port it answers on and what it speaks there: http, https,
+  // minecraft, tcp or udp. One domain on one entry port and protocol goes to one
+  // place: this index is the guard against two at once. The rest (HTTP and
+  // HTTPS on one port, a TCP or UDP port for one server) is checked before.
+  entryPort     Int        @default(80)
+  protocol      String     @default("http")
   containerPort Int
   lanOnly       Boolean    @default(true)
   createdBy     String
   createdAt     DateTime   @default(now())
 
+  @@unique([domain, entryPort, protocol])
   @@index([deploymentId])
 }
 

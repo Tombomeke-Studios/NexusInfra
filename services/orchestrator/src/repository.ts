@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
+import { ProxyDomainTakenError, type ProxyRouteRecord, type RouteProtocol } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerBackupInput,
   CreateServerConfigInput,
@@ -655,9 +655,15 @@ export class InMemoryRepository implements Repository {
     this.databases.delete(id);
   }
 
+  /** The unique (domain, port, protocol) index's job in the real database. */
+  private checkRouteFree(domain: string, entryPort: number, protocol: RouteProtocol, except?: string): void {
+    for (const r of this.proxyRoutes.values()) {
+      if (r.id !== except && r.domain === domain && r.entryPort === entryPort && r.protocol === protocol) throw new ProxyDomainTakenError(domain, entryPort);
+    }
+  }
+
   async createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord> {
-    // The unique index's job in the real database.
-    if ([...this.proxyRoutes.values()].some((r) => r.domain === input.domain)) throw new ProxyDomainTakenError(input.domain);
+    this.checkRouteFree(input.domain, input.entryPort, input.protocol);
     const route: ProxyRouteRecord = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
     this.proxyRoutes.set(route.id, route);
     return { ...route };
@@ -670,9 +676,10 @@ export class InMemoryRepository implements Repository {
       .map((r) => ({ ...r }));
   }
 
-  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean }): Promise<ProxyRouteRecord | null> {
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol }): Promise<ProxyRouteRecord | null> {
     const route = this.proxyRoutes.get(id);
     if (!route) return null;
+    if (patch.entryPort !== undefined || patch.protocol !== undefined) this.checkRouteFree(route.domain, patch.entryPort ?? route.entryPort, patch.protocol ?? route.protocol, id);
     const next = { ...route, ...patch };
     this.proxyRoutes.set(id, next);
     return { ...next };

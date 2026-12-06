@@ -107,6 +107,21 @@ Working checklist and roadmap, grouped per branch. Conventions and the iteration
 
 ## Backlog
 
+### `feature/LS/proxy-entry-ports` — a domain on ports of your choosing
+
+- [x] A route is one entry port of a domain, HTTP or HTTPS per route (80 always HTTP, 443 always HTTPS); a new domain gets :80 HTTP and :443 HTTPS, both or neither; a domain may go to different servers on different ports, once per port (#531) — migration `20261206120000_add_proxy_entry_ports` splits each existing route into those two, `domainConflict` in `orchestrator/src/proxyRoutes.ts`
+- [x] The ports beside 80 and 443 are worked out from the routes (at most 20) and opened on every entry node; a port no route used yet is refused when the forwarding or game port or anything on an entry node holds it (#531) — `extraEntryPorts`, `newPortProblem`, `entryPortBusy`
+- [x] Agent: a router per route with its own TLS, mixed HTTP and HTTPS on one entry point, extra ports published on entry nodes only, and forwarding carries the entry port (`X-Nexusinfra-Entry`, set by the entry node, stripped by the internal node); a route from an older orchestrator is read as :80 HTTP + :443 HTTPS (#531) — `node-agent/src/proxy.ts`
+- [x] Proxy tab and a server's Domains card: adding a domain asks its name only; domains folded to their name, open one line per route (server, entry port and protocol, container port, LAN only) sorted by server, a **+** beside the name for another entry port, each line changed in place or removed; the Proxy tab filters by server (#533) — `components/ProxyCards.tsx` (`DomainGroups`), `pages/Proxy.tsx`, `proxyView.ts`
+- [x] Every route has a protocol — HTTP, HTTPS, Minecraft, TCP or UDP — so one name carries a website and game servers side by side (80 HTTP, 443 HTTPS, 25565 Minecraft fixed; any other port says); migration `20261206180000_add_proxy_route_protocol` (`tls` → `protocol`, Minecraft routes onto :25565); `routeConflict` replaces the whole-name rule (#532) — `orchestrator/src/proxyRoutes.ts` 🐛 the + was missing on a Minecraft domain (#534)
+- [x] Raw TCP and UDP forwarding: a TCP/UDP port goes to one server for every name (refused when taken), TCP and UDP may share a number, UDP is never LAN only; Traefik `t<port>`/`u<port>` routers, another node's server at the host port it publishes (#532) — `node-agent/src/proxy.ts`
+- [x] The game router listens on every Minecraft entry port, not only 25565 (#532) — `node-agent/src/gameRouter.ts` (`gameListenPorts`)
+- [x] Panel: protocol on every route line and the add form, the port always asked, the + on every domain, `TCP + UDP` as one line, conflicts said before saving (#533, #534) — `components/ProxyCards.tsx`, `proxyView.ts`
+- [x] Proxy tab nodes as one line each (name, role, address, status), settings folded and explained behind a (?) (#535) — `pages/Proxy.tsx` (`ProxyNode`)
+- [x] Proxy tab on a phone: the add form in rows (server; port and protocol; container port and LAN only; buttons), a domain breaks only after a dot (#536) — `components/ProxyCards.tsx`, `components.css`
+- [x] New Deployment offers Application first (then Website, Game server), as in Preferences — the default type was already Application (#537) — `pages/NewDeployment.tsx`, `pages/Preferences.tsx`
+- [x] Servers tab: the page no longer shifts sideways when the list makes it scroll (`scrollbar-gutter: stable` on every page); every row as tall as one with buttons; on a phone the search and status filter share a line, a long name wraps flush left and the kind badge is left out (#538) — `pages/Servers.tsx`, `index.css`, `components.css`
+
 ### `feature/finvault-compose` — run NexusInfra beside FinVault from source
 
 - [x] The development compose builds every image as community, so a hosted stack exits at start (#427) 🐛
@@ -403,49 +418,12 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
 
-### `feature/LS/env-editor` — environment variables as a real editor (and what deploying Fluxer showed)
-- [x] "Use this image" in *Add another image* reloaded the page and started the wizard over: the form sat inside the wizard's form, and a nested form's submit never reaches React 🐛 (#524) — `components/wizard/ImagePicker.tsx`
-- [x] Paste a whole image reference (`ghcr.io/org/app:tag`) into *Add another image* and the registry, image and tag fill themselves (#524) — `wizard.ts` `splitImageReference`
-- [x] Viewers see a server's variable names only, never the values 🔒 (#525) — `orchestrator/src/envVars.ts`, `withEnvFor` in `api.ts`
-- [x] Check variable names and values on create and edit (#525)
-- [x] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start — migration `20261205120000_add_secret_env_keys` (#525)
-- [x] Catalogue apps: their own variables locked, extra ones allowed (#525)
-- [x] Environment changes in the activity log (names only) (#525)
-- [x] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart* (#525) — `components/EnvEditor.tsx`, `envFile.ts`; the JSON textarea left Settings
-- [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down* (#526)
-- [x] Change an existing domain's container port and LAN only, instead of removing and adding it again (#527) — `PATCH /deployments/:id/routes/:routeId`, *Change* on the Domains card and in each row of the Proxy tab
-- [x] Domains card on a phone: the table wrapped a domain every few letters and pushed the delete button out of the card — now a list that folds onto two lines 🐛 (#527) — `components/ProxyCards.tsx`
-- [x] The "?" help bubbles opened half their width to the right and then jumped into place: the shared `pop` animation replaced their centring while it ran 🐛 (#529) — `components.css` `info-hint-pop`
-- [x] Servers table scrolled sideways at every width but ~700 px, and the page with it from 900–1280 px (its hidden "Actions" label escaped the table's scroll box): long image names cut with a title, columns dropped by width (container < 1400, limits and age < 1150, image < 860), icon-only actions on a phone 🐛 (#529) — `pages/Servers.tsx`, `.table-wrap { position: relative }`
-- [x] Administrators may use a port outside a node's range: the refusal says which ports (`code: port_outside_range`), and *Continue anyway* in the wizard, Settings and Move sends it again with `allowPortsOutsideRange`; logged per server, taken ports still refused (#528, part of #520) — `portPool.ts`, `components/PortRangeOverride.ts`
-
-### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later
-- [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
-- [ ] Later: several port ranges per node (#520; administrators naming a port outside the range is done on `feature/LS/env-editor`)
-
-### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round)
-- [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation (#501) 🐛 — `activity.ts`
-- [x] Link each server in the recent activity to its page (#502)
-- [x] Move a node's Deregister out of the header into a danger zone on its Settings tab (#503) — shared `DangerZone` component, used by Teams too
-- [x] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete` (#504)
-
-### `feature/LS/reverse-proxy` — built-in reverse proxy, part A (routes; certificates are part B)
-- [x] Run a Traefik per node from the agent, by role (entry / internal / off); no Docker socket, no API, unprivileged, read-only; routes in a watched file on a volume (#508) — `node-agent/src/proxy.ts`, `proxyRoutes.ts`, `DockerodeRuntime.applyProxy`
-- [x] Cluster-wide: entry nodes answer for every domain and forward to the server's node over its forwarding port (`PROXY_FORWARD_PORT`, entry nodes' addresses only), so a server that moves keeps its domain and DNS (#509)
-- [x] Give each routed server a network it shares with the proxy only, joined on every start (#508)
-- [x] Store routes (domain → server + container port, LAN only by default) and node proxy settings; hand every proxy its whole picture on change, agent start, routed server start and every 5 minutes (#508) — `orchestrator/src/proxyRoutes.ts`, migration `20261203120000_add_reverse_proxy`
-- [x] LAN-only routes by source address at the entry node, with per-node LAN ranges (private ranges by default) (#508)
-- [x] Proxy tab for the whole cluster and a Domains card on a server's Settings tab (admins, community) (#510) — `dashboard/src/pages/Proxy.tsx`, `components/ProxyCards.tsx`
-- [x] Find a node's proxy address itself (#509) — `node-agent/src/hostAddress.ts`
-- [x] Minecraft Java servers by domain, all on one port (#511) — `node-agent/src/gameRouter.ts`
-- [x] New websites, apps and Minecraft servers can be reached by a domain only, with no published port (#512)
-- [x] Publish the proxy on IPv4 only, so LAN only cannot be passed over IPv6 (#513)
-- [x] Reverse proxy row on the System page (#510)
-- [x] Give a game a free port when its standard one is outside the node's port range (#514) — `orchestrator/src/portAllocation.ts`
+### Reverse proxy — what is left after #506 and #507
 - [ ] Next: failover — a shared LAN address between entry nodes (keepalived), moved when an entry node's Traefik stops answering (#516)
 - [ ] Part B: certificates — Let's Encrypt over HTTP-01 and Cloudflare DNS-01, an encrypted store for the Cloudflare token, HTTP → HTTPS redirect (#517)
 - [ ] Later: external routes to any URL (admins), path-based routes, domains for non-admins (custom roles, delegated zones) (#518)
 - [ ] Polish: proxy networks take a subnet each from Docker's default pools (~30 with the database networks) — consider small explicit subnets (#519)
+- [ ] Later: several port ranges per node (#520; administrators naming a port outside the range is done on `feature/LS/env-editor`)
 
 ### Final Work — the MVP for the March showcase
 
@@ -494,6 +472,45 @@ Build in order: the scaffold and the client come first, everything else sits on 
 ---
 
 ## Done
+
+### `feature/LS/env-editor` — environment variables as a real editor (and what deploying Fluxer showed) merged in #530
+- [x] "Use this image" in *Add another image* reloaded the page and started the wizard over: the form sat inside the wizard's form, and a nested form's submit never reaches React 🐛 (#524) — `components/wizard/ImagePicker.tsx`
+- [x] Paste a whole image reference (`ghcr.io/org/app:tag`) into *Add another image* and the registry, image and tag fill themselves (#524) — `wizard.ts` `splitImageReference`
+- [x] Viewers see a server's variable names only, never the values 🔒 (#525) — `orchestrator/src/envVars.ts`, `withEnvFor` in `api.ts`
+- [x] Check variable names and values on create and edit (#525)
+- [x] Mark variables secret (masked in the panel); catalogue secrets and database passwords are secret from the start — migration `20261205120000_add_secret_env_keys` (#525)
+- [x] Catalogue apps: their own variables locked, extra ones allowed (#525)
+- [x] Environment changes in the activity log (names only) (#525)
+- [x] `.env` editor on the Startup tab and in the wizard: rows, *Edit as .env*, paste or import a `.env` file, *Save and restart* (#525) — `components/EnvEditor.tsx`, `envFile.ts`; the JSON textarea left Settings
+- [x] How long a server gets to shut down, per server (Docker's 10 s killed Fluxer, which asks for 130 s, mid-write) — shared `stopTimeout.ts`, the container's `StopTimeout`, Settings → *Time to shut down* (#526)
+- [x] Change an existing domain's container port and LAN only, instead of removing and adding it again (#527) — `PATCH /deployments/:id/routes/:routeId`, *Change* on the Domains card and in each row of the Proxy tab
+- [x] Domains card on a phone: the table wrapped a domain every few letters and pushed the delete button out of the card — now a list that folds onto two lines 🐛 (#527) — `components/ProxyCards.tsx`
+- [x] The "?" help bubbles opened half their width to the right and then jumped into place: the shared `pop` animation replaced their centring while it ran 🐛 (#529) — `components.css` `info-hint-pop`
+- [x] Servers table scrolled sideways at every width but ~700 px, and the page with it from 900–1280 px (its hidden "Actions" label escaped the table's scroll box): long image names cut with a title, columns dropped by width (container < 1400, limits and age < 1150, image < 860), icon-only actions on a phone 🐛 (#529) — `pages/Servers.tsx`, `.table-wrap { position: relative }`
+- [x] Administrators may use a port outside a node's range: the refusal says which ports (`code: port_outside_range`), and *Continue anyway* in the wizard, Settings and Move sends it again with `allowPortsOutsideRange`; logged per server, taken ports still refused (#528, part of #520) — `portPool.ts`, `components/PortRangeOverride.ts`
+
+### `feature/LS/reverse-proxy` — built-in reverse proxy, part A (routes; certificates are part B) merged in #506
+- [x] Run a Traefik per node from the agent, by role (entry / internal / off); no Docker socket, no API, unprivileged, read-only; routes in a watched file on a volume (#508) — `node-agent/src/proxy.ts`, `proxyRoutes.ts`, `DockerodeRuntime.applyProxy`
+- [x] Cluster-wide: entry nodes answer for every domain and forward to the server's node over its forwarding port (`PROXY_FORWARD_PORT`, entry nodes' addresses only), so a server that moves keeps its domain and DNS (#509)
+- [x] Give each routed server a network it shares with the proxy only, joined on every start (#508)
+- [x] Store routes (domain → server + container port, LAN only by default) and node proxy settings; hand every proxy its whole picture on change, agent start, routed server start and every 5 minutes (#508) — `orchestrator/src/proxyRoutes.ts`, migration `20261203120000_add_reverse_proxy`
+- [x] LAN-only routes by source address at the entry node, with per-node LAN ranges (private ranges by default) (#508)
+- [x] Proxy tab for the whole cluster and a Domains card on a server's Settings tab (admins, community) (#510) — `dashboard/src/pages/Proxy.tsx`, `components/ProxyCards.tsx`
+- [x] Find a node's proxy address itself (#509) — `node-agent/src/hostAddress.ts`
+- [x] Minecraft Java servers by domain, all on one port (#511) — `node-agent/src/gameRouter.ts`
+- [x] New websites, apps and Minecraft servers can be reached by a domain only, with no published port (#512)
+- [x] Publish the proxy on IPv4 only, so LAN only cannot be passed over IPv6 (#513)
+- [x] Reverse proxy row on the System page (#510)
+- [x] Give a game a free port when its standard one is outside the node's port range (#514) — `orchestrator/src/portAllocation.ts`
+
+### `fix/LS/port-range-kept` — a server keeps saving with a port outside a range set later merged in #507
+- [x] A port a server already holds on its node is not checked against a port range set after it took it, as `PATCH /nodes/:id/ports` promises — before, every later save of the server (its description too) was refused (#515) — `orchestrator/src/portPool.ts`
+
+### `fix/LS/panel-quick-wins` — danger zones and the Overview's recent activity (from the 2026-12-03 round) merged in #505
+- [x] Word the Overview's recent activity as events ("has crashed", not "is crashed"), timed and ordered by each server's last change rather than its creation (#501) 🐛 — `activity.ts`
+- [x] Link each server in the recent activity to its page (#502)
+- [x] Move a node's Deregister out of the header into a danger zone on its Settings tab (#503) — shared `DangerZone` component, used by Teams too
+- [x] Give a server's deletion the danger-zone layout on its Settings tab, shown only with `server.delete` (#504)
 
 ### `feature/LS/wizard-images` — images beyond the catalogue in the New Deployment wizard merged in #500
 - [x] Search Docker Hub when the image picker's catalogue has no match (#498) — `imageSearch.ts`, `GET /images/search` (community images only when asked) + `GET /images/tags`

@@ -46,8 +46,19 @@ describe('proxy router', () => {
   it('applies the whole state and answers what the proxy is doing', async () => {
     const res = await request(appWith()).put('/proxy').send({ role: 'entry', routes: [route] });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ running: true, role: 'entry', ports: { http: 80, https: 443, forward: 8480 }, routes: 1 });
-    expect(runtime.applied[0].routes).toEqual([route]);
+    // A route from an orchestrator before entry ports is one on 80 and one on 443.
+    expect(res.body).toEqual({ running: true, role: 'entry', ports: { http: 80, https: 443, forward: 8480 }, routes: 2 });
+    expect(runtime.applied[0].routes).toEqual([{ ...route, entryPort: 80, tls: false }, { ...route, entryPort: 443, tls: true }]);
+  });
+
+  it('refuses an extra entry port this node\'s proxy already uses, before anything changes', async () => {
+    const app = appWith({ http: 8081, https: 443, forward: 8480, game: 25565 });
+    const res = await request(app).put('/proxy').send({ role: 'entry', entryPorts: [8081], routes: [] });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/PROXY_HTTP_PORT/);
+    expect(runtime.applied).toHaveLength(0);
+    // An internal node opens no extra entry port, so there is nothing to clash.
+    expect((await request(app).put('/proxy').send({ role: 'internal', entryPorts: [8081], routes: [] })).status).toBe(200);
   });
 
   it('refuses a malformed request without touching Docker', async () => {
