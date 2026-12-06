@@ -221,7 +221,7 @@ recovery codes, remembered devices, reset and confirmation links, notification c
 memberships) goes in the same transaction. Answers `{ serversMoved, teamsMoved }`. In the hosted edition
 the account's billing records stay with the Billing Bridge.
 
-### `POST /users/:id/password`  *(platform administrators)*
+### `POST /users/:id/password`  *(`accounts.manage`)*
 
 Set somebody's password without knowing the old one (#226) — the community edition's answer to a
 forgotten one, since there is no mail server to assume and accounts are created by an administrator
@@ -362,12 +362,6 @@ else, and for an API token without the `admin` scope.
 - `features`: `state` is `on`, `off` or `warning` — a warning is an insecure default (`JWT_SECRET` unset,
   the built-in `INTERNAL_API_TOKEN`, plaintext FinVault events) or a feature on that should not be
   (billing test tools). `variables` are **names**; no value is ever returned.
-
-### `GET /users` · `POST /users`  *(platform administrators)*
-
-List accounts, and create one — the way people get access in the community edition. `POST` takes
-`{ email, password, displayName?, platformRole? }` and returns `201`. Both return `403` for
-non-administrators.
 
 ### `GET /eggs`
 

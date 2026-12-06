@@ -387,6 +387,8 @@ export interface CurrentUser {
   twoFactorEnabled?: boolean;
   /** Whether the address has been confirmed by a mailed link (#367). */
   emailVerified?: boolean;
+  /** Locked out by an administrator: no sign-in, API tokens or SFTP. */
+  disabled?: boolean;
   /** What this account may do to the panel (`GET /me` only) — read it with `hasPermission`. */
   permissions?: PlatformPermission[];
   /** The roles this account may create others with (`GET /me`, account managers only). */
@@ -572,6 +574,22 @@ export function listUsers(): Promise<AccountRow[]> {
  */
 export function resetUserPassword(id: string, newPassword: string): Promise<void> {
   return request(`/users/${id}/password`, { method: 'POST', body: JSON.stringify({ newPassword }) });
+}
+
+/** Change an account's role, name, address or whether it is disabled — the rank rules decide. */
+export function updateUser(
+  id: string,
+  patch: { platformRole?: PlatformRole; displayName?: string; email?: string; disabled?: boolean }
+): Promise<CurrentUser> {
+  return request(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/**
+ * Delete an account. One that owns servers or teams needs `newOwnerId` — without
+ * it the API answers 409 with `{ servers, teams }` (an `ApiError` whose `body` has them).
+ */
+export function deleteUser(id: string, newOwnerId?: string): Promise<{ serversMoved: number; teamsMoved: number }> {
+  return request(`/users/${id}`, { method: 'DELETE', body: JSON.stringify(newOwnerId ? { newOwnerId } : {}) });
 }
 
 /** Administrator-created account: the way in when self-registration is closed. */

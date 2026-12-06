@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Users } from './Users';
@@ -55,14 +55,15 @@ describe('Users', () => {
     renderUsers();
     expect(await screen.findByText('ada@example.com')).toBeInTheDocument();
     expect(screen.getByText('root@example.com')).toBeInTheDocument();
-    expect(screen.getByText('2 accounts')).toBeInTheDocument();
+    expect(within(screen.getByTestId('account-ada@example.com')).getByText('user', { selector: '.badge' })).toBeInTheDocument();
   });
 
   it('creates an account with the chosen role', async () => {
     renderUsers();
     await screen.findByText('ada@example.com');
 
-    await userEvent.type(screen.getByLabelText('Email'), 'new@example.com');
+    await userEvent.click(screen.getByRole('button', { name: 'New account' }));
+    await userEvent.type(screen.getByLabelText('Email', { selector: '#new-email' }), 'new@example.com');
     await userEvent.type(screen.getByLabelText(/initial password/i), 'first-password');
     await userEvent.click(screen.getByRole('button', { name: 'admin' }));
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
@@ -77,7 +78,7 @@ describe('Users', () => {
   });
 
   it('offers an administrator only what the rank rules let them do', async () => {
-    const admin = { ...ADMIN, platformRole: 'admin', permissions: permissionsFor('admin'), creatableRoles: ['user'] };
+    const admin = { ...ADMIN, platformRole: 'admin', permissions: permissionsFor('admin'), creatableRoles: ['observer', 'user'] };
     const rows = [
       { ...admin, allowed: ['password', 'edit'], assignableRoles: [] },
       { id: 'u3', email: 'peer@example.com', displayName: 'Peer', platformRole: 'admin', createdAt: new Date().toISOString(), allowed: [], assignableRoles: [] },
@@ -87,9 +88,13 @@ describe('Users', () => {
     );
     renderUsers();
     await screen.findByText('peer@example.com');
+    await userEvent.click(screen.getByRole('button', { name: 'New account' }));
     expect(screen.queryByRole('button', { name: 'admin' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'user' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Reset the password for peer@example.com' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'observer' })).toBeInTheDocument();
+    // Another admin's account: one plain line, nothing to open.
+    const peer = screen.getByTestId('account-peer@example.com');
+    expect(peer.tagName).not.toBe('DETAILS');
+    expect(within(peer).queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('explains a 403 rather than showing an empty list', async () => {
@@ -157,5 +162,71 @@ describe('Users', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/at least 8 characters/i);
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/password'))).toBe(false);
+  });
+
+  it('shows no form or folds to an observer, who may only look', async () => {
+    const observer = { ...ADMIN, platformRole: 'observer', permissions: permissionsFor('observer'), creatableRoles: undefined };
+    const rows = LIST.map((r) => ({ ...r, allowed: [], assignableRoles: [] }));
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve({ ok: true, status: 200, json: async () => (String(url).includes('/me') ? observer : rows) } as Response)
+    );
+    renderUsers();
+    await screen.findByText('ada@example.com');
+    expect(screen.queryByRole('button', { name: 'New account' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('changes a role and a name in one save', async () => {
+    renderUsers();
+    const row = within(await screen.findByTestId('account-ada@example.com'));
+    await userEvent.clear(row.getByLabelText('Display name'));
+    await userEvent.type(row.getByLabelText('Display name'), 'Ada Lovelace');
+    await userEvent.selectOptions(row.getByRole('combobox'), 'admin');
+    await userEvent.click(row.getByRole('button', { name: 'Save' }));
+
+    const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/users/u2') && o?.method === 'PATCH');
+    expect(JSON.parse(call![1].body as string)).toEqual({ displayName: 'Ada Lovelace', platformRole: 'admin' });
+  });
+
+  it('disables an account after a warning', async () => {
+    renderUsers();
+    const row = within(await screen.findByTestId('account-ada@example.com'));
+    await userEvent.click(row.getByRole('button', { name: 'Disable' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/servers keep running/i)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: 'Disable' }));
+
+    const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/users/u2') && o?.method === 'PATCH');
+    expect(JSON.parse(call![1].body as string)).toEqual({ disabled: true });
+  });
+
+  it('asks who gets the servers of an account that owns some, then hands them over', async () => {
+    const bob = { id: 'u4', email: 'bob@example.com', displayName: 'Bob', platformRole: 'user', createdAt: new Date().toISOString(), allowed: ['delete'], assignableRoles: [] };
+    const rows = [...LIST, bob];
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).includes('/me')) return Promise.resolve({ ok: true, status: 200, json: async () => ADMIN } as Response);
+      if (init?.method === 'DELETE') {
+        const body = JSON.parse(String(init.body));
+        return Promise.resolve(
+          body.newOwnerId
+            ? ({ ok: true, status: 200, json: async () => ({ serversMoved: 2, teamsMoved: 0 }) } as Response)
+            : ({ ok: false, status: 409, statusText: 'Conflict', json: async () => ({ error: 'choose who gets them', servers: 2, teams: 0 }) } as Response)
+        );
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => rows } as Response);
+    });
+    renderUsers();
+    const row = within(await screen.findByTestId('account-ada@example.com'));
+    await userEvent.click(row.getByRole('button', { name: 'Delete' }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+
+    expect(await row.findByText(/2 servers go to/)).toBeInTheDocument();
+    const handOver = row.getByRole('button', { name: 'Hand over and delete' });
+    expect(handOver).toBeDisabled();
+    await userEvent.selectOptions(row.getByLabelText('New owner'), 'u4');
+    await userEvent.click(handOver);
+
+    const calls = fetchMock.mock.calls.filter(([u, o]) => String(u).endsWith('/users/u2') && o?.method === 'DELETE');
+    expect(calls.map(([, o]) => JSON.parse(String(o.body)))).toEqual([{}, { newOwnerId: 'u4' }]);
   });
 });
