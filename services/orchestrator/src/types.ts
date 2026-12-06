@@ -554,6 +554,27 @@ export interface ApiTokenRecord {
   expiresAt: string | null;
 }
 
+/**
+ * A browser allowed to skip the two-factor code until `expiresAt` ("Remember
+ * this device"). Like an API token, only the secret's digest is kept.
+ */
+export interface RememberedDeviceRecord {
+  id: string;
+  userId: string;
+  secretHash: string;
+  label: string | null;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface CreateRememberedDeviceInput {
+  userId: string;
+  secretHash: string;
+  label?: string | null;
+  expiresAt: string;
+}
+
 export interface CreateApiTokenInput {
   userId: string;
   name: string;
@@ -648,6 +669,17 @@ export interface Repository {
   deleteApiToken(id: string): Promise<void>;
   /** Record that a token was used, so a list can show what is still in service. */
   touchApiToken(id: string, at: string): Promise<void>;
+
+  // ── Remembered devices — a browser that may skip the 2FA code a while ─────
+  createRememberedDevice(input: CreateRememberedDeviceInput): Promise<RememberedDeviceRecord>;
+  /** The sign-in lookup: by digest, because the secret is never stored. */
+  getRememberedDeviceByHash(secretHash: string): Promise<RememberedDeviceRecord | null>;
+  listRememberedDevices(userId: string): Promise<RememberedDeviceRecord[]>;
+  getRememberedDevice(id: string): Promise<RememberedDeviceRecord | null>;
+  deleteRememberedDevice(id: string): Promise<void>;
+  /** Forget every device of an account — the code is asked again everywhere. */
+  deleteRememberedDevicesForUser(userId: string): Promise<void>;
+  touchRememberedDevice(id: string, at: string): Promise<void>;
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
   /** Store (or clear) a TOTP secret and whether it has been confirmed. */

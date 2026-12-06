@@ -18,6 +18,8 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   SessionRecord,
   ApiTokenRecord,
   CreateApiTokenInput,
+  CreateRememberedDeviceInput,
+  RememberedDeviceRecord,
   CreateSessionInput,
   TransferOwnershipInput,
   UpdateServerConfigInput,
@@ -275,6 +277,50 @@ export class InMemoryRepository implements Repository {
   async touchSession(id: string, at: string): Promise<void> {
     const session = this.sessions.get(id);
     if (session) this.sessions.set(id, { ...session, lastSeenAt: at });
+  }
+
+  // ── Remembered devices ─────────────────────────────────────────────────────
+  private rememberedDevices = new Map<string, RememberedDeviceRecord>();
+
+  async createRememberedDevice(input: CreateRememberedDeviceInput): Promise<RememberedDeviceRecord> {
+    const device: RememberedDeviceRecord = {
+      id: randomUUID(),
+      userId: input.userId,
+      secretHash: input.secretHash,
+      label: input.label ?? null,
+      createdAt: new Date().toISOString(),
+      expiresAt: input.expiresAt,
+      lastUsedAt: null,
+    };
+    this.rememberedDevices.set(device.id, device);
+    return device;
+  }
+
+  async getRememberedDeviceByHash(secretHash: string): Promise<RememberedDeviceRecord | null> {
+    return [...this.rememberedDevices.values()].find((d) => d.secretHash === secretHash) ?? null;
+  }
+
+  async listRememberedDevices(userId: string): Promise<RememberedDeviceRecord[]> {
+    return [...this.rememberedDevices.values()]
+      .filter((d) => d.userId === userId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async getRememberedDevice(id: string): Promise<RememberedDeviceRecord | null> {
+    return this.rememberedDevices.get(id) ?? null;
+  }
+
+  async deleteRememberedDevice(id: string): Promise<void> {
+    this.rememberedDevices.delete(id);
+  }
+
+  async deleteRememberedDevicesForUser(userId: string): Promise<void> {
+    for (const [id, d] of this.rememberedDevices) if (d.userId === userId) this.rememberedDevices.delete(id);
+  }
+
+  async touchRememberedDevice(id: string, at: string): Promise<void> {
+    const device = this.rememberedDevices.get(id);
+    if (device) this.rememberedDevices.set(id, { ...device, lastUsedAt: at });
   }
 
   // ── API tokens (#228) ──────────────────────────────────────────────────────

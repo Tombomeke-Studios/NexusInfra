@@ -146,7 +146,7 @@ ended early by everything that ends a session.
 
 ```json
 // request
-{ "email": "you@example.com", "password": "…", "keepSignedIn": false }
+{ "email": "you@example.com", "password": "…", "keepSignedIn": false, "code": "123456", "rememberDevice": false }
 // 200 response
 { "token": "<jwt>" }
 ```
@@ -240,6 +240,21 @@ code or one of the recovery codes (spent on use). Without it the reply is `401 {
 — which does confirm the password was right, unavoidably, since the person has to be told to reach for
 their phone; it is only ever returned to someone who already holds it. A missing or wrong code counts
 as a failed attempt against the login limiter (#225).
+
+**Remember this device.** The `401 { totpRequired: true }` also carries `rememberDays` — how long this
+installation lets a browser skip the code (`TOTP_REMEMBER_DAYS`, 0–7; 0 means the box is not
+offered). A login with a valid TOTP code and `"rememberDevice": true` sets an httpOnly, SameSite=Strict
+cookie holding a random secret (only its digest is stored). A later login from that browser with the
+right password and **no** code passes the second factor, until the days run out — counted from when it
+was ticked, never renewed by use, and cut short when the setting is lowered. A recovery code is never
+remembered, and using one forgets every remembered device of the account. The password change, an
+administrator's or an emailed password reset, turning 2FA off and `DELETE /me/sessions` forget them all.
+
+| Method + path | Purpose |
+|---|---|
+| `GET /me/devices` | Your remembered devices still in force: `{ id, label, createdAt, expiresAt, lastUsedAt, current }` — `label` is the browser and system from its user agent, `current` marks this browser. Never the digest |
+| `DELETE /me/devices/:id` | Forget one → `204`; that browser is asked for the code at its next sign-in. Not yours → `404` |
+| `DELETE /me/devices` | Forget them all → `204` |
 
 With `REQUIRE_TOTP=true`, an un-enrolled account still signs in — the reply carries
 `mustEnrolTotp: true` — but every route except `/me`, `/me/totp*` and `/auth/logout` answers

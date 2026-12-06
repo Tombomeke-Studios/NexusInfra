@@ -136,13 +136,15 @@ describe('password reset routes', () => {
     expect((await request(app).post('/auth/password-reset/confirm').send({ token, newPassword: 'new-password-2' })).status).toBe(204);
   });
 
-  it('ends every session of the account', async () => {
+  it('ends every session of the account, and forgets its remembered devices', async () => {
     const user = await repo.getUserByEmail('ada@example.com');
     await repo.createSession({ userId: user!.id, userAgent: 'x', ipAddress: '1.2.3.4' });
+    await repo.createRememberedDevice({ userId: user!.id, secretHash: 'h', expiresAt: new Date(Date.now() + 1e6).toISOString() });
     await request(app).post('/auth/password-reset').send({ email: 'ada@example.com' });
     await settle();
     await request(app).post('/auth/password-reset/confirm').send({ token: tokenFrom(mails[0].text), newPassword: 'new-password-2' });
     expect(await repo.listSessions(user!.id)).toEqual([]);
+    expect(await repo.listRememberedDevices(user!.id)).toEqual([]);
   });
 
   it('refuses a made-up token', async () => {

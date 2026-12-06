@@ -3,6 +3,7 @@ import { DEV_VERSION, isDefaultInternalToken, type BuildInfo } from 'shared';
 import { requirePlatformAdmin } from './auth.js';
 import { finvaultFromEnv } from './config.js';
 import { parseSftpPort } from './sftp.js';
+import { rememberDaysProblem, rememberDeviceDays } from './rememberDevice.js';
 import type { NodeRecord } from './types.js';
 
 // The System page (#447): what each part of this installation runs, and which
@@ -109,6 +110,7 @@ export function featureChecklist(env: Env, hosted: boolean): FeatureReport[] {
           : 'Optional: each person decides whether to use an authenticator app.',
       variables: ['REQUIRE_TOTP'],
     },
+    rememberDeviceItem(env),
     {
       id: 'metrics-token',
       label: 'Metrics protected',
@@ -263,4 +265,21 @@ export function createSystemRouter(deps: SystemDeps): Router {
     res.json(await systemReport(deps));
   });
   return router;
+}
+
+/** "Remember this device" — on for 7 days unless `TOTP_REMEMBER_DAYS` shortens or ends it. */
+function rememberDeviceItem(env: Env): FeatureReport {
+  const days = rememberDeviceDays(env);
+  const problem = rememberDaysProblem(env);
+  return {
+    id: 'remember-device',
+    label: 'Remember a device for two-factor sign-in',
+    state: problem ? 'warning' : days > 0 ? 'on' : 'off',
+    summary: problem
+      ? `${problem}.`
+      : days > 0
+        ? `A browser that gave the code may skip it for ${days} day${days === 1 ? '' : 's'} when the box is ticked. The password is always asked.`
+        : 'Off: the two-factor code is asked at every sign-in.',
+    variables: ['TOTP_REMEMBER_DAYS'],
+  };
 }
