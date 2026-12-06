@@ -437,9 +437,9 @@ export function NewDeployment() {
     <div className="wz-choices wz-choices--3" role="group" aria-label="Type">
       {(
         [
-          ['game', 'Game server', 'Minecraft, Valheim, Palworld and more, set up for you', GLYPHS.game],
-          ['website', 'Website', 'A static or PHP site, with a database if you want one', GLYPHS.web],
           ['app', 'Application', 'A popular app, or any Docker image', GLYPHS.app],
+          ['website', 'Website', 'A static or PHP site, with a database if you want one', GLYPHS.web],
+          ['game', 'Game server', 'Minecraft, Valheim, Palworld and more, set up for you', GLYPHS.game],
         ] as const
       ).map(([k, title, sub, glyph]) => (
         <button key={k} type="button" data-ripple aria-pressed={kind === k} className={`opt opt--card wz-choice${kind === k ? ' is-active' : ''}`} onClick={() => setKind(k)}>

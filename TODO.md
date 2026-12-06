@@ -119,6 +119,7 @@ Working checklist and roadmap, grouped per branch. Conventions and the iteration
 - [x] Panel: protocol on every route line and the add form, the port always asked, the + on every domain, `TCP + UDP` as one line, conflicts said before saving — `components/ProxyCards.tsx`, `proxyView.ts`
 - [x] Proxy tab nodes as one line each (name, role, address, status), settings folded and explained behind a (?) — `pages/Proxy.tsx` (`ProxyNode`)
 - [x] Proxy tab on a phone: the add form in rows (server; port and protocol; container port and LAN only; buttons), a domain breaks only after a dot — `components/ProxyCards.tsx`, `components.css`
+- [x] New Deployment offers Application first (then Website, Game server), as in Preferences — the default type was already Application — `pages/NewDeployment.tsx`, `pages/Preferences.tsx`
 
 ### `feature/finvault-compose` — run NexusInfra beside FinVault from source
 

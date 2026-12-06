@@ -149,6 +149,13 @@ describe('NewDeployment — the wizard', () => {
     expect(dots()).toEqual(['on', '', '', '', '']);
   });
 
+  it('offers Application first, chosen, then Website and Game server', async () => {
+    renderForm();
+    const types = within(screen.getByRole('group', { name: 'Type' })).getAllByRole('button');
+    expect(types.map((b) => b.textContent)).toEqual([expect.stringMatching(/^Application/), expect.stringMatching(/^Website/), expect.stringMatching(/^Game server/)]);
+    expect(types[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('keeps the steps not shown out of reach', async () => {
     renderForm();
     // The Name field is on step 3: in the page, but hidden and inert until then.
