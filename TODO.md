@@ -448,18 +448,18 @@ Build in order: the scaffold and the client come first, everything else sits on 
 
 ---
 
-### `feature/LS/platform-roles` — platform roles, part 1 of 2 (in progress; issues at PR time)
+### `feature/LS/platform-roles` — platform roles, part 1 of 2 (PR open)
 
 Part 2 — roles an owner defines from the same permissions — is its own branch later.
 
-- [x] Code asks for a platform permission, never a role name: `platform.ts` holds the matrix, `requirePlatformPermission(p)` guards the routes, `GET /me` answers `permissions`, the panel shows admin controls by permission (`platformAccess.ts`)
-- [x] The platform role is read from the account on every request, not from the token — a change takes effect at once
-- [x] Several owners; rank rules: owners touched only by themselves (step down, never the last owner), admins only by an owner, nobody disables or deletes themselves; `GET /users` answers what the caller may do per row
-- [x] Change an account's name, address and role (`PATCH /users/:id`); a new address carries its shares, invitations and email channels
-- [x] Disable and enable an account: sign-in, API tokens and SFTP refused, sessions ended, servers keep running — migration `20261207120000_add_user_disabled`
-- [x] Delete an account, its servers and teams handed to an owner picked first (`DELETE /users/:id`, 409 says what it holds)
-- [x] Observer role: sees nodes, accounts and every server's status, stats, logs and settings — never env values, files, console or terminal; creates and owns nothing
-- [x] Accounts page: one line per account (name, address, badges), folded settings — name, address, role, reset password, disable, delete with handover in a danger zone; *New account* behind a button — `dashboard/src/pages/Users.tsx`
+- [x] Code asks for a platform permission, never a role name: `platform.ts` holds the matrix, `requirePlatformPermission(p)` guards the routes, `GET /me` answers `permissions`, the panel shows admin controls by permission (`platformAccess.ts`) (#545)
+- [x] The platform role is read from the account on every request, not from the token — a change takes effect at once (#545)
+- [x] Several owners; rank rules: owners touched only by themselves (step down, never the last owner), admins only by an owner, nobody disables or deletes themselves; `GET /users` answers what the caller may do per row (#546)
+- [x] Change an account's name, address and role (`PATCH /users/:id`); a new address carries its shares, invitations and email channels (#547)
+- [x] Disable and enable an account: sign-in, API tokens and SFTP refused, sessions ended, servers keep running — migration `20261207120000_add_user_disabled` (#547)
+- [x] Delete an account, its servers and teams handed to an owner picked first (`DELETE /users/:id`, 409 says what it holds) (#547)
+- [x] Observer role: sees nodes, accounts and every server's status, stats, logs and settings — never env values, files, console or terminal; creates and owns nothing (#548)
+- [x] Accounts page: one line per account (name, address, badges), folded settings — name, address, role, reset password, disable, delete with handover in a danger zone; *New account* behind a button (#549) — `dashboard/src/pages/Users.tsx`
 
 ## Done
 
