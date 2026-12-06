@@ -76,7 +76,10 @@ the deployment, and commands the Node Agent to start the container. `GET /health
 liveness shape. All responses are JSON.
 
 > Auth: every route below requires a Bearer token from `POST /auth/login`; requests without a valid
-> token get `401`. Identity is local to the panel (#174) — see [security.md](security.md). The
+> token get `401`. A `401` that means the sign-in is over — no token, an expired or invalid one, or a
+> session that was ended — carries `code: "session_expired"`; the panel sends the person to its login
+> page on that, and only on that (a wrong password on a form is a `401` without it). An API token's
+> refusal does not carry it. Identity is local to the panel (#174) — see [security.md](security.md). The
 > FinVault-issued JWT validated at the API Gateway remains the long-term direction (#20/#17).
 >
 > **Authorization (#175):** every `/deployments/:id/*` route also requires a sufficient role on that

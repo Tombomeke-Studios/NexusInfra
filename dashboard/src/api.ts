@@ -1,3 +1,4 @@
+import { endExpiredSession } from './session';
 // Typed client for the Orchestrator HTTP API (:9200). In dev the base URL is
 // `/api`, which Vite proxies to the Orchestrator (see vite.config.ts); override
 // with VITE_ORCHESTRATOR_URL for other setups. The JWT (set by the login page)
@@ -317,6 +318,27 @@ export class ApiError extends Error {
   }
 }
 
+/** The server's mark on a 401 that means this sign-in is over (orchestrator `auth.ts`). */
+export const SESSION_EXPIRED = 'session_expired';
+
+/**
+ * A 401 that says the sign-in is over goes to the login page — but only when this
+ * request carried a session (a wrong password on a form is a 401 too, without the
+ * mark). `body` is the error body when the caller already read it.
+ */
+async function endIfSessionExpired(res: Response, token: string | null, body?: unknown): Promise<void> {
+  if (res.status !== 401 || !token) return;
+  let parsed = body;
+  if (parsed === undefined) {
+    try {
+      parsed = await res.json();
+    } catch {
+      parsed = null;
+    }
+  }
+  if ((parsed as { code?: unknown } | null)?.code === SESSION_EXPIRED) endExpiredSession();
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const res = await fetch(`${BASE}${path}`, {
@@ -337,6 +359,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // non-JSON error body; keep the status text
     }
+    await endIfSessionExpired(res, token, parsed);
     throw new ApiError(res.status, message, parsed);
   }
 
@@ -1296,7 +1319,10 @@ async function streamSse(path: string, onData: (data: string) => void, signal: A
     headers: token ? { authorization: `Bearer ${token}` } : {},
     signal,
   });
-  if (!res.ok || !res.body) throw new ApiError(res.status, 'stream unavailable');
+  if (!res.ok || !res.body) {
+    await endIfSessionExpired(res, token);
+    throw new ApiError(res.status, 'stream unavailable');
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
@@ -1354,12 +1380,14 @@ export async function uploadFile(id: string, path: string, file: Blob): Promise<
   });
   if (!res.ok) {
     let message = res.statusText;
+    let body: { error?: string } | null = null;
     try {
-      const body = (await res.json()) as { error?: string };
+      body = (await res.json()) as { error?: string };
       if (body?.error) message = body.error;
     } catch {
       // non-JSON error body; keep the status text
     }
+    await endIfSessionExpired(res, token, body);
     throw new ApiError(res.status, message);
   }
 }
@@ -1444,6 +1472,7 @@ export async function downloadBackup(id: string, backupId: string): Promise<{ bl
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    await endIfSessionExpired(res, token, body);
     throw new ApiError(res.status, body?.error ?? res.statusText, body);
   }
   const disposition = res.headers.get('content-disposition') ?? '';

@@ -195,4 +195,42 @@ describe('api client', () => {
     });
     expect(ApiError).toBeDefined();
   });
+
+  describe('a sign-in that is over (session_expired)', () => {
+    const assign = vi.fn();
+    beforeEach(() => {
+      assign.mockReset();
+      vi.stubGlobal('location', { ...window.location, pathname: '/servers/abc', search: '?tab=files', assign });
+    });
+
+    it('forgets the token and opens the login page, coming back here after', async () => {
+      localStorage.setItem(TOKEN_KEY, 'tok-old');
+      fetchMock.mockResolvedValue(jsonResponse({ error: 'this session has ended; sign in again', code: 'session_expired' }, 401));
+
+      await expect(listDeployments()).rejects.toMatchObject({ status: 401 });
+      expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(assign).toHaveBeenCalledWith('/login?expired=1&next=%2Fservers%2Fabc%3Ftab%3Dfiles');
+    });
+
+    it('does the same for a stream', async () => {
+      localStorage.setItem(TOKEN_KEY, 'tok-old');
+      fetchMock.mockResolvedValue(jsonResponse({ code: 'session_expired' }, 401));
+      await expect(streamLogs('d1', () => {}, new AbortController().signal)).rejects.toMatchObject({ status: 401 });
+      expect(assign).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the session on any other 401, such as a wrong password on a form', async () => {
+      localStorage.setItem(TOKEN_KEY, 'tok-live');
+      fetchMock.mockResolvedValue(jsonResponse({ error: 'that is not your password' }, 401));
+      await expect(listDeployments()).rejects.toMatchObject({ status: 401 });
+      expect(localStorage.getItem(TOKEN_KEY)).toBe('tok-live');
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it('leaves a failed sign-in alone (no session was sent)', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ error: 'invalid credentials', code: 'session_expired' }, 401));
+      await expect(login('a@b.c', 'x')).rejects.toMatchObject({ status: 401 });
+      expect(assign).not.toHaveBeenCalled();
+    });
+  });
 });

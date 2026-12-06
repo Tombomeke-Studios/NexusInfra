@@ -9,12 +9,13 @@ import { EditionProvider } from '../edition';
 
 // The login flow is driven against a mocked fetch: submitting stores the token
 // and navigates into the app; a failed login surfaces the error.
-function renderLogin(mode: 'sign-in' | 'register' = 'sign-in') {
+function renderLogin(mode: 'sign-in' | 'register' = 'sign-in', at = '/login') {
   return render(
-    <MemoryRouter initialEntries={['/login']}>
+    <MemoryRouter initialEntries={[at]}>
       <Routes>
         <Route path="/login" element={<Login mode={mode} />} />
         <Route path="/" element={<div>Overview page</div>} />
+        <Route path="/proxy" element={<div>Proxy page</div>} />
       </Routes>
     </MemoryRouter>
   );
@@ -44,6 +45,24 @@ describe('Login', () => {
 
     expect(await screen.findByText('Overview page')).toBeInTheDocument();
     expect(getToken()).toBe('tok-xyz');
+  });
+
+  it('says an expired session is why, and goes back to where it was', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin('sign-in', '/login?expired=1&next=%2Fproxy');
+    expect(screen.getByRole('status')).toHaveTextContent('Your session has expired');
+
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('Proxy page')).toBeInTheDocument();
+  });
+
+  it('never returns to an address off the panel', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin('sign-in', '/login?next=%2F%2Fevil.example');
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('Overview page')).toBeInTheDocument();
   });
 
   it('signs in with the email the user typed', async () => {

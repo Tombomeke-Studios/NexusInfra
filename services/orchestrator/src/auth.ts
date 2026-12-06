@@ -40,6 +40,14 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 const TOTP_ISSUER = 'NexusInfra';
 const TOKEN_TTL = '12h';
 
+/**
+ * The `code` on a 401 that means "this sign-in is over" — expired, signed out
+ * or never there. The panel sends the person to the login page on it, and only
+ * on it: a wrong password on a form also answers 401, and that must not sign
+ * anyone out. An API token's refusal does not carry it; a script has no login page.
+ */
+export const SESSION_EXPIRED = 'session_expired';
+
 /** Who a request is running as. `platformRole` is panel-wide standing. */
 export interface Principal {
   id: string;
@@ -121,7 +129,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   const header = req.headers.authorization;
   const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null;
   if (!token) {
-    res.status(401).json({ error: 'missing bearer token' });
+    res.status(401).json({ error: 'missing bearer token', code: SESSION_EXPIRED });
     return;
   }
   try {
@@ -131,7 +139,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     authed.userId = principal.id; // compatibility alias for existing handlers
     next();
   } catch {
-    res.status(401).json({ error: 'invalid or expired token' });
+    res.status(401).json({ error: 'invalid or expired token', code: SESSION_EXPIRED });
   }
 }
 
@@ -182,7 +190,7 @@ export function createRequireAuth(deps: { repo: Repository }) {
     const header = req.headers.authorization;
     const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null;
     if (!token) {
-      res.status(401).json({ error: 'missing bearer token' });
+      res.status(401).json({ error: 'missing bearer token', code: SESSION_EXPIRED });
       return;
     }
 
@@ -205,7 +213,10 @@ export function createRequireAuth(deps: { repo: Repository }) {
     // does not create them. Either way it cannot be revoked, so it is not honoured.
     const check = await checkSessionToken(deps.repo, token);
     if (!check.ok) {
-      res.status(401).json({ error: check.reason === 'ended' ? 'this session has ended; sign in again' : 'invalid or expired token' });
+      res.status(401).json({
+        error: check.reason === 'ended' ? 'this session has ended; sign in again' : 'invalid or expired token',
+        code: SESSION_EXPIRED,
+      });
       return;
     }
     const { principal, session } = check;

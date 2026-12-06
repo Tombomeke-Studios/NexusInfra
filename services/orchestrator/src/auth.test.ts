@@ -142,6 +142,21 @@ describe('sessions', () => {
     // Immediately, not whenever the token happened to expire.
     const after = await request(app).get('/protected').set('authorization', `Bearer ${token}`);
     expect(after.status).toBe(401);
+    // Marked, so the panel can send the person to the login page.
+    expect(after.body.code).toBe('session_expired');
+  });
+
+  it('marks an expired or missing sign-in, but not a wrong password', async () => {
+    expect((await request(app).get('/protected')).body.code).toBe('session_expired');
+    expect((await request(app).get('/protected').set('authorization', 'Bearer not-a-jwt')).body.code).toBe('session_expired');
+
+    // A wrong password on a form is a 401 too, and must not sign anyone out.
+    const token = await signIn();
+    const wrong = await request(app).delete('/me/totp').set('authorization', `Bearer ${token}`).send({ password: 'nope' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.code).toBeUndefined();
+    const badLogin = await request(app).post('/auth/login').send({ email: 'admin@local', password: 'nope' });
+    expect(badLogin.body.code).toBeUndefined();
   });
 
   it('refuses a token that names no session at all', async () => {

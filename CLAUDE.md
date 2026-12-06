@@ -388,7 +388,7 @@ is the migrations directory.
 | Path | Contents |
 |---|---|
 | `src/api.ts` | Typed Orchestrator client (login, nodes, deployments, create, stop); attaches the JWT; `ApiError` on non-2xx |
-| `src/session.ts` | Token get/set/clear + `isAuthenticated` (single place that touches the token in localStorage) |
+| `src/session.ts` | Token get/set/clear + `isAuthenticated` (single place that touches the token in localStorage; an expired token — its `exp`, decoded, never verified — counts as signed out). `endExpiredSession`: the API client calls it on a 401 with `code: 'session_expired'` (`SESSION_EXPIRED` in `orchestrator/src/auth.ts`), clears the token and opens `/login?expired=1&next=…`; `safeNext` keeps the return path on the panel. `RequireAuth` also moves an open tab there when its token runs out |
 | `src/edition.tsx` | `EditionProvider` + `useEdition()` — reads `GET /config`, exposes `edition`/`isHosted` so billing UI renders only in hosted |
 | `src/buildEdition.ts` | `BILLING_INCLUDED` — a **compile-time** constant (`__BUILD_EDITION__`, set in vite.config.ts). Distinct from `useEdition()`: this answers "is the code in the bundle?", that answers "is the server hosted?" (#190) |
 | `editionStubs.ts` | The hosted-only modules a community build swaps for a stub, and `stubPattern` — the alias matches the import **as written**, never a resolved path (#393). `vite.config.ts` builds its aliases from it; `src/editionStubs.test.ts` proves every import of a listed module is caught |

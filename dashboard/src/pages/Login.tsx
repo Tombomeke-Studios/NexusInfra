@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, login, register, requestPasswordReset } from '../api';
-import { setToken } from '../session';
+import { safeNext, setToken } from '../session';
 import { useEdition } from '../edition';
 import { IconHexagon } from '../components/Icons';
 import { ThemeToggle } from '../components/ThemeToggle';
@@ -20,6 +20,11 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
+  // Sent here because the session ran out (`RequireAuth`, or the API client on a
+  // `session_expired` 401): say so, and go back to where they were afterwards.
+  const [params] = useSearchParams();
+  const expired = params.get('expired') === '1';
+  const next = safeNext(params.get('next'));
   const { isHosted, passwordResetByEmail } = useEdition();
   // "Forgot your password?" (#344): a link by email where the installation can
   // send one, otherwise who to ask — never a dead end.
@@ -46,7 +51,7 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
     try {
       const { token } = registering ? await register(email, password) : await login(email, password, code || undefined);
       setToken(token);
-      navigate('/', { replace: true });
+      navigate(registering ? '/' : next, { replace: true });
     } catch (err) {
       // The server says a code is needed only once the password is right (#229),
       // so this is the moment to ask for one rather than showing the field to
@@ -90,6 +95,12 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
 
             <h1 style={{ fontSize: '1.4rem' }}>{registering ? 'Create your account' : 'Sign in'}</h1>
             <p style={{ color: 'var(--color-text-muted)', margin: '4px 0 22px' }}>Server management panel</p>
+
+            {expired && !registering && !error && (
+              <p role="status" className="alert alert--warning" style={{ marginBottom: 'var(--space-4)' }}>
+                Your session has expired — sign in again.
+              </p>
+            )}
 
             <form onSubmit={onSubmit}>
               <label className="field">
