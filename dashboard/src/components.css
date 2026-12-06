@@ -763,6 +763,20 @@ input[type='range']::-moz-range-thumb {
   transition: width var(--transition);
 }
 
+/* A checkbox with its label on one line, under a form's fields (the login page). */
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--space-4);
+  font-size: 0.86rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.check-line input {
+  margin: 0;
+}
+
 /* ── Alerts ─────────────────────────────────────────────────────────────── */
 .alert {
   padding: var(--space-3) var(--space-4);

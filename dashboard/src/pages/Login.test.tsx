@@ -65,6 +65,20 @@ describe('Login', () => {
     expect(await screen.findByText('Overview page')).toBeInTheDocument();
   });
 
+  it('asks for a 7-day session only when "Keep me signed in" is ticked', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin();
+    await fillCredentials();
+    const box = screen.getByRole('checkbox', { name: 'Keep me signed in for 7 days' });
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await screen.findByText('Overview page');
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ keepSignedIn: true });
+  });
+
   it('signs in with the email the user typed', async () => {
     fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
     renderLogin();

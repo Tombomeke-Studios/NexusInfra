@@ -39,6 +39,12 @@ const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
 /** What an authenticator app shows above the code. */
 const TOTP_ISSUER = 'NexusInfra';
 const TOKEN_TTL = '12h';
+/**
+ * A sign-in with "Keep me signed in" ticked. Fixed from the moment of signing in,
+ * never renewed by use; ended early by everything that ends a session (sign out,
+ * a password change, "sign out everywhere").
+ */
+const KEEP_SIGNED_IN_TTL = '7d';
 
 /**
  * The `code` on a 401 that means "this sign-in is over" — expired, signed out
@@ -78,6 +84,12 @@ export interface Principal {
    * minted before the code was ever asked for. Enrolment issues a fresh one.
    */
   mfa?: boolean;
+  /**
+   * The person ticked "Keep me signed in": the token lasts `KEEP_SIGNED_IN_TTL`
+   * instead of `TOKEN_TTL`. Carried on the token so a token issued again within
+   * the same session (2FA enrolment) keeps the length that was chosen.
+   */
+  keepSignedIn?: boolean;
 }
 
 /** Pluggable credential check — LocalAuthProvider today, FinVault later (#17). */
@@ -97,21 +109,28 @@ export function createLocalAuthProvider(users: UserService): AuthProvider {
 
 export function signToken(principal: Principal): string {
   return jwt.sign(
-    { sub: principal.id, role: principal.platformRole, sid: principal.sessionId, mfa: principal.mfa === true },
+    {
+      sub: principal.id,
+      role: principal.platformRole,
+      sid: principal.sessionId,
+      mfa: principal.mfa === true,
+      ...(principal.keepSignedIn ? { ksi: true } : {}),
+    },
     JWT_SECRET,
-    { expiresIn: TOKEN_TTL }
+    { expiresIn: principal.keepSignedIn ? KEEP_SIGNED_IN_TTL : TOKEN_TTL }
   );
 }
 
 /** Decode and validate a token into its Principal; throws when it isn't valid. */
 export function verifyToken(token: string): Principal {
-  const decoded = jwt.verify(token, JWT_SECRET) as { sub?: string; role?: string; sid?: string; mfa?: boolean };
+  const decoded = jwt.verify(token, JWT_SECRET) as { sub?: string; role?: string; sid?: string; mfa?: boolean; ksi?: boolean };
   if (!decoded.sub) throw new Error('token missing subject');
   return {
     id: decoded.sub,
     platformRole: isPlatformRole(decoded.role) ? decoded.role : 'user',
     sessionId: decoded.sid,
     mfa: decoded.mfa === true,
+    ...(decoded.ksi === true ? { keepSignedIn: true } : {}),
   };
 }
 
@@ -435,7 +454,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       ipAddress: req.ip ?? null,
     });
     return res.json({
-      token: signToken({ ...principal, sessionId: session.id, mfa }),
+      token: signToken({ ...principal, sessionId: session.id, mfa, keepSignedIn: req.body?.keepSignedIn === true }),
       // The panel needs to know to send the person to enrolment before anything
       // else will answer (#229).
       ...(isTotpRequired() && !mfa ? { mustEnrolTotp: true } : {}),
@@ -585,7 +604,13 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
 
     return res.status(201).json({
       recoveryCodes,
-      token: signToken({ id: user.id, platformRole: principal.platformRole, sessionId: principal.sessionId, mfa: true }),
+      token: signToken({
+        id: user.id,
+        platformRole: principal.platformRole,
+        sessionId: principal.sessionId,
+        mfa: true,
+        keepSignedIn: principal.keepSignedIn,
+      }),
     });
   });
 

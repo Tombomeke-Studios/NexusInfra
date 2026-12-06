@@ -17,6 +17,7 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
   // Only after the password has been accepted; see onSubmit (#229).
   const [needsCode, setNeedsCode] = useState(false);
   const [code, setCode] = useState('');
+  const [keepSignedIn, setKeepSignedIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
@@ -49,7 +50,7 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
     setBusy(true);
     setError(null);
     try {
-      const { token } = registering ? await register(email, password) : await login(email, password, code || undefined);
+      const { token } = registering ? await register(email, password) : await login(email, password, code || undefined, { keepSignedIn });
       setToken(token);
       navigate(registering ? '/' : next, { replace: true });
     } catch (err) {
@@ -136,6 +137,13 @@ export function Login({ mode = 'sign-in' }: { mode?: 'sign-in' | 'register' }) {
                   </button>
                 </span>
               </label>
+
+              {!registering && (
+                <label className="check-line">
+                  <input type="checkbox" checked={keepSignedIn} onChange={(e) => setKeepSignedIn(e.target.checked)} />
+                  Keep me signed in for 7 days
+                </label>
+              )}
 
               {needsCode && !registering && (
                 <label className="field" style={{ display: 'block' }}>

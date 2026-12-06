@@ -160,6 +160,13 @@ way in uses it — the HTTP middleware and the terminal's WebSocket handshake. T
 verify only the signature, so a session that had been signed out, ended from another device, or
 cleared by a password change could still open a **root shell** until its token expired.
 
+**How long a session lasts.** 12 hours, or 7 days when "Keep me signed in" is ticked at sign-in. The
+length is fixed when the token is issued — use does not extend it — and the choice rides on the token,
+so the fresh token 2FA enrolment hands back keeps it. A longer session is no harder to end: signing
+out, a password change or reset, and "sign out everywhere" end it at once, as they end any other.
+When a session is over, the API's `401` carries `code: "session_expired"` and the panel goes to its
+login page; a wrong password on a form is a `401` without it and signs nobody out.
+
 ### Password reset by email (#344)
 
 The other half of #226: somebody who forgot their password can have a link mailed to them, where the

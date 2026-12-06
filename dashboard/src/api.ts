@@ -395,8 +395,22 @@ export interface CurrentUser {
  * the server tells them apart and asking someone which kind they are holding is
  * a question about our implementation, not theirs.
  */
-export function login(email: string, password: string, code?: string): Promise<{ token: string; mustEnrolTotp?: boolean }> {
-  return request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, ...(code ? { code } : {}) }) });
+/** What the person ticked on the login page. Each is sent only when ticked. */
+export interface LoginOptions {
+  /** A 7-day session instead of 12 hours. */
+  keepSignedIn?: boolean;
+}
+
+export function login(
+  email: string,
+  password: string,
+  code?: string,
+  options: LoginOptions = {}
+): Promise<{ token: string; mustEnrolTotp?: boolean }> {
+  return request('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password, ...(code ? { code } : {}), ...(options.keepSignedIn ? { keepSignedIn: true } : {}) }),
+  });
 }
 
 // ── Two-factor authentication (#229) ────────────────────────────────────────

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import jwt from 'jsonwebtoken';
 import { InMemoryRepository } from './repository.js';
 import { createUserService, type UserService } from './users.js';
 import {
@@ -144,6 +145,21 @@ describe('sessions', () => {
     expect(after.status).toBe(401);
     // Marked, so the panel can send the person to the login page.
     expect(after.body.code).toBe('session_expired');
+  });
+
+  /** How long a token lasts, in hours, from its own claims. */
+  const lifetimeHours = (token: string) => {
+    const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
+    return (exp - iat) / 3600;
+  };
+
+  it('lasts 12 hours, or 7 days with "Keep me signed in"', async () => {
+    expect(lifetimeHours(await signIn())).toBe(12);
+    const kept = (await request(app).post('/auth/login').send({ email: 'admin@local', password: 'admin123!', keepSignedIn: true })).body.token;
+    expect(lifetimeHours(kept)).toBe(7 * 24);
+    // Still a session like any other: signing out ends it at once.
+    await request(app).post('/auth/logout').set('authorization', `Bearer ${kept}`).expect(204);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${kept}`)).status).toBe(401);
   });
 
   it('marks an expired or missing sign-in, but not a wrong password', async () => {
@@ -756,6 +772,13 @@ describe('two-factor authentication', () => {
 
   afterEach(() => {
     delete process.env.REQUIRE_TOTP;
+  });
+
+  it('keeps the chosen session length when enrolment issues a new token', async () => {
+    const kept = await signIn({ keepSignedIn: true });
+    const { verified } = await enrol(kept);
+    const { iat, exp } = jwt.decode(verified.body.token) as { iat: number; exp: number };
+    expect((exp - iat) / 3600).toBe(7 * 24);
   });
 
   it('is off until someone turns it on', async () => {

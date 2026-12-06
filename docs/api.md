@@ -140,11 +140,13 @@ account objects carry `emailVerified`.
 
 ### `POST /auth/login`  *(public)*
 
-Exchange account credentials for a signed JWT (12h TTL, signed with `JWT_SECRET`).
+Exchange account credentials for a signed JWT (12h TTL, signed with `JWT_SECRET`). With
+`"keepSignedIn": true` the token lasts 7 days instead — fixed from sign-in, never renewed by use, and
+ended early by everything that ends a session.
 
 ```json
 // request
-{ "email": "you@example.com", "password": "…" }
+{ "email": "you@example.com", "password": "…", "keepSignedIn": false }
 // 200 response
 { "token": "<jwt>" }
 ```
