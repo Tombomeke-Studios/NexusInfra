@@ -285,8 +285,15 @@ export function NewDeployment() {
         // The server exists by now, so a domain that fails is said and finished
         // on its own page; creating again would make a second server.
         try {
-          const r = await addServerRoute(created.id, { domain, containerPort: domainPort, lanOnly });
-          const problem = syncProblem(r.sync);
+          // A Minecraft server on the game router's port; a website on :80 HTTP and :443 HTTPS.
+          const entries = minecraft
+            ? [{ entryPort: 25565, protocol: 'minecraft' as const }]
+            : [
+                { entryPort: 80, protocol: 'http' as const },
+                { entryPort: 443, protocol: 'https' as const },
+              ];
+          let problem: string | null = null;
+          for (const e of entries) problem = syncProblem((await addServerRoute(created.id, { domain, containerPort: domainPort, lanOnly, ...e })).sync) ?? problem;
           if (problem) toast(problem, 'error', 'Domains');
         } catch (err) {
           toast(`${name} was made, but not its domain: ${err instanceof Error ? err.message : 'unknown error'}. Add one on its Settings tab, to port ${domainPort}.`, 'error', 'Domains');
@@ -321,8 +328,10 @@ export function NewDeployment() {
         const wanted = normalizeDomain(domain);
         if (!wanted) return 'Give it a domain, or choose a port instead.';
         if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(wanted)) return 'A domain looks like shop.example.com.';
-        const taken = proxy!.routes.find((r) => r.domain === wanted);
-        if (taken) return `${wanted} already goes to ${taken.serverName ?? 'another server'}.`;
+        // The ports it would take: :25565 for Minecraft, :80 and :443 for a website.
+        const ports = minecraft ? [25565] : [80, 443];
+        const taken = proxy!.routes.find((r) => r.domain === wanted && ports.includes(r.entryPort));
+        if (taken) return `${wanted} already goes to ${taken.serverName ?? 'another server'} on :${taken.entryPort}.`;
       } else if (entry) {
         const problem = hostPortProblem(hostPort);
         if (problem) return problem;

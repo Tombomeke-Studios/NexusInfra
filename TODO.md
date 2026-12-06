@@ -113,7 +113,10 @@ Working checklist and roadmap, grouped per branch. Conventions and the iteration
 - [x] The ports beside 80 and 443 are worked out from the routes (at most 20) and opened on every entry node; a port no route used yet is refused when the forwarding or game port or anything on an entry node holds it — `extraEntryPorts`, `newPortProblem`, `entryPortBusy`
 - [x] Agent: a router per route with its own TLS, mixed HTTP and HTTPS on one entry point, extra ports published on entry nodes only, and forwarding carries the entry port (`X-Nexusinfra-Entry`, set by the entry node, stripped by the internal node); a route from an older orchestrator is read as :80 HTTP + :443 HTTPS — `node-agent/src/proxy.ts`
 - [x] Proxy tab and a server's Domains card: adding a domain asks its name only; domains folded to their name, open one line per route (server, entry port and protocol, container port, LAN only) sorted by server, a **+** beside the name for another entry port, each line changed in place or removed; the Proxy tab filters by server — `components/ProxyCards.tsx` (`DomainGroups`), `pages/Proxy.tsx`, `proxyView.ts`
-- [ ] Later: raw TCP/UDP forwarding on an entry port (no Host header to route by — out of scope here)
+- [x] Every route has a protocol — HTTP, HTTPS, Minecraft, TCP or UDP — so one name carries a website and game servers side by side (80 HTTP, 443 HTTPS, 25565 Minecraft fixed; any other port says); migration `20261206180000_add_proxy_route_protocol` (`tls` → `protocol`, Minecraft routes onto :25565); `routeConflict` replaces the whole-name rule — `orchestrator/src/proxyRoutes.ts` 🐛 the + was missing on a Minecraft domain
+- [x] Raw TCP and UDP forwarding: a TCP/UDP port goes to one server for every name (refused when taken), TCP and UDP may share a number, UDP is never LAN only; Traefik `t<port>`/`u<port>` routers, another node's server at the host port it publishes — `node-agent/src/proxy.ts`
+- [x] The game router listens on every Minecraft entry port, not only 25565 — `node-agent/src/gameRouter.ts` (`gameListenPorts`)
+- [x] Panel: protocol on every route line and the add form, the port always asked, the + on every domain, `TCP + UDP` as one line, conflicts said before saving — `components/ProxyCards.tsx`, `proxyView.ts`
 
 ### `feature/finvault-compose` — run NexusInfra beside FinVault from source
 

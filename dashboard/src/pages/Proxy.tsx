@@ -98,9 +98,14 @@ export function Proxy() {
 
           <h2 style={{ fontSize: '1.05rem', margin: '26px 0 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
             Domains
-            {dns && <InfoHint label="Where to point DNS" text={`Point your domains' DNS — and your router's ports ${routerPortsText(data.entryPorts)} — at ${dns}.`} />}
+            {dns && (
+              <InfoHint
+                label="Where to point DNS"
+                text={`Point your domains' DNS — and your router's ports ${routerPortsText(data.entryPorts, data.routes.some((r) => r.protocol === 'minecraft'))} — at ${dns}.`}
+              />
+            )}
           </h2>
-          <DomainList routes={data.routes} entryPorts={data.entryPorts ?? []} onChanged={() => void load()} />
+          <DomainList routes={data.routes} onChanged={() => void load()} />
         </>
       )}
     </div>
@@ -252,7 +257,7 @@ export function ProxyNode({ node, onChanged }: { node: ProxyOverviewNode; onChan
 }
 
 /** Every domain in the cluster, folded to its name; open, where each of its entry ports goes, with a + for another. */
-function DomainList({ routes, entryPorts, onChanged }: { routes: ProxyOverviewRoute[]; entryPorts: number[]; onChanged: () => void }) {
+function DomainList({ routes, onChanged }: { routes: ProxyOverviewRoute[]; onChanged: () => void }) {
   const [servers, setServers] = useState<DeploymentView[] | null>(null);
   const [more, setMore] = useState(false);
 
@@ -266,16 +271,9 @@ function DomainList({ routes, entryPorts, onChanged }: { routes: ProxyOverviewRo
       .catch(() => setServers([]));
   }, []);
 
-  const types = new Map((servers ?? []).map((s) => [s.id, s.type]));
   return (
     <div className="card" style={{ padding: '14px 18px' }}>
-      <DomainGroups
-        routes={routes}
-        portsInUse={entryPorts}
-        servers={servers ?? []}
-        isGame={(id, port) => types.get(id) === 'minecraft-java' && port === 25565}
-        onChanged={onChanged}
-      />
+      <DomainGroups routes={routes} servers={servers ?? []} onChanged={onChanged} />
       {routes.length === 0 && (
         <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.84rem' }}>
           No domains yet.

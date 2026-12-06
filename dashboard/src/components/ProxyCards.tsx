@@ -10,23 +10,31 @@ import {
   updateServerRoute,
   type DeploymentDetail,
   type ProxyRoute,
+  type RouteProtocol,
   type ServerRoutes,
 } from '../api';
 import { useEdition } from '../edition';
 import {
+  PROTOCOL_CHOICES,
+  PROTOCOL_LABELS,
+  canBeLanOnly,
+  containerPortsOf,
   dnsTargets,
   entryPortProblem,
   entryPortUrl,
   entryText,
-  fixedTls,
+  fixedProtocol,
   groupByDomain,
+  isNameRouted,
   normalizeDomain,
+  opensNewPort,
   portsAroundProxy,
-  portsTaken,
   routeLabel,
+  routeLines,
   suggestEntryPort,
   syncProblem,
-  tcpContainerPorts,
+  type ProtocolChoice,
+  type RouteLine,
 } from '../proxyView';
 import { InfoHint } from './InfoHint';
 import { IconPencil, IconPlus } from './Icons';
@@ -55,7 +63,7 @@ export function useProxyAdmin(): boolean {
 const cardStyle = { padding: '20px 22px', marginBottom: 18 } as const;
 const OPEN_WARNING = 'Anyone who can reach an entry node can open it — from the internet too, if a router forwards its ports.';
 
-/** The TCP ports a server's container listens on, as suggestions for a container port. */
+/** The ports a server's container listens on, as suggestions for a container port. */
 export function useServerPorts(serverId: string): number[] {
   const [ports, setPorts] = useState<number[]>([]);
   useEffect(() => {
@@ -64,7 +72,7 @@ export function useServerPorts(serverId: string): number[] {
     let live = true;
     void getDeployment(serverId)
       .then((d) => {
-        if (live) setPorts(tcpContainerPorts(d.ports));
+        if (live) setPorts(containerPortsOf(d.ports));
       })
       .catch(() => undefined);
     return () => {
@@ -76,71 +84,32 @@ export function useServerPorts(serverId: string): number[] {
 
 /** A route as the lists show it: the Proxy tab adds where it runs and which entry nodes answer. */
 export type RouteRow = ProxyRoute & {
-  game?: boolean;
   serverName?: string | null;
   node?: { id: string; name: string } | null;
   entryNodeIds?: string[];
   problem?: string | null;
 };
 
-/** An entry port and what it speaks, on one line: 80 is HTTP and 443 HTTPS, any other port either. */
-function EntryFields({ domain, port, tls, onChange, autoFocus }: { domain: string; port: string; tls: boolean; onChange: (port: string, tls: boolean) => void; autoFocus?: boolean }) {
-  const fixed = fixedTls(Number(port));
-  return (
-    <span className="route__entry">
-      <span className="subtle">:</span>
-      <input
-        className="input mono route__num"
-        type="number"
-        min={1}
-        max={65535}
-        value={port}
-        placeholder="port"
-        aria-label={`Entry port of ${domain}`}
-        autoFocus={autoFocus}
-        onChange={(e) => onChange(e.target.value, fixedTls(Number(e.target.value)) ?? tls)}
-      />
-      <select
-        className="input route__proto"
-        value={(fixed ?? tls) ? 'https' : 'http'}
-        disabled={fixed !== null}
-        title={fixed !== null ? `Port ${port} always speaks ${fixed ? 'HTTPS' : 'HTTP'}` : undefined}
-        aria-label={`Protocol of ${domain}`}
-        onChange={(e) => onChange(port, e.target.value === 'https')}
-      >
-        <option value="http">HTTP</option>
-        <option value="https">HTTPS</option>
-      </select>
-    </span>
-  );
+type Line = RouteLine<RouteRow>;
+
+/** What the one route form holds: a new domain, the + on a domain, or a line being changed. */
+interface RouteForm {
+  /** `new`: a domain not here yet; `add`: one more port for a domain; `edit`: this line. */
+  mode: 'new' | 'add' | 'edit';
+  domain: string;
+  /** The line being changed. */
+  line?: Line;
+  serverId: string;
+  entryPort: string;
+  protocol: ProtocolChoice;
+  port: string;
+  lanOnly: boolean;
 }
 
 const newPortNote = (port: number) =>
-  `If no other domain uses :${port} yet, every entry node's proxy restarts to open it — all domains drop for a second or two. Forward it on your router too if it should be reached from outside.`;
-
-interface Draft {
-  domain: string;
-  serverId: string;
-  port: string;
-  lanOnly: boolean;
-}
-
-interface Adding {
-  domain: string;
-  entryPort: string;
-  tls: boolean;
-  serverId: string;
-  port: string;
-  lanOnly: boolean;
-}
-
-interface Editing {
-  id: string;
-  entryPort: string;
-  tls: boolean;
-  port: string;
-  lanOnly: boolean;
-}
+  `If no other route uses :${port} yet, every entry node's proxy restarts to open it — all domains drop for a second or two. Forward it on your router too if it should be reached from outside.`;
+const STREAM_NOTE = 'A TCP or UDP port carries no name: it reaches this server whatever domain is used, and no other server can have it.';
+const UDP_HINT = 'UDP cannot be LAN only: the proxy cannot see where UDP comes from, so it is open to anyone who can reach an entry node.';
 
 const validPort = (raw: string) => {
   const n = Number(raw);
@@ -148,37 +117,34 @@ const validPort = (raw: string) => {
 };
 
 /**
- * Every domain, folded to its name; open, a + beside the name adds a line for
- * one more entry port, and each line reads "server :80 HTTP → :8080 Everyone".
- * Adding a domain asks for its name only: the new group opens with one line
- * for where it goes, and saving makes :80 HTTP and :443 HTTPS.
+ * Every domain, folded to its name, with a + beside it for one more port; open,
+ * one line per route: "server :80 HTTP → :8080 Everyone". A route is any entry
+ * port and protocol — HTTP, HTTPS, Minecraft, TCP or UDP — so one name can
+ * carry a website and a game server side by side. TCP and UDP on one port to
+ * one server read as one "TCP + UDP" line. Adding a domain asks for its name,
+ * then for its first route, port and protocol included.
  *
  * `servers`: on the Proxy tab — each line names its server, a new line picks
  * one, and a box filters the lines by server name. `fixedServerId`: on a
- * server's Domains card, everything goes to that server. `elsewhere`: routes
- * other servers hold on these domains. `portsInUse`: the entry ports already
- * open, so the note about opening a new one is left out for them.
+ * server's Domains card, everything goes to that server. `elsewhere`: other
+ * servers' routes that matter here (their ports on these domains, and every
+ * TCP/UDP port), so a taken port is said before saving.
  */
 export function DomainGroups({
   routes,
   elsewhere = [],
-  portsInUse = [],
   servers,
   fixedServerId,
   defaultPort = '',
   suggestedPorts = [],
-  isGame,
   onChanged,
 }: {
   routes: RouteRow[];
-  elsewhere?: Array<{ domain: string; entryPort: number; serverName?: string | null }>;
-  portsInUse?: number[];
+  elsewhere?: Array<{ domain: string; entryPort: number; protocol: RouteProtocol; serverName?: string | null }>;
   servers?: Array<{ id: string; name: string }>;
   fixedServerId?: string;
   defaultPort?: string;
   suggestedPorts?: number[];
-  /** Whether that server on that container port is a Minecraft server players join by name: one route, no entry port. */
-  isGame?: (serverId: string, port: number) => boolean;
   onChanged: () => void;
 }) {
   const { toast } = useToast();
@@ -188,27 +154,25 @@ export function DomainGroups({
   const [note, setNote] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [adding, setAdding] = useState<Adding | null>(null);
-  const [editing, setEditing] = useState<Editing | null>(null);
+  const [form, setForm] = useState<RouteForm | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const activeServer = servers ? draft?.serverId ?? adding?.serverId ?? '' : '';
+  const activeServer = servers ? form?.serverId ?? '' : '';
   const fetched = useServerPorts(activeServer);
   const hints = servers ? fetched : suggestedPorts;
-  const known = [...routes, ...elsewhere];
+  const serverOf = (r: { serverName?: string | null; deploymentId: string }) => r.serverName ?? servers?.find((s) => s.id === r.deploymentId)?.name ?? r.deploymentId;
+  const known = [...routes.map((r) => ({ ...r, serverName: serverOf(r) })), ...elsewhere];
   const q = filter.trim().toLowerCase();
-  const serverOf = (r: RouteRow) => r.serverName ?? r.deploymentId;
 
-  // A new domain's server picked: its first port filled in.
+  // A server picked for a new line: its first port filled in.
   useEffect(() => {
-    if (fetched.length) setDraft((d) => (d && d.serverId === activeServer && !d.port ? { ...d, port: String(fetched[0]) } : d));
+    if (fetched.length) setForm((f) => (f && f.mode !== 'edit' && f.serverId === activeServer && !f.port ? { ...f, port: String(fetched[0]) } : f));
   }, [fetched, activeServer]);
 
   // Filtering opens what it finds.
   useEffect(() => {
     if (!q) return;
-    setOpen(new Set(routes.filter((r) => (r.serverName ?? r.deploymentId).toLowerCase().includes(q)).map((r) => r.domain)));
+    setOpen(new Set(routes.filter((r) => serverOf(r).toLowerCase().includes(q)).map((r) => r.domain)));
   }, [q, routes]);
 
   const toggle = (domain: string, isOpen: boolean) =>
@@ -220,10 +184,8 @@ export function DomainGroups({
       return next;
     });
 
-  const clearForms = () => {
-    setDraft(null);
-    setAdding(null);
-    setEditing(null);
+  const close = () => {
+    setForm(null);
     setError(null);
   };
 
@@ -233,28 +195,83 @@ export function DomainGroups({
     if (!domain) return;
     if (routes.some((r) => r.domain === domain)) {
       toggle(domain, true);
-      setNote(`${domain} is already here — press + beside it to add another entry port.`);
+      setNote(`${domain} is already here — press + beside it to add another port.`);
       return;
     }
-    const other = elsewhere.find((r) => r.domain === domain);
-    if (other) {
-      setNote(`${domain} already goes to ${other.serverName ?? 'another server'} — add a port for this server with its + on the Proxy tab.`);
-      return;
-    }
-    clearForms();
-    setDraft({ domain, serverId: fixedServerId ?? '', port: fixedServerId ? defaultPort : '', lanOnly: true });
+    setError(null);
+    setForm({ mode: 'new', domain, serverId: fixedServerId ?? '', entryPort: '', protocol: 'http', port: fixedServerId ? defaultPort : '', lanOnly: true });
     setName('');
   };
 
   const startAdd = (domain: string, first: RouteRow) => {
-    clearForms();
-    setAdding({ domain, entryPort: String(suggestEntryPort(portsTaken(known, domain))), tls: false, serverId: first.deploymentId, port: String(first.containerPort), lanOnly: first.lanOnly });
+    setError(null);
+    toggle(domain, true);
+    setForm({ mode: 'add', domain, serverId: first.deploymentId, entryPort: String(suggestEntryPort('http', domain, known)), protocol: 'http', port: String(first.containerPort), lanOnly: first.lanOnly });
   };
 
-  const startEdit = (r: RouteRow) => {
-    clearForms();
-    setEditing({ id: r.id, entryPort: String(r.entryPort), tls: r.tls, port: String(r.containerPort), lanOnly: r.lanOnly });
+  const startEdit = (line: Line) => {
+    setError(null);
+    setForm({ mode: 'edit', domain: line.domain, line, serverId: line.deploymentId, entryPort: String(line.entryPort), protocol: line.protocol, port: String(line.containerPort), lanOnly: line.lanOnly });
   };
+
+  /** The form with a new protocol: a port only another protocol may have is swapped for one this one may. */
+  const withProtocol = (f: RouteForm, protocol: ProtocolChoice): RouteForm => {
+    const port = Number(f.entryPort);
+    const fixed = fixedProtocol(port);
+    const swap = !f.entryPort.trim() || (fixed !== null && fixed !== protocol);
+    const others = known.filter((k) => !('id' in k && f.line?.members.some((m) => m.id === k.id)));
+    const entryPort = swap ? String(suggestEntryPort(protocol, f.domain, others, validPort(f.port) ? Number(f.port) : undefined)) : f.entryPort;
+    return { ...f, protocol, entryPort, lanOnly: canBeLanOnly(protocol) && f.lanOnly };
+  };
+
+  /** The form with a new entry port: 80, 443 and 25565 speak what they speak. */
+  const withEntryPort = (f: RouteForm, entryPort: string): RouteForm => {
+    const fixed = fixedProtocol(Number(entryPort));
+    return fixed ? { ...f, entryPort, protocol: fixed, lanOnly: f.lanOnly } : { ...f, entryPort };
+  };
+
+  const formProblem = (f: RouteForm) => (f.entryPort.trim() ? entryPortProblem(f.entryPort, f.protocol, f.domain, known, f.line?.members.map((m) => m.id) ?? []) : null);
+
+  const submit = (f: RouteForm) =>
+    run(async () => {
+      if (!validPort(f.port)) throw new Error('The container port is a number from 1 to 65535');
+      const problem = formProblem(f) ?? (f.entryPort.trim() ? null : 'Type the entry port');
+      if (problem) throw new Error(problem);
+      const entryPort = Number(f.entryPort);
+      const containerPort = Number(f.port);
+      const lanOnly = canBeLanOnly(f.protocol) && f.lanOnly;
+      const said: string[] = [];
+      if (f.mode !== 'edit' || !f.line) {
+        const r = await addServerRoute(f.serverId, { domain: f.domain, containerPort, lanOnly, entryPort, protocol: f.protocol });
+        said.push(syncProblem(r.sync) ?? `${f.domain} on ${entryText({ entryPort, protocol: f.protocol })} now goes to port ${containerPort}`);
+      } else {
+        const line = f.line;
+        const wanted: RouteProtocol[] = f.protocol === 'tcp+udp' ? ['tcp', 'udp'] : [f.protocol];
+        // Each wanted protocol takes an existing route where there is one; what is left over is removed, what is missing added.
+        const members = [...line.members];
+        for (const protocol of wanted) {
+          const own = members.find((m) => m.protocol === protocol) ?? members[0];
+          if (own) {
+            members.splice(members.indexOf(own), 1);
+            const change = {
+              ...(containerPort !== own.containerPort ? { containerPort } : {}),
+              ...(lanOnly !== own.lanOnly ? { lanOnly } : {}),
+              ...(entryPort !== own.entryPort ? { entryPort } : {}),
+              ...(protocol !== own.protocol ? { protocol } : {}),
+            };
+            if (Object.keys(change).length) said.push(syncProblem((await updateServerRoute(own.deploymentId, own.id, change)).sync) ?? '');
+          } else {
+            said.push(syncProblem((await addServerRoute(line.deploymentId, { domain: line.domain, containerPort, lanOnly, entryPort, protocol })).sync) ?? '');
+          }
+        }
+        for (const extra of members) said.push(syncProblem((await removeServerRoute(extra.deploymentId, extra.id)).sync) ?? '');
+        if (!said.length) return;
+        said.push(`${line.domain} on ${entryText({ entryPort, protocol: f.protocol })} now goes to port ${containerPort}${lanOnly ? ' (LAN only)' : ''}`);
+      }
+      const problem2 = said.find((x) => x && x.startsWith('Saved, but'));
+      toast(problem2 ?? said[said.length - 1], problem2 ? 'error' : 'success', 'Domains');
+      return f.domain;
+    });
 
   const run = async (work: () => Promise<string | void>) => {
     setError(null);
@@ -262,7 +279,7 @@ export function DomainGroups({
     try {
       const openAfter = await work();
       if (openAfter) toggle(openAfter, true);
-      clearForms();
+      close();
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save');
@@ -271,151 +288,142 @@ export function DomainGroups({
     }
   };
 
-  const saveDraft = (d: Draft) =>
-    run(async () => {
-      if (!validPort(d.port)) throw new Error('The container port is a number from 1 to 65535');
-      const r = await addServerRoute(d.serverId, { domain: d.domain, containerPort: Number(d.port), lanOnly: d.lanOnly });
-      const sync = syncProblem(r.sync);
-      const made = r.routes ?? [r.route];
-      const where = made.length > 1 ? ` on ${made.map(entryText).join(' and ')}` : '';
-      toast(sync ?? `${r.route.domain}${where} now goes to port ${r.route.containerPort}`, sync ? 'error' : 'success', 'Domains');
-      return d.domain;
-    });
-
-  const addRow = (a: Adding) =>
-    run(async () => {
-      const problem = entryPortProblem(a.entryPort, portsTaken(known, a.domain));
-      if (problem) throw new Error(problem);
-      if (!validPort(a.port)) throw new Error('The container port is a number from 1 to 65535');
-      const entryPort = Number(a.entryPort);
-      const r = await addServerRoute(a.serverId, { domain: a.domain, containerPort: Number(a.port), lanOnly: a.lanOnly, entryPort, ...(fixedTls(entryPort) === null ? { tls: a.tls } : {}) });
-      const sync = syncProblem(r.sync);
-      toast(sync ?? `${r.route.domain} on ${entryText(r.route)} now goes to port ${r.route.containerPort}`, sync ? 'error' : 'success', 'Domains');
-      return a.domain;
-    });
-
-  const save = (route: RouteRow, e: Editing) =>
-    run(async () => {
-      if (!validPort(e.port)) throw new Error('The container port is a number from 1 to 65535');
-      const containerPort = Number(e.port);
-      const entryPort = Number(e.entryPort);
-      if (!route.game && entryPort !== route.entryPort) {
-        const problem = entryPortProblem(e.entryPort, portsTaken(known, route.domain, route.id));
-        if (problem) throw new Error(problem);
-      }
-      const tls = fixedTls(entryPort) ?? e.tls;
-      const change = {
-        ...(containerPort !== route.containerPort ? { containerPort } : {}),
-        ...(e.lanOnly !== route.lanOnly ? { lanOnly: e.lanOnly } : {}),
-        ...(!route.game && entryPort !== route.entryPort ? { entryPort } : {}),
-        ...(!route.game && tls !== route.tls && fixedTls(entryPort) === null ? { tls } : {}),
-      };
-      if (!Object.keys(change).length) return;
-      const r = await updateServerRoute(route.deploymentId, route.id, change);
-      const sync = syncProblem(r.sync);
-      toast(sync ?? `${routeLabel({ ...r.route, game: route.game })} now goes to port ${r.route.containerPort}${r.route.lanOnly ? ' (LAN only)' : ''}`, sync ? 'error' : 'success', 'Domains');
-    });
-
-  const remove = async (route: RouteRow) => {
+  const remove = async (line: Line) => {
     const ok = await confirm({
-      title: `Remove ${routeLabel(route)}?`,
-      message: route.game
-        ? 'Players can no longer join by this name. The server itself is not touched.'
-        : `The name stops answering on :${route.entryPort} right away; its other ports stay. The server itself is not touched.`,
+      title: `Remove ${routeLabel(line)}?`,
+      message: `The name stops answering on :${line.entryPort} right away; its other ports stay. The server itself is not touched.`,
       confirmLabel: 'Remove',
       danger: true,
     });
     if (!ok) return;
     try {
-      const r = await removeServerRoute(route.deploymentId, route.id);
-      const sync = syncProblem(r.sync);
-      toast(sync ?? `${routeLabel(route)} removed`, sync ? 'error' : 'success', 'Domains');
+      let sync: string | null = null;
+      for (const m of line.members) sync = syncProblem((await removeServerRoute(m.deploymentId, m.id)).sync) ?? sync;
+      toast(sync ?? `${routeLabel(line)} removed`, sync ? 'error' : 'success', 'Domains');
       onChanged();
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not remove it', 'error', 'Domains');
     }
   };
 
-  const toField = (domain: string, value: string, onChange: (v: string) => void, autoFocus?: boolean) => (
-    <span className="route__to">
-      → <span className="subtle">:</span>
-      <input
-        className="input mono route__num"
-        type="number"
-        min={1}
-        max={65535}
-        value={value}
-        placeholder="port"
-        list={listId}
-        aria-label={`Container port of ${domain}`}
-        autoFocus={autoFocus}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </span>
-  );
+  const rowClass = `route${servers ? '' : ' route--no-server'}`;
 
-  const lanField = (domain: string, checked: boolean, onChange: (v: boolean) => void) => (
-    <label className="route__access route__lan">
-      <input type="checkbox" aria-label={`${domain} is LAN only`} checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      LAN only
-    </label>
-  );
-
-  const serverField = (domain: string, value: string, onChange: (v: string) => void, current?: string) =>
-    servers ? (
-      <span className="route__server">
-        <select className="input" value={value} aria-label={`Server for ${domain}`} onChange={(e) => onChange(e.target.value)}>
-          {!value && <option value="">Server…</option>}
-          {value && !servers.some((s) => s.id === value) && <option value={value}>{current ?? value}</option>}
-          {servers.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
+  /** The one form: server, entry port and protocol, container port, LAN only. */
+  const renderForm = (f: RouteForm) => {
+    const problem = formProblem(f);
+    const lanAllowed = canBeLanOnly(f.protocol);
+    const fixed = fixedProtocol(Number(f.entryPort));
+    const label = f.mode === 'edit' && f.line ? `Change ${routeLabel(f.line)}` : f.mode === 'add' ? `New port for ${f.domain}` : `Where ${f.domain} goes`;
+    const current = f.line ? serverOf(f.line) : routes.find((r) => r.deploymentId === f.serverId)?.serverName ?? undefined;
+    return (
+      <form
+        className={`${rowClass} route--form${f.mode === 'add' ? ' route--new' : ''}`}
+        aria-label={label}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit(f);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') close();
+        }}
+      >
+        {servers &&
+          (f.mode === 'edit' ? (
+            <span className="route__server">{current}</span>
+          ) : (
+            <span className="route__server">
+              <select className="input" value={f.serverId} aria-label={`Server for ${f.domain}`} onChange={(e) => setForm({ ...f, serverId: e.target.value, port: '' })}>
+                {!f.serverId && <option value="">Server…</option>}
+                {f.serverId && !servers.some((s) => s.id === f.serverId) && <option value={f.serverId}>{current ?? f.serverId}</option>}
+                {servers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </span>
           ))}
-        </select>
-      </span>
-    ) : null;
-
-  const formButtons = (label: string, disabled: boolean, cancel: () => void) => (
-    <span className="route__actions">
-      <button className="btn btn--primary btn--sm" type="submit" disabled={busy || disabled}>
-        {busy ? '…' : label}
-      </button>
-      <button className="btn btn--ghost btn--sm" type="button" onClick={cancel}>
-        Cancel
-      </button>
-    </span>
-  );
-
-  const notes = (lines: Array<string | false | null | undefined>, warn?: string | null) =>
-    (error || warn || lines.some(Boolean)) && (
-      <span className="route__note">
-        {error && (
-          <span role="alert" className="route__error">
-            {error}
+        <span className="route__entry">
+          <span className="subtle">:</span>
+          <input
+            className="input mono route__num"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={65535}
+            value={f.entryPort}
+            placeholder="port"
+            aria-label={`Entry port of ${f.domain}`}
+            autoFocus={f.mode !== 'new' || Boolean(fixedServerId)}
+            onChange={(e) => setForm(withEntryPort(f, e.target.value))}
+          />
+          <select
+            className="input route__proto"
+            value={f.protocol}
+            title={fixed ? `Port ${f.entryPort} always speaks ${PROTOCOL_LABELS[fixed]}` : undefined}
+            aria-label={`Protocol of ${f.domain}`}
+            onChange={(e) => setForm(withProtocol(f, e.target.value as ProtocolChoice))}
+          >
+            {PROTOCOL_CHOICES.map((p) => (
+              <option key={p} value={p} disabled={Boolean(fixed) && p !== fixed}>
+                {PROTOCOL_LABELS[p]}
+              </option>
+            ))}
+          </select>
+        </span>
+        <span className="route__to">
+          → <span className="subtle">:</span>
+          <input
+            className="input mono route__num"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={65535}
+            value={f.port}
+            placeholder="port"
+            list={listId}
+            aria-label={`Container port of ${f.domain}`}
+            onChange={(e) => setForm({ ...f, port: e.target.value })}
+          />
+        </span>
+        <label className={`route__access route__lan${lanAllowed ? '' : ' route__lan--off'}`}>
+          <input type="checkbox" aria-label={`${f.domain} is LAN only`} checked={lanAllowed && f.lanOnly} disabled={!lanAllowed} onChange={(e) => setForm({ ...f, lanOnly: e.target.checked })} />
+          LAN only
+          {!lanAllowed && <InfoHint text={UDP_HINT} label="Why UDP is not LAN only" />}
+        </label>
+        <span className="route__actions">
+          <button className="btn btn--primary btn--sm" type="submit" disabled={busy || !f.port || !f.serverId || !f.entryPort.trim() || Boolean(problem)}>
+            {busy ? '…' : f.mode === 'edit' ? 'Save' : 'Add'}
+          </button>
+          <button className="btn btn--ghost btn--sm" type="button" onClick={close}>
+            Cancel
+          </button>
+        </span>
+        {(error || problem || !isNameRouted(f.protocol) || opensNewPort(f.entryPort, f.protocol, known) || (lanAllowed && !f.lanOnly) || !lanAllowed) && (
+          <span className="route__note">
+            {error && (
+              <span role="alert" className="route__error">
+                {error}
+              </span>
+            )}
+            {problem && <span className="route__warn">{problem}</span>}
+            {!problem && opensNewPort(f.entryPort, f.protocol, known) && f.entryPort !== String(f.line?.entryPort) && <span>{newPortNote(Number(f.entryPort))}</span>}
+            {!isNameRouted(f.protocol) && <span>{STREAM_NOTE}</span>}
+            {(!lanAllowed || !f.lanOnly) && <span>{OPEN_WARNING}</span>}
           </span>
         )}
-        {warn && <span className="route__warn">{warn}</span>}
-        {lines.filter(Boolean).map((l) => (
-          <span key={String(l)}>{l}</span>
-        ))}
-      </span>
+      </form>
     );
-
-  const opensPort = (raw: string) => {
-    const p = Number(raw);
-    return Number.isInteger(p) && fixedTls(p) === null && !portsInUse.includes(p);
   };
 
-  const rowClass = `route${servers ? '' : ' route--no-server'}`;
   const groups = groupByDomain(routes)
     .map((g) => ({
       domain: g.domain,
-      routes: [...g.routes].sort((a, b) => serverOf(a).localeCompare(serverOf(b)) || a.entryPort - b.entryPort),
+      routes: g.routes,
+      lines: routeLines([...g.routes].sort((a, b) => serverOf(a).localeCompare(serverOf(b)) || a.entryPort - b.entryPort || a.protocol.localeCompare(b.protocol))),
     }))
-    .map((g) => ({ ...g, shown: q ? g.routes.filter((r) => serverOf(r).toLowerCase().includes(q)) : g.routes }))
+    .map((g) => ({ ...g, shown: q ? g.lines.filter((l) => serverOf(l).toLowerCase().includes(q)) : g.lines }))
     .filter((g) => g.shown.length);
-  const draftGame = draft && isGame && validPort(draft.port) ? isGame(draft.serverId, Number(draft.port)) : false;
 
   return (
     <div className="domain-groups">
@@ -444,113 +452,77 @@ export function DomainGroups({
       </div>
       {note && <p className="subtle domain-groups__note">{note}</p>}
 
-      {draft && (
-        <section className="domain-group" aria-label={draft.domain}>
+      {form?.mode === 'new' && (
+        <section className="domain-group" aria-label={form.domain}>
           <div className="domain-group__head domain-group__head--new">
-            <span className="mono domain-group__name">{draft.domain}</span>
+            <span className="mono domain-group__name">{form.domain}</span>
           </div>
-          <form
-            className={`${rowClass} route--form`}
-            aria-label={`Where ${draft.domain} goes`}
-            onSubmit={(e) => {
-              e.preventDefault();
-              void saveDraft(draft);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setDraft(null);
-            }}
-          >
-            {serverField(draft.domain, draft.serverId, (serverId) => setDraft({ ...draft, serverId, port: '' }))}
-            <span className="route__entry subtle">{draftGame ? 'Minecraft' : ':80 HTTP + :443 HTTPS'}</span>
-            {toField(draft.domain, draft.port, (port) => setDraft({ ...draft, port }), Boolean(fixedServerId))}
-            {lanField(draft.domain, draft.lanOnly, (lanOnly) => setDraft({ ...draft, lanOnly }))}
-            {formButtons('Save', !draft.serverId || !draft.port, () => setDraft(null))}
-            {notes([!draft.lanOnly && OPEN_WARNING])}
-          </form>
+          {renderForm(form)}
         </section>
       )}
 
       {groups.map((g) => {
-        const game = g.routes.some((r) => r.game);
-        const add = adding?.domain === g.domain ? adding : null;
-        const addProblem = add && add.entryPort.trim() ? entryPortProblem(add.entryPort, portsTaken(known, g.domain)) : null;
-        const isOpen = open.has(g.domain) || Boolean(add) || g.routes.some((r) => r.id === editing?.id);
+        const add = form?.mode === 'add' && form.domain === g.domain ? form : null;
+        const isOpen = open.has(g.domain) || Boolean(add) || g.lines.some((l) => form?.mode === 'edit' && form.line && l.members.some((m) => m.id === form.line!.members[0].id));
         return (
           <details key={g.domain} className="domain-group" open={isOpen} onToggle={(e) => toggle(g.domain, e.currentTarget.open)}>
             <summary className="domain-group__head">
               <span className="mono domain-group__name">{g.domain}</span>
-              {!game && isOpen && (
-                <button
-                  type="button"
-                  className="domain-group__add"
-                  data-ripple
-                  aria-label={`Add a port to ${g.domain}`}
-                  title="Add a port"
-                  disabled={Boolean(add)}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    startAdd(g.domain, g.routes[0]);
-                  }}
-                >
-                  <IconPlus size={14} />
-                </button>
-              )}
+              <span className="domain-group__count subtle">{isOpen ? '' : `${g.lines.length} ${g.lines.length === 1 ? 'port' : 'ports'}`}</span>
+              <button
+                type="button"
+                className="domain-group__add"
+                data-ripple
+                aria-label={`Add a port to ${g.domain}`}
+                title="Add a port"
+                disabled={Boolean(add)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  startAdd(g.domain, g.routes[0]);
+                }}
+              >
+                <IconPlus size={16} />
+              </button>
             </summary>
             <ul className="domain-group__routes" aria-label={`Where ${g.domain} goes`}>
-              {g.shown.map((r) => {
-                const edit = editing?.id === r.id ? editing : null;
-                const problem = r.problem ? `${r.entryNodeIds?.length ? 'Not answered everywhere' : 'Nothing answers'}: ${r.problem}` : null;
+              {g.shown.map((l) => {
+                const edit = form?.mode === 'edit' && form.line?.members[0].id === l.members[0].id ? form : null;
+                const why = l.members.map((m) => m.problem).find(Boolean);
+                const problem = why ? `${l.entryNodeIds?.length ? 'Not answered everywhere' : 'Nothing answers'}: ${why}` : null;
+                const url = l.protocol !== 'tcp+udp' ? entryPortUrl(l.domain, l.entryPort, l.protocol) : null;
                 return (
-                  <li key={r.id}>
+                  <li key={l.members[0].id}>
                     {edit ? (
-                      <form
-                        className={`${rowClass} route--form`}
-                        aria-label={`Change ${routeLabel(r)}`}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void save(r, edit);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') setEditing(null);
-                        }}
-                      >
-                        {servers && <span className="route__server">{serverOf(r)}</span>}
-                        {r.game ? <span className="route__entry subtle">Minecraft</span> : <EntryFields domain={r.domain} port={edit.entryPort} tls={edit.tls} onChange={(entryPort, tls) => setEditing({ ...edit, entryPort, tls })} />}
-                        {toField(r.domain, edit.port, (port) => setEditing({ ...edit, port }), r.game)}
-                        {lanField(r.domain, edit.lanOnly, (lanOnly) => setEditing({ ...edit, lanOnly }))}
-                        {formButtons('Save', !edit.port || (!r.game && !edit.entryPort), () => setEditing(null))}
-                        {notes([
-                          !r.game && Number(edit.entryPort) !== r.entryPort && opensPort(edit.entryPort) && newPortNote(Number(edit.entryPort)),
-                          !edit.lanOnly && r.lanOnly && OPEN_WARNING,
-                        ])}
-                      </form>
+                      renderForm(edit)
                     ) : (
                       <div className={rowClass}>
                         {servers && (
                           <span className="route__server">
-                            <Link to={`/servers/${r.deploymentId}`} title={r.node ? `on ${r.node.name}` : undefined}>
-                              {serverOf(r)}
+                            <Link to={`/servers/${l.deploymentId}`} title={l.node ? `on ${l.node.name}` : undefined}>
+                              {serverOf(l)}
                             </Link>
                           </span>
                         )}
-                        <span className="route__entry">
-                          {r.game ? (
-                            <span className="subtle">Minecraft</span>
-                          ) : (
-                            <a className="mono" href={entryPortUrl(r.domain, r.entryPort, r.tls)} target="_blank" rel="noreferrer noopener">
-                              :{r.entryPort} <span className="subtle">{r.tls ? 'HTTPS' : 'HTTP'}</span>
+                        <span className="route__entry mono">
+                          {url ? (
+                            <a href={url} target="_blank" rel="noreferrer noopener">
+                              :{l.entryPort} <span className="subtle">{PROTOCOL_LABELS[l.protocol]}</span>
                             </a>
+                          ) : (
+                            <>
+                              :{l.entryPort} <span className="subtle">{PROTOCOL_LABELS[l.protocol]}</span>
+                            </>
                           )}
                         </span>
                         <span className="route__to mono" title="Container port">
-                          → :{r.containerPort}
+                          → :{l.containerPort}
                         </span>
-                        <span className="route__access">{r.lanOnly ? <span className="badge badge--info">LAN only</span> : <span className="badge badge--warning">Everyone</span>}</span>
+                        <span className="route__access">{l.lanOnly ? <span className="badge badge--info">LAN only</span> : <span className="badge badge--warning">Everyone</span>}</span>
                         <span className="route__actions">
-                          <button className="icon-btn" type="button" aria-label={`Change ${routeLabel(r)}`} title="Change" onClick={() => startEdit(r)}>
+                          <button className="icon-btn" type="button" aria-label={`Change ${routeLabel(l)}`} title="Change" onClick={() => startEdit(l)}>
                             <IconPencil size={15} />
                           </button>
-                          <button className="icon-btn" type="button" data-ripple aria-label={`Remove ${routeLabel(r)}`} title="Remove" onClick={() => void remove(r)}>
+                          <button className="icon-btn" type="button" data-ripple aria-label={`Remove ${routeLabel(l)}`} title="Remove" onClick={() => void remove(l)}>
                             🗑
                           </button>
                         </span>
@@ -564,28 +536,7 @@ export function DomainGroups({
                   </li>
                 );
               })}
-              {add && (
-                <li>
-                  <form
-                    className={`${rowClass} route--form route--new`}
-                    aria-label={`New port for ${g.domain}`}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void addRow(add);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') setAdding(null);
-                    }}
-                  >
-                    {serverField(g.domain, add.serverId, (serverId) => setAdding({ ...add, serverId }), g.routes.find((r) => r.deploymentId === add.serverId)?.serverName ?? undefined)}
-                    <EntryFields domain={g.domain} port={add.entryPort} tls={add.tls} onChange={(entryPort, tls) => setAdding({ ...add, entryPort, tls })} autoFocus />
-                    {toField(g.domain, add.port, (port) => setAdding({ ...add, port }))}
-                    {lanField(g.domain, add.lanOnly, (lanOnly) => setAdding({ ...add, lanOnly }))}
-                    {formButtons('Add', !add.port || !add.serverId || Boolean(addProblem) || !add.entryPort.trim(), () => setAdding(null))}
-                    {notes([!addProblem && opensPort(add.entryPort) && newPortNote(Number(add.entryPort)), !add.lanOnly && OPEN_WARNING], addProblem)}
-                  </form>
-                </li>
-              )}
+              {add && <li>{renderForm(add)}</li>}
             </ul>
           </details>
         );
@@ -600,7 +551,7 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
   const admin = useProxyAdmin();
   const { toast } = useToast();
   const { confirm } = useDialog();
-  const suggested = tcpContainerPorts(deployment.ports);
+  const suggested = containerPortsOf(deployment.ports);
   const [data, setData] = useState<ServerRoutes | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -638,10 +589,10 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
   const routes = data?.routes ?? [];
   const elsewhere = data?.elsewhere ?? [];
   const gamePort = routes.find((r) => r.gamePortProblem);
-  const around = portsAroundProxy(deployment.ports, routes.filter((r) => !r.gamePortProblem).map((r) => r.containerPort));
+  const around = portsAroundProxy(deployment.ports, routes.filter((r) => !r.gamePortProblem));
   const serving = (data?.entryNodes ?? []).filter((n) => n.serves);
   const dns = data ? dnsTargets(data.entryNodes) : null;
-  const defaultPort = suggested[0] ? String(suggested[0]) : deployment.type === 'minecraft-java' ? '25565' : '';
+  const defaultPort = suggested[0] ? String(suggested[0]) : '';
 
   return (
     <div className="card" style={cardStyle}>
@@ -651,7 +602,7 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
           All domains
         </Link>
         <InfoHint
-          text="The entry nodes' reverse proxies send a domain to one of this server's ports, on whichever node it runs — over a network only the proxy and this server share, so the port does not have to be published. A new domain answers on :80 HTTP and :443 HTTPS; press + beside it for another entry port, say an API on :9000. Point the domain's DNS at an entry node; it stays the same when the server moves. LAN only answers addresses in the entry node's LAN ranges. HTTPS uses a self-signed certificate until certificates are added."
+          text="The entry nodes' reverse proxies send a domain on an entry port to one of this server's ports, on whichever node it runs. Each port speaks HTTP, HTTPS, Minecraft, TCP or UDP, so one name can carry a website on :80/:443 and a game on its own port; press + beside a domain for another port. A TCP or UDP port carries no name, so it reaches one server whatever domain is used. Point the domain's DNS at an entry node; it stays the same when the server moves. LAN only answers addresses in the entry node's LAN ranges (never for UDP). HTTPS uses a self-signed certificate until certificates are added."
           label="Domains help"
         />
       </strong>
@@ -665,7 +616,7 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
           {gamePort.domain} does not go through the proxy: {gamePort.gamePortProblem}.
         </p>
       )}
-      {around.length > 0 && (serving.length > 0 || routes.some((r) => r.game)) && (
+      {around.length > 0 && serving.length > 0 && (
         <p role="note" className="alert alert--warning" style={{ margin: '0 0 12px', fontSize: '.84rem' }}>
           Port <span className="mono">{around.join(', ')}</span> on the node also reaches this server directly, around the proxy.{' '}
           <button type="button" className="link-button" onClick={() => void closePorts()}>
@@ -693,16 +644,7 @@ export function ServerDomains({ deployment, onSaved }: { deployment: DeploymentD
       {data && routes.length === 0 && <p className="subtle" style={{ margin: '0 0 10px', fontSize: '.84rem' }}>No domain goes to this server yet.</p>}
       {data && (
         <div role="group" aria-label={`Domains of ${deployment.name}`}>
-          <DomainGroups
-            routes={routes}
-            elsewhere={elsewhere}
-            portsInUse={[...routes, ...elsewhere].map((r) => r.entryPort)}
-            fixedServerId={deployment.id}
-            defaultPort={defaultPort}
-            suggestedPorts={suggested}
-            isGame={(_id, p) => deployment.type === 'minecraft-java' && p === 25565}
-            onChanged={refresh}
-          />
+          <DomainGroups routes={routes.map((r) => ({ ...r, serverName: deployment.name }))} elsewhere={elsewhere} fixedServerId={deployment.id} defaultPort={defaultPort} suggestedPorts={suggested} onChanged={refresh} />
         </div>
       )}
     </div>

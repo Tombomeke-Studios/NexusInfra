@@ -27,7 +27,7 @@ const route = (over: Record<string, unknown> = {}) => ({
   deploymentId: 'dep-1',
   domain: 'shop.example.com',
   entryPort: 80,
-  tls: false,
+  protocol: 'http',
   containerPort: 80,
   lanOnly: true,
   createdBy: 'u',
@@ -106,10 +106,10 @@ describe('Proxy page', () => {
   it('groups a domain\'s routes under its name, one row per entry port', async () => {
     stubFetch(() =>
       overview({
-        entryPorts: [9000],
+        entryPorts: ['9000'],
         routes: [
           route(),
-          route({ id: 'r2', entryPort: 443, tls: true }),
+          route({ id: 'r2', entryPort: 443, protocol: 'https' }),
           route({ id: 'r3', deploymentId: 'dep-2', serverName: 'api', containerPort: 3000, entryPort: 9000 }),
           route({ id: 'r4', domain: 'wiki.example.com' }),
         ],
@@ -132,10 +132,17 @@ describe('Proxy page', () => {
   });
 
   it('tells the router to forward the ports the routes use too', async () => {
-    stubFetch(() => overview({ entryPorts: [9000] }));
+    stubFetch(() => overview({ entryPorts: ['9000', '7777/udp'] }));
     renderPage();
     await userEvent.hover(await screen.findByRole('button', { name: 'Where to point DNS' }));
-    expect(screen.getByRole('tooltip')).toHaveTextContent("your router's ports 80, 443 and 9000");
+    expect(screen.getByRole('tooltip')).toHaveTextContent("your router's ports 80, 443, 7777/udp and 9000");
+  });
+
+  it('adds 25565 to the router\'s ports once a domain carries Minecraft', async () => {
+    stubFetch(() => overview({ routes: [route(), route({ id: 'r2', entryPort: 25565, protocol: 'minecraft', containerPort: 25565 })] }));
+    renderPage();
+    await userEvent.hover(await screen.findByRole('button', { name: 'Where to point DNS' }));
+    expect(screen.getByRole('tooltip')).toHaveTextContent("your router's ports 80, 443 and 25565");
   });
 
   it('warns when no node is an entry node, and says why a domain is not answered', async () => {
@@ -201,7 +208,7 @@ describe('Proxy page', () => {
     expect(await screen.findByText(/box did not take it: port 80 is taken/)).toBeInTheDocument();
   });
 
-  it('asks only for a new domain\'s name, then which server and port, LAN only by default', async () => {
+  it('asks for a new domain\'s name, then its server, port and protocol, LAN only by default', async () => {
     const calls = stubFetch(routed);
     renderPage();
     const form = await screen.findByRole('form', { name: 'Add a domain' });
@@ -210,15 +217,18 @@ describe('Proxy page', () => {
     const where = screen.getByRole('form', { name: 'Where wiki.example.com goes' });
     await waitFor(() => expect(within(where).getByRole('option', { name: 'wiki' })).toBeInTheDocument());
     // Sorted by name.
-    expect(within(where).getAllByRole('option').map((o) => o.textContent)).toEqual(['Server…', 'site', 'wiki']);
-    expect(within(where).getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(within(within(where).getByLabelText('Server for wiki.example.com')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Server…', 'site', 'wiki']);
+    expect(within(where).getByRole('button', { name: 'Add' })).toBeDisabled();
     await userEvent.selectOptions(within(where).getByLabelText('Server for wiki.example.com'), 'dep-2');
     await waitFor(() => expect(within(where).getByLabelText('Container port of wiki.example.com')).toHaveValue(3000));
-    await userEvent.click(within(where).getByRole('button', { name: 'Save' }));
+    expect(within(where).getByRole('button', { name: 'Add' })).toBeDisabled();
+    await userEvent.type(within(where).getByLabelText('Entry port of wiki.example.com'), '443');
+    expect(within(where).getByLabelText('Protocol of wiki.example.com')).toHaveValue('https');
+    await userEvent.click(within(where).getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(calls.some((c) => c.init?.method === 'POST')).toBe(true));
     const post = calls.find((c) => c.init?.method === 'POST')!;
     expect(post.path).toContain('/deployments/dep-2/routes');
-    expect(JSON.parse(String(post.init!.body))).toEqual({ domain: 'wiki.example.com', containerPort: 3000, lanOnly: true });
+    expect(JSON.parse(String(post.init!.body))).toEqual({ domain: 'wiki.example.com', containerPort: 3000, lanOnly: true, entryPort: 443, protocol: 'https' });
   });
 
   it('opens a domain that exists already instead of adding it twice', async () => {
@@ -274,11 +284,11 @@ describe('Proxy page', () => {
     await waitFor(() => expect(calls.some((c) => c.init?.method === 'POST')).toBe(true));
     const post = calls.find((c) => c.init?.method === 'POST')!;
     expect(post.path).toContain('/deployments/dep-2/routes');
-    expect(JSON.parse(String(post.init!.body))).toEqual({ domain: 'shop.example.com', containerPort: 3000, lanOnly: true, entryPort: 9000, tls: false });
+    expect(JSON.parse(String(post.init!.body))).toEqual({ domain: 'shop.example.com', containerPort: 3000, lanOnly: true, entryPort: 9000, protocol: 'http' });
   });
 
   it('leaves out the restart note for a port the routes already open', async () => {
-    stubFetch((path, init) => (path.endsWith('/proxy') && !init?.method ? overview({ entryPorts: [9000], routes: [route(), route({ id: 'r3', domain: 'api.example.com', entryPort: 9000 })] }) : routed(path, init)));
+    stubFetch((path, init) => (path.endsWith('/proxy') && !init?.method ? overview({ entryPorts: ['9000'], routes: [route(), route({ id: 'r3', domain: 'api.example.com', entryPort: 9000 })] }) : routed(path, init)));
     renderPage();
     await screen.findByText('shop.example.com');
     await openGroup('shop.example.com');

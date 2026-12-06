@@ -464,8 +464,12 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       await create();
       await screen.findByText('Servers page');
       expect(sent(fetchMock)).toMatchObject({ appId: 'static-site', hostPort: 'none' });
-      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
-      expect(JSON.parse(route[1].body)).toEqual({ domain: 'docs.example.com', containerPort: 80, lanOnly: true });
+      // A website answers on :80 HTTP and :443 HTTPS.
+      const routes = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/deployments/d1/routes')).map(([, init]) => JSON.parse(init.body));
+      expect(routes).toEqual([
+        { domain: 'docs.example.com', containerPort: 80, lanOnly: true, entryPort: 80, protocol: 'http' },
+        { domain: 'docs.example.com', containerPort: 80, lanOnly: true, entryPort: 443, protocol: 'https' },
+      ]);
     });
 
     it('lets a Minecraft server be joined by name, without a port', async () => {
@@ -484,8 +488,8 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       await create();
       await screen.findByText('Servers page');
       expect(sent(fetchMock)).toMatchObject({ eggId: 'minecraft-java', hostPort: 'none' });
-      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
-      expect(JSON.parse(route[1].body)).toMatchObject({ domain: 'mc.example.com', containerPort: 25565 });
+      const routes = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/deployments/d1/routes')).map(([, init]) => JSON.parse(init.body));
+      expect(routes).toEqual([{ domain: 'mc.example.com', containerPort: 25565, lanOnly: true, entryPort: 25565, protocol: 'minecraft' }]);
     });
 
     it('still publishes a port when that is chosen, and adds no domain', async () => {
@@ -502,12 +506,20 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/routes'))).toBe(false);
     });
 
-    it('refuses a domain another server has', async () => {
-      proxyServe([{ domain: 'docs.example.com', serverName: 'old docs' }]);
+    it('refuses a domain whose web ports another server has', async () => {
+      proxyServe([{ domain: 'docs.example.com', entryPort: 443, protocol: 'https', serverName: 'old docs' }]);
       await toSettings();
       await userEvent.type(screen.getByLabelText('Domain'), 'Docs.example.com');
       await next();
-      expect(screen.getByText('docs.example.com already goes to old docs.')).toBeInTheDocument();
+      expect(screen.getByText('docs.example.com already goes to old docs on :443.')).toBeInTheDocument();
+    });
+
+    it('lets a website share a name with a game on another port', async () => {
+      proxyServe([{ domain: 'docs.example.com', entryPort: 25565, protocol: 'minecraft', serverName: 'mc' }]);
+      await toSettings();
+      await userEvent.type(screen.getByLabelText('Domain'), 'docs.example.com');
+      await next();
+      expect(screen.queryByText(/already goes to/)).not.toBeInTheDocument();
     });
 
     it('offers no domain for a node whose proxy is off', async () => {

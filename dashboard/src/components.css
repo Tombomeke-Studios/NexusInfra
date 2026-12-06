@@ -1907,10 +1907,14 @@ summary.domain-group__head::before {
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.domain-group__count {
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
 .domain-group__add {
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -1960,6 +1964,19 @@ summary.domain-group__head::before {
 }
 .route--form {
   padding-block: 6px;
+  /* A form's fields are wider than a line's text: they flow, wrapping where they must. */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.route--form .route__server {
+  flex: 0 0 9rem;
+}
+.route--form .route__actions {
+  margin-left: auto;
+}
+.route--form .route__note {
+  flex-basis: 100%;
 }
 .route__server {
   grid-area: server;
@@ -1992,6 +2009,9 @@ summary.domain-group__head::before {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+.route__lan--off {
+  opacity: 0.55;
 }
 .route__actions {
   grid-area: actions;
@@ -2044,19 +2064,19 @@ summary.domain-group__head::before {
   .route--no-server {
     grid-template-areas: 'entry to access actions' 'note note note note';
   }
-  .route--form {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 10px;
-  }
   .route--form .route__server {
-    flex-basis: 100%;
-  }
-  .route--form .route__note {
     flex-basis: 100%;
   }
   .domain-groups__filter {
     flex: 1 1 100%;
     margin-left: 0;
+  }
+  .domain-group__add {
+    width: 34px;
+    height: 34px;
+  }
+  .domain-group__add svg {
+    width: 18px;
+    height: 18px;
   }
 }

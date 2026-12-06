@@ -1,33 +1,33 @@
-import type { NodeProxy, ProxyEntryNode, ProxyRole, ProxySyncOutcome } from './api';
+import type { NodeProxy, ProxyEntryNode, ProxyRole, ProxySyncOutcome, RouteProtocol } from './api';
 
 // The reverse proxy's wording, pure (components/ProxyCards.tsx).
 
 /**
- * The TCP ports a server's container listens on, from its port mappings
- * (host → container, the container side in Docker's notation: `80`,
- * `2456/udp`, `27015/tcp+udp`). The proxy speaks HTTP, so UDP-only ports are
- * no use to it. Suggestions only: any port may be typed.
+ * The ports a server's container listens on, from its port mappings (host →
+ * container, the container side in Docker's notation: `80`, `2456/udp`,
+ * `27015/tcp+udp`). Suggestions only: any port may be typed.
  */
-export function tcpContainerPorts(ports: Record<string, string> | undefined): number[] {
+export function containerPortsOf(ports: Record<string, string> | undefined): number[] {
   const out = new Set<number>();
   for (const value of Object.values(ports ?? {})) {
-    const [port, protocol = 'tcp'] = String(value).split('/');
-    const n = Number(port);
-    if (!Number.isInteger(n) || n < 1 || n > 65535) continue;
-    if (protocol.split('+').includes('tcp')) out.add(n);
+    const n = Number(String(value).split('/')[0]);
+    if (Number.isInteger(n) && n >= 1 && n <= 65535) out.add(n);
   }
   return [...out].sort((a, b) => a - b);
 }
 
+/** UDP is its own socket; the rest is TCP underneath. */
+const transportOf = (protocol: RouteProtocol) => (protocol === 'udp' ? 'udp' : 'tcp');
+
 /**
  * The host ports that reach a routed container port directly, around the proxy
- * (and so around its LAN-only rule). TCP only: the proxy has no UDP to replace.
+ * (and so around its LAN-only rule): published over the transport the route uses.
  */
-export function portsAroundProxy(ports: Record<string, string> | undefined, routedPorts: number[]): string[] {
+export function portsAroundProxy(ports: Record<string, string> | undefined, routed: Array<{ containerPort: number; protocol: RouteProtocol }>): string[] {
   return Object.entries(ports ?? {})
     .filter(([, container]) => {
       const [port, protocol = 'tcp'] = String(container).split('/');
-      return protocol === 'tcp' && routedPorts.includes(Number(port));
+      return routed.some((r) => r.containerPort === Number(port) && protocol.split('+').includes(transportOf(r.protocol)));
     })
     .map(([host]) => host);
 }
@@ -62,7 +62,8 @@ export function proxyStatusLine(proxy: Pick<NodeProxy, 'role' | 'agent'>): { ton
   const forward = s.ports ? ` · forwarding on ${s.ports.forward}` : '';
   if (proxy.role === 'entry') {
     const web = s.ports?.http && s.ports.https ? ` on ports ${s.ports.http} (HTTP) and ${s.ports.https} (HTTPS)` : '';
-    const extra = s.ports?.extra?.length ? `, and ${s.ports.extra.join(', ')}` : '';
+    const others = [...(s.ports?.extra ?? []).map(String), ...(s.ports?.streams ?? []).map((p) => `${p.port}/${p.protocol}`)];
+    const extra = others.length ? `, and ${others.join(', ')}` : '';
     return { tone: 'ok', text: `Running${web}${extra}${forward}` };
   }
   return { tone: 'ok', text: `Running${forward}` };
@@ -81,41 +82,129 @@ export function dnsTargets(entryNodes: Array<Pick<ProxyEntryNode, 'address'> & {
   return addresses.length ? addresses.join(' or ') : null;
 }
 
-/** The protocol a port must speak, or null when it may be either: 80 is HTTP, 443 HTTPS. */
-export function fixedTls(port: number): boolean | null {
-  return port === 80 ? false : port === 443 ? true : null;
+/** What the form's protocol select offers: the five, and TCP + UDP (two routes, one line). */
+export type ProtocolChoice = RouteProtocol | 'tcp+udp';
+export const PROTOCOL_CHOICES: ProtocolChoice[] = ['http', 'https', 'minecraft', 'tcp', 'udp', 'tcp+udp'];
+export const PROTOCOL_LABELS: Record<ProtocolChoice, string> = { http: 'HTTP', https: 'HTTPS', minecraft: 'Minecraft', tcp: 'TCP', udp: 'UDP', 'tcp+udp': 'TCP + UDP' };
+
+/** The protocol a port must speak, or null when it may be any: the entry nodes' own 80, 443 and 25565. */
+export function fixedProtocol(port: number): RouteProtocol | null {
+  return port === 80 ? 'http' : port === 443 ? 'https' : port === 25565 ? 'minecraft' : null;
 }
 
-/** ":443 HTTPS", ":80 HTTP". */
-export const entryText = (route: { entryPort: number; tls: boolean }): string => `:${route.entryPort} ${route.tls ? 'HTTPS' : 'HTTP'}`;
+/** Whether a choice is routed by the name a client used (so one port carries many domains). */
+export const isNameRouted = (p: ProtocolChoice) => p === 'http' || p === 'https' || p === 'minecraft';
 
-/** "80, 443 and 9000": the ports a router forwards to the entry nodes. */
-export function routerPortsText(extra: number[] | undefined): string {
-  const ports = [80, 443, ...[...(extra ?? [])].sort((a, b) => a - b)].map(String);
+/** Whether a choice can be held to the LAN: UDP cannot, the proxy cannot see where it comes from. */
+export const canBeLanOnly = (p: ProtocolChoice) => p !== 'udp' && p !== 'tcp+udp';
+
+/** ":443 HTTPS", ":7777 TCP + UDP". */
+export const entryText = (route: { entryPort: number; protocol: ProtocolChoice }): string => `:${route.entryPort} ${PROTOCOL_LABELS[route.protocol]}`;
+
+/** "80, 443, 25565 and 7777/udp": the ports a router forwards to the entry nodes. `extra` as the API gives them. */
+export function routerPortsText(extra: Array<string | number> | undefined, minecraft = false): string {
+  const rest = (extra ?? []).map(String).sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
+  const ports = ['80', '443', ...(minecraft ? ['25565'] : []), ...rest];
   return `${ports.slice(0, -1).join(', ')} and ${ports[ports.length - 1]}`;
 }
 
-/** How a route is named on a button: its domain and, for a website, its entry port. */
-export function routeLabel(route: { domain: string; entryPort: number; tls: boolean; game?: boolean }): string {
-  return route.game ? route.domain : `${route.domain} on ${entryText(route)}`;
+/** How a route is named on a button: its domain and its entry port. */
+export function routeLabel(route: { domain: string; entryPort: number; protocol: ProtocolChoice }): string {
+  return `${route.domain} on ${entryText(route)}`;
 }
 
+/** A route as a list shows it: TCP and UDP on one port to one server are one line, `tcp+udp`, with both routes in `members`. */
+export type RouteLine<T> = Omit<T, 'protocol'> & { protocol: ProtocolChoice; members: T[] };
+
+/** Routes as lines: a TCP and a UDP route that differ in nothing else become one `tcp+udp` line. */
+export function routeLines<T extends { domain: string; deploymentId: string; entryPort: number; containerPort: number; lanOnly: boolean; protocol: RouteProtocol }>(routes: T[]): RouteLine<T>[] {
+  const out: RouteLine<T>[] = [];
+  const used = new Set<T>();
+  for (const r of routes) {
+    if (used.has(r)) continue;
+    const twin =
+      r.protocol === 'tcp' || r.protocol === 'udp'
+        ? routes.find(
+            (o) =>
+              !used.has(o) &&
+              o !== r &&
+              o.protocol === (r.protocol === 'tcp' ? 'udp' : 'tcp') &&
+              o.domain === r.domain &&
+              o.deploymentId === r.deploymentId &&
+              o.entryPort === r.entryPort &&
+              o.containerPort === r.containerPort &&
+              o.lanOnly === r.lanOnly,
+          )
+        : undefined;
+    used.add(r);
+    if (twin) {
+      used.add(twin);
+      const [tcp, udp] = r.protocol === 'tcp' ? [r, twin] : [twin, r];
+      out.push({ ...tcp, protocol: 'tcp+udp', members: [tcp, udp] });
+    } else {
+      out.push({ ...r, members: [r] });
+    }
+  }
+  return out;
+}
+
+type KnownRoute = { id?: string; domain: string; entryPort: number; protocol: RouteProtocol; serverName?: string | null };
+
+const kindOf = (p: RouteProtocol) => (p === 'http' || p === 'https' ? 'web' : p);
+
 /**
- * Whether a typed entry port is one a new row may use, or why not: a number,
- * and not a port this domain already goes somewhere on. The API checks the rest.
+ * Whether a typed entry port and protocol may be used for `domain`, or why not
+ * — the API's own rules, so the form can say so before saving: one kind per
+ * port (web, Minecraft or TCP; UDP apart), a name once per web or Minecraft
+ * port, and a TCP or UDP port to one server for every name. `except`: the
+ * routes being changed. The API decides.
  */
-export function entryPortProblem(raw: string, taken: number[]): string | null {
+export function entryPortProblem(raw: string, choice: ProtocolChoice, domain: string, known: KnownRoute[], except: string[] = []): string | null {
   const port = Number(raw);
   if (!raw.trim() || !Number.isInteger(port) || port < 1 || port > 65535) return 'Type a port from 1 to 65535';
-  if (taken.includes(port)) return `This domain already answers on :${port}`;
+  const fixed = fixedProtocol(port);
+  const wanted: RouteProtocol[] = choice === 'tcp+udp' ? ['tcp', 'udp'] : [choice];
+  if (fixed && wanted.some((p) => p !== fixed)) return `:${port} is always ${PROTOCOL_LABELS[fixed]}`;
+  const name = normalizeDomain(domain);
+  for (const protocol of wanted) {
+    for (const o of known) {
+      if ((o.id && except.includes(o.id)) || o.entryPort !== port || transportOf(o.protocol) !== transportOf(protocol)) continue;
+      const who = o.serverName ?? 'another server';
+      if (kindOf(o.protocol) !== kindOf(protocol)) return `:${port} is already a ${kindOf(o.protocol) === 'web' ? 'web' : PROTOCOL_LABELS[o.protocol]} port (${o.domain})`;
+      if (!isNameRouted(protocol)) return `:${port} ${PROTOCOL_LABELS[protocol]} already goes to ${who} (as ${o.domain}) — a ${PROTOCOL_LABELS[protocol]} port reaches one server whatever the name`;
+      if (o.domain === name) return `${name} on :${port} already goes to ${who}`;
+    }
+  }
   return null;
 }
 
-/** The address a domain answers at on one entry port, for a link: 80 and 443 need no port in the URL. */
-export function entryPortUrl(domain: string, port: number, tls: boolean): string {
-  const scheme = tls ? 'https' : 'http';
-  const standard = (tls && port === 443) || (!tls && port === 80);
-  return `${scheme}://${domain}${standard ? '' : `:${port}`}/`;
+/** A port to suggest for a domain's next line, for that protocol: one it may use. */
+export function suggestEntryPort(choice: ProtocolChoice, domain: string, known: KnownRoute[], containerPort?: number): number {
+  const fixed: Partial<Record<ProtocolChoice, number>> = { http: 80, https: 443, minecraft: 25565 };
+  const candidates = [
+    ...(fixed[choice] ? [fixed[choice]!] : []),
+    ...(!isNameRouted(choice) && containerPort ? [containerPort] : []),
+    ...(choice === 'minecraft' ? [25566, 25567, 25568] : choice === 'http' || choice === 'https' ? [8080, 8443, 9000, 9443] : []),
+  ];
+  for (const p of candidates) if (!entryPortProblem(String(p), choice, domain, known)) return p;
+  let p = choice === 'minecraft' ? 25569 : 9001;
+  while (entryPortProblem(String(p), choice, domain, known) && p < 65535) p++;
+  return p;
+}
+
+/** Whether saving this port opens a new one on the entry nodes (they restart their proxy for it). */
+export function opensNewPort(raw: string, choice: ProtocolChoice, known: KnownRoute[]): boolean {
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || fixedProtocol(port)) return false;
+  const wanted: RouteProtocol[] = choice === 'tcp+udp' ? ['tcp', 'udp'] : [choice];
+  return wanted.some((p) => !known.some((o) => o.entryPort === port && kindOf(o.protocol) === kindOf(p)));
+}
+
+/** The address a route answers at, for a link: only a website has one; 80 and 443 need no port in the URL. */
+export function entryPortUrl(domain: string, port: number, protocol: RouteProtocol): string | null {
+  if (protocol !== 'http' && protocol !== 'https') return null;
+  const standard = (protocol === 'https' && port === 443) || (protocol === 'http' && port === 80);
+  return `${protocol}://${domain}${standard ? '' : `:${port}`}/`;
 }
 
 /** Routes grouped by domain, in the order given (the API sorts by domain, then entry port). */
@@ -123,20 +212,6 @@ export function groupByDomain<T extends { domain: string }>(routes: T[]): { doma
   const groups = new Map<string, T[]>();
   for (const r of routes) groups.set(r.domain, [...(groups.get(r.domain) ?? []), r]);
   return [...groups].map(([domain, list]) => ({ domain, routes: list }));
-}
-
-/** The entry ports a domain already goes somewhere on, apart from one route of it. */
-export function portsTaken(routes: Array<{ id?: string; domain: string; entryPort: number }>, domain: string, exceptId?: string): number[] {
-  const name = normalizeDomain(domain);
-  return [...new Set(routes.filter((r) => r.domain === name && (exceptId === undefined || r.id !== exceptId)).map((r) => r.entryPort))].sort((a, b) => a - b);
-}
-
-/** A port to suggest for a domain's next row: the first of 8080, 8443, 9000… it does not answer on yet. */
-export function suggestEntryPort(taken: number[]): number {
-  for (const p of [8080, 8443, 9000, 9443]) if (!taken.includes(p)) return p;
-  let p = 9001;
-  while (taken.includes(p)) p++;
-  return p;
 }
 
 /** A save that worked here but not on every node: what to tell the administrator, or null when there is nothing to add. */
