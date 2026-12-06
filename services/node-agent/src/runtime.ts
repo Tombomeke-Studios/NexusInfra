@@ -29,17 +29,20 @@ import {
   proxyAliasFor,
   proxyNetworkFor,
   routedDeployments,
+  streamPorts,
   traefikContainerSpec,
   traefikDynamicConfig,
   type ProxyPorts,
   type ProxyRole,
   type ProxyState,
+  type StreamProtocol,
 } from './proxy.js';
 import {
   GAME_CONFIG_DIR,
   GAME_CONFIG_FILE,
   GAME_CONFIG_VOLUME,
   GAME_ROUTER_CONTAINER,
+  gameListenPorts,
   gameQueryCommand,
   gameRouterConfig,
   gameRouterContainerSpec,
@@ -211,12 +214,12 @@ export interface ProxyRuntime {
 /** Traefik could not take its host ports — something else on the machine holds one. */
 export class ProxyPortTakenError extends Error {}
 
-/** `extra`: the cluster's extra entry ports this entry node publishes. */
-export type PublishedProxyPorts = { forward: number; http?: number; https?: number; extra?: number[] };
+/** `extra`: the cluster's extra web entry ports this entry node publishes; `streams`: its TCP and UDP ones. */
+export type PublishedProxyPorts = { forward: number; http?: number; https?: number; extra?: number[]; streams?: { port: number; protocol: StreamProtocol }[] };
 
 /** The ports a proxy in this role actually publishes: an internal node only its forwarding port. */
-function publishedPorts(role: ProxyRole, ports: Omit<ProxyPorts, 'game'>, extra: number[] = []): PublishedProxyPorts {
-  return role === 'entry' ? { http: ports.http, https: ports.https, forward: ports.forward, extra } : { forward: ports.forward };
+function publishedPorts(role: ProxyRole, ports: Omit<ProxyPorts, 'game'>, extra: number[] = [], streams: { port: number; protocol: StreamProtocol }[] = []): PublishedProxyPorts {
+  return role === 'entry' ? { http: ports.http, https: ports.https, forward: ports.forward, extra, streams } : { forward: ports.forward };
 }
 
 /**
@@ -395,12 +398,13 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
     await this.ensureImage(TRAEFIK_IMAGE);
     await this.docker.createVolume({ Name: volume, Labels: { [PROXY_LABEL]: 'config' } });
-    const traefik = await this.ensureTraefik(state.role, ports, state.entryAddresses, state.entryPorts);
+    const streams = streamPorts([...state.streamRoutes, ...state.remoteStreamRoutes]);
+    const traefik = await this.ensureTraefik(state.role, ports, state.entryAddresses, state.entryPorts, streams);
 
     // Each routed server's own network, holding that server and what carries its
-    // domains: Traefik for web ones, the game router for Minecraft ones.
-    const web = new Set(routedDeployments(state.routes));
-    const wanted = routedDeployments([...state.routes, ...state.gameRoutes]);
+    // domains: Traefik for web, TCP and UDP ones, the game router for Minecraft ones.
+    const web = new Set(routedDeployments([...state.routes, ...state.streamRoutes]));
+    const wanted = routedDeployments([...state.routes, ...state.streamRoutes, ...state.gameRoutes]);
     const have = new Set(networks.map((n) => n.Name));
     for (const deploymentId of wanted) {
       const name = proxyNetworkFor(deploymentId, instance);
@@ -421,7 +425,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
     // The routes, once their networks exist. Traefik notices the file change itself.
     const content = traefikDynamicConfig(state);
-    const routes = state.routes.length + state.remoteRoutes.length;
+    const routes = state.routes.length + state.remoteRoutes.length + state.streamRoutes.length + state.remoteStreamRoutes.length;
     if (this.proxyConfigWritten?.content !== content) {
       await this.docker.getContainer(traefik).putArchive(buildTarball(PROXY_CONFIG_FILE, content), { path: PROXY_CONFIG_DIR });
       this.proxyConfigWritten = { content, routes };
@@ -437,7 +441,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       await new Promise((resolve) => setTimeout(resolve, PROXY_SETTLE_MS));
       for (const n of stale) await this.removeNetworkWithMembers(n.Name);
     }
-    return { running: true, role: state.role, ports: publishedPorts(state.role, ports, state.entryPorts), routes, gameProblem: this.gameProblem };
+    return { running: true, role: state.role, ports: publishedPorts(state.role, ports, state.entryPorts, streams), routes, gameProblem: this.gameProblem };
   }
 
   /** The router for Minecraft domains, there only while a domain needs it. Why it cannot run, or null. */
@@ -450,7 +454,8 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     const info = await this.docker.getContainer(games).inspect().catch(() => null);
     const image = await ownImage(this.docker);
     if (!image) return 'Minecraft domains need the node agent to run in a container';
-    const spec = gameRouterContainerSpec({ name: games, volume: gamesVolume, image, port });
+    const extraPorts = gameListenPorts(state);
+    const spec = gameRouterContainerSpec({ name: games, volume: gamesVolume, image, port, extraPorts });
     let id: string;
     if (info?.State?.Running && info.Config?.Labels?.[PROXY_SPEC_LABEL] === spec.Labels[PROXY_SPEC_LABEL]) {
       id = info.Id;
@@ -464,7 +469,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       } catch (err) {
         await container.remove({ force: true, v: true }).catch(() => undefined);
         if (/port is already allocated|address already in use/i.test((err as Error).message)) {
-          return `port ${port} is still in use on this machine — a server that published it keeps it until it is stopped and started`;
+          return `port ${[port, ...extraPorts].join(' or ')} is still in use on this machine — a server that published it keeps it until it is stopped and started`;
         }
         throw err;
       }
@@ -502,18 +507,29 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     const role: ProxyRole = labels['nexusinfra.proxy.role'] === 'internal' ? 'internal' : 'entry';
     const [http, https, forward] = (labels['nexusinfra.proxy.ports'] ?? '').split(',').map(Number);
     const extras = (labels['nexusinfra.proxy.entry-ports'] ?? '').split(',').filter((x) => /^[0-9]{1,5}$/.test(x)).map(Number);
+    const streams = (labels['nexusinfra.proxy.stream-ports'] ?? '')
+      .split(',')
+      .map((x) => /^([0-9]{1,5})\/(tcp|udp)$/.exec(x))
+      .filter((m): m is RegExpExecArray => Boolean(m))
+      .map((m) => ({ port: Number(m[1]), protocol: m[2] as StreamProtocol }));
     return {
       running: Boolean(info.State?.Running),
       role,
-      ports: http && https && forward ? publishedPorts(role, { http, https, forward }, extras) : null,
+      ports: http && https && forward ? publishedPorts(role, { http, https, forward }, extras, streams) : null,
       routes: this.proxyConfigWritten?.routes ?? null,
       gameProblem: this.gameProblem,
     };
   }
 
   /** Traefik's container as the role, ports and pinned image say it should be, running. Its id. */
-  private async ensureTraefik(role: Exclude<ProxyRole, 'off'>, ports: ProxyPorts, entryAddresses: string[], entryPorts: number[]): Promise<string> {
-    const spec = traefikContainerSpec({ name: this.proxy.container, volume: this.proxy.volume, role, ports, entryAddresses, entryPorts });
+  private async ensureTraefik(
+    role: Exclude<ProxyRole, 'off'>,
+    ports: ProxyPorts,
+    entryAddresses: string[],
+    entryPorts: number[],
+    streamPorts: { port: number; protocol: StreamProtocol }[]
+  ): Promise<string> {
+    const spec = traefikContainerSpec({ name: this.proxy.container, volume: this.proxy.volume, role, ports, entryAddresses, entryPorts, streamPorts });
     const info = await this.docker.getContainer(this.proxy.container).inspect().catch(() => null);
     // The spec label covers the image, the command and the ports: a change in
     // any of them (a role, an entry node added) means a container made again.

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import net from 'net';
 import type { AddressInfo } from 'net';
-import { createGameRouter, EMPTY_CONFIG, gameRouterConfig, gameRouterContainerSpec, handshakeName, inRanges, plainAddress, targetFor, type GameRouterConfig } from './gameRouter.js';
+import { createGameRouter, EMPTY_CONFIG, gameListenPorts, gameRouterConfig, gameRouterContainerSpec, handshakeName, inRanges, plainAddress, stripProxyLine, targetFor, type GameRouterConfig } from './gameRouter.js';
+import { GAME_ENTRY } from './proxy.js';
 import { encodeVarInt, minecraftStatusRequest } from './query.js';
 
 const hello = (name: string) => minecraftStatusRequest(name, 25565);
@@ -49,6 +50,20 @@ describe('who goes where', () => {
   it('never sends a forwarded connection on again', () => {
     expect(targetFor(config, 'a.example.com', '192.168.0.10', true)).toMatchObject({ host: 'a' });
     expect(targetFor(config, 'c.example.com', '192.168.0.10', true)).toBeNull();
+  });
+
+  it('routes a name per entry port', () => {
+    const multi: GameRouterConfig = { ...config, ports: { '25566': { local: { 'a.example.com': { host: 'a2', port: 1, lanOnly: false } }, remote: {} } } };
+    expect(targetFor(multi, 'a.example.com', '8.8.8.8', false, 25566)).toMatchObject({ host: 'a2' });
+    expect(targetFor(multi, 'b.example.com', '8.8.8.8', false, 25566)).toBeNull();
+    expect(targetFor(multi, 'a.example.com', '8.8.8.8', false, 25599)).toBeNull();
+    expect(targetFor(multi, 'a.example.com', '192.168.0.10', true, 25566)).toMatchObject({ host: 'a2' });
+  });
+
+  it('reads the entry port from a PROXY line\'s destination port', () => {
+    expect(stripProxyLine(Buffer.from('PROXY TCP4 1.2.3.4 10.0.0.1 5000 25566\r\nxy'))).toEqual({ rest: Buffer.from('xy'), entryPort: 25566 });
+    expect(stripProxyLine(Buffer.from('PROXY UNKNOWN\r\n'))?.entryPort).toBe(GAME_ENTRY);
+    expect(stripProxyLine(Buffer.from('PROXY TCP4 1.2.3.4'))).toBeNull();
   });
 
   it('takes players on an entry node only', () => {
@@ -116,8 +131,16 @@ describe('the router itself', () => {
     expect(await send(inner, [hello('a.example.com')])).toBe('closed');
   });
 
+  it('keeps the entry port when it sends a player on, so one name can be two servers', async () => {
+    const extra = { '25566': { local: { 'a.example.com': to(await game('A2')) }, remote: {} } };
+    const inner = await router({ entry: false, entryAddresses: ['127.0.0.1'], local: { 'a.example.com': to(await game('A1')) }, ports: extra });
+    const remoteOn = (port: number) => ({ '25566': { local: {}, remote: { 'a.example.com': to(port) } } });
+    const outer = await listen(createGameRouter(() => ({ ...EMPTY_CONFIG, entry: true, lanRanges: ['127.0.0.0/8'], remote: { 'a.example.com': to(inner) }, ports: remoteOn(inner) }), 25566));
+    expect(await send(outer, [hello('a.example.com')])).toMatch(/^A2:/);
+  });
+
   it('believes a forwarded connection from entry nodes only', async () => {
-    const line = Buffer.from('PROXY TCP4 192.168.0.5 192.168.0.1 5 5\r\n');
+    const line = Buffer.from('PROXY TCP4 192.168.0.5 192.168.0.1 5 25565\r\n');
     const port = await router({ entry: false, entryAddresses: ['10.0.0.1'], local: { 'a.example.com': to(await game('A')) } });
     expect(await send(port, [line, hello('a.example.com')])).toBe('closed');
   });
@@ -134,10 +157,25 @@ describe('its container', () => {
   it('is told its routes by the proxy state', () => {
     const config = gameRouterConfig({
       role: 'entry', lanRanges: ['10.0.0.0/8'], entryAddresses: ['10.0.0.1'], entryPorts: [], routes: [], remoteRoutes: [],
-      gameRoutes: [{ domain: 'a.example.com', deploymentId: 'd1', containerPort: 25565, lanOnly: true, entryPort: 80, tls: false }],
-      remoteGameRoutes: [{ domain: 'b.example.com', address: '10.0.0.2', port: 25565, lanOnly: false, entryPort: 80, tls: false }],
+      gamePorts: [25566], streamRoutes: [], remoteStreamRoutes: [],
+      gameRoutes: [
+        { domain: 'a.example.com', deploymentId: 'd1', containerPort: 25565, lanOnly: true, entryPort: GAME_ENTRY, tls: false },
+        { domain: 'a.example.com', deploymentId: 'd2', containerPort: 25565, lanOnly: false, entryPort: 25566, tls: false },
+      ],
+      remoteGameRoutes: [{ domain: 'b.example.com', address: '10.0.0.2', port: 25565, lanOnly: false, entryPort: GAME_ENTRY, tls: false }],
     });
     expect(config.local['a.example.com']).toEqual({ host: 'nexusinfra-route-d1', port: 25565, lanOnly: true });
     expect(config.remote['b.example.com']).toEqual({ host: '10.0.0.2', port: 25565, lanOnly: false });
+    expect(config.ports).toEqual({ '25566': { local: { 'a.example.com': { host: 'nexusinfra-route-d2', port: 25565, lanOnly: false } }, remote: {} } });
+  });
+
+  it('opens the extra Minecraft entry ports on an entry node only, and is made again when they change', () => {
+    expect(gameListenPorts({ role: 'entry', gamePorts: [25567, 25566] })).toEqual([25566, 25567]);
+    expect(gameListenPorts({ role: 'internal', gamePorts: [25566] })).toEqual([]);
+    const plain = gameRouterContainerSpec({ name: 'g', volume: 'v', image: 'sha256:x', port: 25565 });
+    const spec = gameRouterContainerSpec({ name: 'g', volume: 'v', image: 'sha256:x', port: 25565, extraPorts: [25566] });
+    expect(spec.HostConfig.PortBindings['30000/tcp']).toEqual([{ HostIp: '0.0.0.0', HostPort: '25566' }]);
+    expect(spec.Cmd.slice(-1)).toEqual(['30000=25566']);
+    expect(spec.Labels).not.toEqual(plain.Labels);
   });
 });

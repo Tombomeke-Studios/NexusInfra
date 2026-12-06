@@ -27,6 +27,12 @@ import { isDeploymentId } from './volumes.js';
 // (ENTRY_PORT_HEADER, set by the entry node over whatever the client sent), and
 // that node's forwarding routers match on it.
 //
+// A TCP or UDP route is not routed by name — those carry none — so its entry
+// port goes to one server whatever name a client used. Only an entry node has
+// them: a server here is reached over its proxy network, one on another node at
+// the host port it publishes there. LAN only works for TCP (Traefik matches the
+// client's address); UDP has no such check, so a UDP route is open to everyone.
+//
 // One Traefik per node, run by the agent. It never gets the Docker socket and
 // never talks to the orchestrator: the agent writes its routes into a file on a
 // named volume, which Traefik watches. A Traefik that restarts while the agent
@@ -60,6 +66,9 @@ const WEBSECURE_PORT = 8443;
 const FORWARD_PORT = 8480;
 /** Extra entry port number i listens on EXTRA_PORT_BASE + i inside the container. */
 const EXTRA_PORT_BASE = 20000;
+/** The same for TCP and UDP routes' entry ports. */
+const TCP_PORT_BASE = 21000;
+const UDP_PORT_BASE = 22000;
 
 /** The entry port a forwarded request came in on, set by the entry node. Never trusted from a client: the entry node overwrites it. */
 export const ENTRY_PORT_HEADER = 'X-Nexusinfra-Entry';
@@ -68,6 +77,13 @@ export const HTTP_ENTRY = 80;
 export const HTTPS_ENTRY = 443;
 /** What a route from an orchestrator before entry ports answers on: both of them. */
 export const DEFAULT_ENTRY_PORTS = [HTTP_ENTRY, HTTPS_ENTRY];
+/**
+ * The Minecraft entry port every entry node has: its game router's own port,
+ * wherever it is published (PROXY_GAME_PORT). Any other Minecraft entry port is
+ * an extra one. An orchestrator from before said 80 for a Minecraft route; that
+ * is read as this.
+ */
+export const GAME_ENTRY = 25565;
 
 /** Private, loopback, link-local and unique-local addresses: what "on the LAN" means unless an administrator says otherwise. */
 export const DEFAULT_LAN_RANGES = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'];
@@ -118,6 +134,28 @@ export interface RemoteRoute {
   tls: boolean;
 }
 
+export type StreamProtocol = 'tcp' | 'udp';
+
+/** A TCP or UDP entry port and the server on this node it goes to, whatever name a client used. */
+export interface StreamRoute {
+  domain: string;
+  deploymentId: string;
+  containerPort: number;
+  lanOnly: boolean;
+  entryPort: number;
+  protocol: StreamProtocol;
+}
+
+/** The same for a server on another node: `address`:`port` is the host port it publishes there. */
+export interface RemoteStreamRoute {
+  domain: string;
+  address: string;
+  port: number;
+  lanOnly: boolean;
+  entryPort: number;
+  protocol: StreamProtocol;
+}
+
 export interface ProxyState {
   role: ProxyRole;
   lanRanges: string[];
@@ -127,9 +165,14 @@ export interface ProxyState {
   entryPorts: number[];
   routes: ProxyRoute[];
   remoteRoutes: RemoteRoute[];
-  /** The same two for Minecraft servers, which the game router carries (gameRouter.ts). */
+  /** The same two for Minecraft servers, which the game router carries (gameRouter.ts); `entryPort` is GAME_ENTRY or one of `gamePorts`. */
   gameRoutes: ProxyRoute[];
   remoteGameRoutes: RemoteRoute[];
+  /** The extra Minecraft entry ports (not GAME_ENTRY), sorted. The game router opens them on an entry node. */
+  gamePorts: number[];
+  /** TCP and UDP routes, on an entry node only. */
+  streamRoutes: StreamRoute[];
+  remoteStreamRoutes: RemoteStreamRoute[];
 }
 
 /**
@@ -198,12 +241,22 @@ export function parseProxyState(body: unknown): { state: ProxyState } | { error:
     return { error: `entryAddresses must be at most ${MAX_ENTRY_ADDRESSES} node addresses` };
   }
 
-  const extraIn = b.entryPorts ?? [];
-  if (!Array.isArray(extraIn) || extraIn.length > MAX_EXTRA_ENTRY_PORTS) return { error: `entryPorts must be a list of at most ${MAX_EXTRA_ENTRY_PORTS}` };
-  if (!extraIn.every((p) => isPort(p) && !DEFAULT_ENTRY_PORTS.includes(p))) return { error: 'an extra entry port must be a port number other than 80 and 443' };
-  const entryPorts = [...new Set(extraIn as number[])].sort((x, y) => x - y);
-  if (entryPorts.length !== extraIn.length) return { error: 'an extra entry port is listed twice' };
+  const readPorts = (raw: unknown, what: string, reserved: number[]): number[] | string => {
+    const list = raw ?? [];
+    if (!Array.isArray(list) || list.length > MAX_EXTRA_ENTRY_PORTS) return `${what} must be a list of at most ${MAX_EXTRA_ENTRY_PORTS}`;
+    if (!list.every((p) => isPort(p) && !reserved.includes(p))) return `an extra ${what.replace(/s$/, '')} must be a port number other than ${reserved.join(' and ')}`;
+    const ports = [...new Set(list as number[])].sort((x, y) => x - y);
+    if (ports.length !== list.length) return `${what}: a port is listed twice`;
+    return ports;
+  };
+  const entryPorts = readPorts(b.entryPorts, 'entryPorts', DEFAULT_ENTRY_PORTS);
+  if (typeof entryPorts === 'string') return { error: entryPorts };
+  const gamePorts = readPorts(b.gamePorts, 'gamePorts', [...DEFAULT_ENTRY_PORTS, GAME_ENTRY]);
+  if (typeof gamePorts === 'string') return { error: gamePorts };
+  const both = gamePorts.find((p) => entryPorts.includes(p));
+  if (both) return { error: `port ${both} cannot be both a web and a Minecraft entry port` };
   const known = new Set([...DEFAULT_ENTRY_PORTS, ...entryPorts]);
+  const knownGame = new Set([GAME_ENTRY, ...gamePorts]);
   // A route's entry port and protocol. Absent (an orchestrator from before
   // entry ports): the route answers on 80 and 443, as then.
   const readEntries = (r: Record<string, unknown>): { port: number; tls: boolean }[] | string => {
@@ -213,26 +266,23 @@ export function parseProxyState(body: unknown): { state: ProxyState } | { error:
     if ((r.entryPort === HTTP_ENTRY && r.tls) || (r.entryPort === HTTPS_ENTRY && !r.tls)) return 'cannot change what 80 and 443 speak';
     return [{ port: r.entryPort, tls: r.tls }];
   };
+  // A Minecraft route's entry port; 80 or none is an orchestrator from before, which meant the game router's own.
+  const readGameEntry = (r: Record<string, unknown>): number | string => {
+    if (r.entryPort === undefined || r.entryPort === HTTP_ENTRY) return GAME_ENTRY;
+    if (!isPort(r.entryPort) || !knownGame.has(r.entryPort)) return 'has a Minecraft entry port this cluster does not open';
+    return r.entryPort;
+  };
 
-  const lists = [b.routes ?? [], b.remoteRoutes ?? [], b.gameRoutes ?? [], b.remoteGameRoutes ?? []];
+  const lists = [b.routes ?? [], b.remoteRoutes ?? [], b.gameRoutes ?? [], b.remoteGameRoutes ?? [], b.streamRoutes ?? [], b.remoteStreamRoutes ?? []];
   if (!lists.every(Array.isArray) || lists.reduce((n: number, l) => n + (l as unknown[]).length, 0) > MAX_ROUTES) {
     return { error: `routes must be lists of at most ${MAX_ROUTES} in all` };
   }
-  // A domain on one entry port goes to one place. A Minecraft domain takes the
-  // whole name: the game router, not an entry port, carries it.
+  // A name-routed entry port (web or Minecraft) goes to one place per domain;
+  // a TCP or UDP one to one place, full stop.
   const claimed = new Set<string>();
-  const gameDomains = new Set<string>();
-  const webDomains = new Set<string>();
-  const claim = (domain: string, port: number | 'game') => {
-    if (port === 'game') {
-      if (gameDomains.has(domain) || webDomains.has(domain)) return false;
-      gameDomains.add(domain);
-      return true;
-    }
-    const key = `${domain}:${port}`;
-    if (gameDomains.has(domain) || claimed.has(key)) return false;
+  const claim = (key: string) => {
+    if (claimed.has(key)) return false;
     claimed.add(key);
-    webDomains.add(domain);
     return true;
   };
 
@@ -244,14 +294,16 @@ export function parseProxyState(body: unknown): { state: ProxyState } | { error:
       if (!isPort(r.containerPort)) return `route ${r.domain} has an invalid port`;
       if (typeof r.lanOnly !== 'boolean') return `route ${r.domain} must say whether it is LAN only`;
       if (game) {
-        if (!claim(r.domain, 'game')) return `${r.domain} is routed twice`;
-        into.push({ domain: r.domain, deploymentId: r.deploymentId, containerPort: r.containerPort, lanOnly: r.lanOnly, entryPort: HTTP_ENTRY, tls: false });
+        const port = readGameEntry(r);
+        if (typeof port === 'string') return `route ${r.domain} ${port}`;
+        if (!claim(`game:${r.domain}:${port}`)) return `${r.domain} is routed twice on ${port}`;
+        into.push({ domain: r.domain, deploymentId: r.deploymentId, containerPort: r.containerPort, lanOnly: r.lanOnly, entryPort: port, tls: false });
         continue;
       }
       const entries = readEntries(r);
       if (typeof entries === 'string') return `route ${r.domain} ${entries}`;
       for (const e of entries) {
-        if (!claim(r.domain, e.port)) return `${r.domain} is routed twice on ${e.port}`;
+        if (!claim(`web:${r.domain}:${e.port}`)) return `${r.domain} is routed twice on ${e.port}`;
         into.push({ domain: r.domain, deploymentId: r.deploymentId, containerPort: r.containerPort, lanOnly: r.lanOnly, entryPort: e.port, tls: e.tls });
       }
     }
@@ -265,16 +317,51 @@ export function parseProxyState(body: unknown): { state: ProxyState } | { error:
       if (!isPort(r.port)) return `remote route ${r.domain} has an invalid port`;
       if (typeof r.lanOnly !== 'boolean') return `remote route ${r.domain} must say whether it is LAN only`;
       if (game) {
-        if (!claim(r.domain, 'game')) return `${r.domain} is routed twice`;
-        into.push({ domain: r.domain, address: r.address, port: r.port, lanOnly: r.lanOnly, entryPort: HTTP_ENTRY, tls: false });
+        const port = readGameEntry(r);
+        if (typeof port === 'string') return `remote route ${r.domain} ${port}`;
+        if (!claim(`game:${r.domain}:${port}`)) return `${r.domain} is routed twice on ${port}`;
+        into.push({ domain: r.domain, address: r.address, port: r.port, lanOnly: r.lanOnly, entryPort: port, tls: false });
         continue;
       }
       const entries = readEntries(r);
       if (typeof entries === 'string') return `remote route ${r.domain} ${entries}`;
       for (const e of entries) {
-        if (!claim(r.domain, e.port)) return `${r.domain} is routed twice on ${e.port}`;
+        if (!claim(`web:${r.domain}:${e.port}`)) return `${r.domain} is routed twice on ${e.port}`;
         into.push({ domain: r.domain, address: r.address, port: r.port, lanOnly: r.lanOnly, entryPort: e.port, tls: e.tls });
       }
+    }
+    return null;
+  };
+  // A TCP entry port is not also a web or Minecraft one: Traefik would have two listeners on one port.
+  const nameRouted = new Set([...DEFAULT_ENTRY_PORTS, ...entryPorts, GAME_ENTRY, ...gamePorts]);
+  const readStream = (r: Record<string, unknown>, label: string): { protocol: StreamProtocol; entryPort: number; lanOnly: boolean } | string => {
+    if (!isRouteDomain(r.domain)) return `a ${label} has an invalid domain`;
+    if (r.protocol !== 'tcp' && r.protocol !== 'udp') return `${label} ${r.domain} must be tcp or udp`;
+    if (!isPort(r.entryPort)) return `${label} ${r.domain} has an invalid entry port`;
+    if (typeof r.lanOnly !== 'boolean') return `${label} ${r.domain} must say whether it is LAN only`;
+    if (r.protocol === 'udp' && r.lanOnly) return `${label} ${r.domain}: a UDP route cannot be LAN only`;
+    if (r.protocol === 'tcp' && nameRouted.has(r.entryPort)) return `${label} ${r.domain}: port ${r.entryPort} is a web or Minecraft entry port`;
+    if (!claim(`${r.protocol}:${r.entryPort}`)) return `port ${r.entryPort} ${r.protocol.toUpperCase()} is routed twice`;
+    return { protocol: r.protocol, entryPort: r.entryPort, lanOnly: r.lanOnly };
+  };
+  const streamRoutes: StreamRoute[] = [];
+  const remoteStreamRoutes: RemoteStreamRoute[] = [];
+  const readStreams = (local: unknown[], remote: unknown[]): string | null => {
+    for (const raw of local) {
+      const r = (raw ?? {}) as Record<string, unknown>;
+      const s = readStream(r, 'TCP/UDP route');
+      if (typeof s === 'string') return s;
+      if (typeof r.deploymentId !== 'string' || !isDeploymentId(r.deploymentId)) return `route ${r.domain} has an invalid server id`;
+      if (!isPort(r.containerPort)) return `route ${r.domain} has an invalid port`;
+      streamRoutes.push({ domain: r.domain as string, deploymentId: r.deploymentId, containerPort: r.containerPort, ...s });
+    }
+    for (const raw of remote) {
+      const r = (raw ?? {}) as Record<string, unknown>;
+      const s = readStream(r, 'remote TCP/UDP route');
+      if (typeof s === 'string') return s;
+      if (!isNodeAddress(r.address)) return `remote route ${r.domain} has an invalid node address`;
+      if (!isPort(r.port)) return `remote route ${r.domain} has an invalid port`;
+      remoteStreamRoutes.push({ domain: r.domain as string, address: r.address, port: r.port, ...s });
     }
     return null;
   };
@@ -282,18 +369,40 @@ export function parseProxyState(body: unknown): { state: ProxyState } | { error:
   const remoteRoutes: RemoteRoute[] = [];
   const gameRoutes: ProxyRoute[] = [];
   const remoteGameRoutes: RemoteRoute[] = [];
-  const [localIn, remoteIn, gamesIn, remoteGamesIn] = lists as unknown[][];
-  const bad = readLocal(localIn, routes, false) ?? readRemote(remoteIn, remoteRoutes, false) ?? readLocal(gamesIn, gameRoutes, true) ?? readRemote(remoteGamesIn, remoteGameRoutes, true);
+  const [localIn, remoteIn, gamesIn, remoteGamesIn, streamsIn, remoteStreamsIn] = lists as unknown[][];
+  const bad =
+    readLocal(localIn, routes, false) ??
+    readRemote(remoteIn, remoteRoutes, false) ??
+    readLocal(gamesIn, gameRoutes, true) ??
+    readRemote(remoteGamesIn, remoteGameRoutes, true) ??
+    readStreams(streamsIn, remoteStreamsIn);
   if (bad) return { error: bad };
+  if (entryPorts.length + gamePorts.length + streamPorts([...streamRoutes, ...remoteStreamRoutes]).length > MAX_EXTRA_ENTRY_PORTS) {
+    return { error: `at most ${MAX_EXTRA_ENTRY_PORTS} extra entry ports in all` };
+  }
   // Only an entry node sends anything onwards; anything else would be a node
   // relaying requests it was never meant to see.
   if (role !== 'entry' && remoteRoutes.length + remoteGameRoutes.length) return { error: 'only an entry node has routes to other nodes' };
+  if (role !== 'entry' && streamRoutes.length + remoteStreamRoutes.length) return { error: 'only an entry node has TCP and UDP routes' };
   if (role === 'off' && routes.length + gameRoutes.length) return { error: 'a node without a proxy has no routes' };
 
-  return { state: { role, lanRanges: [...lanRanges] as string[], entryAddresses: [...entryAddresses] as string[], entryPorts, routes, remoteRoutes, gameRoutes, remoteGameRoutes } };
+  return {
+    state: { role, lanRanges: [...lanRanges] as string[], entryAddresses: [...entryAddresses] as string[], entryPorts, routes, remoteRoutes, gameRoutes, remoteGameRoutes, gamePorts, streamRoutes, remoteStreamRoutes },
+  };
 }
 
-/** Why the cluster's extra entry ports cannot open on this node — one is a port its proxy already uses — or null. */
+/** The TCP and UDP entry ports routes use, once each, sorted by port then protocol. */
+export function streamPorts(routes: { entryPort: number; protocol: StreamProtocol }[]): { port: number; protocol: StreamProtocol }[] {
+  const seen = new Map<string, { port: number; protocol: StreamProtocol }>();
+  for (const r of routes) seen.set(`${r.entryPort}/${r.protocol}`, { port: r.entryPort, protocol: r.protocol });
+  return [...seen.values()].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
+}
+
+/**
+ * Why the cluster's extra entry ports cannot open on this node — one is a port
+ * its proxy already uses — or null. `ports`: the TCP ones (web, Minecraft and
+ * TCP routes'); a UDP port takes nothing of the proxy's.
+ */
 export function entryPortClash(entryPorts: number[], ports: ProxyPorts): string | null {
   const own: [number, string][] = [[ports.http, 'PROXY_HTTP_PORT'], [ports.https, 'PROXY_HTTPS_PORT'], [ports.forward, 'PROXY_FORWARD_PORT'], [ports.game, 'PROXY_GAME_PORT']];
   for (const port of entryPorts) {
@@ -303,6 +412,12 @@ export function entryPortClash(entryPorts: number[], ports: ProxyPorts): string 
   return null;
 }
 
+/** Every extra TCP port an entry node opens for `state`: web, Minecraft and TCP routes'. */
+export function tcpEntryPorts(state: Pick<ProxyState, 'entryPorts' | 'gamePorts' | 'streamRoutes' | 'remoteStreamRoutes'>): number[] {
+  const tcp = streamPorts([...state.streamRoutes, ...state.remoteStreamRoutes]).filter((p) => p.protocol === 'tcp').map((p) => p.port);
+  return [...new Set([...state.entryPorts, ...state.gamePorts, ...tcp])].sort((a, b) => a - b);
+}
+
 /** The Traefik entry point a route's entry port is: web, websecure, or an extra one's own. */
 export function entryPointFor(port: number): string {
   if (port === HTTP_ENTRY) return 'web';
@@ -310,8 +425,13 @@ export function entryPointFor(port: number): string {
   return `p${port}`;
 }
 
+/** A TCP or UDP route's Traefik entry point. */
+export function streamEntryPointFor(port: number, protocol: StreamProtocol): string {
+  return `${protocol === 'tcp' ? 't' : 'u'}${port}`;
+}
+
 /** Every server that has a route here, once each. */
-export function routedDeployments(routes: ProxyRoute[]): string[] {
+export function routedDeployments(routes: { deploymentId: string }[]): string[] {
   return [...new Set(routes.map((r) => r.deploymentId))].sort();
 }
 
@@ -385,13 +505,40 @@ export function traefikDynamicConfig(state: ProxyState): string {
     middlewares[stripEntry] = { headers: { customRequestHeaders: { [ENTRY_PORT_HEADER]: '' } } };
   }
 
+  // TCP and UDP: one router per entry port, on an entry node only. A TCP
+  // router without TLS matches every connection with HostSNI(`*`); LAN only is
+  // the client's address, as for the web. UDP routers match nothing at all.
+  const streams: Record<StreamProtocol, { routers: Record<string, unknown>; services: Record<string, unknown> }> = {
+    tcp: { routers: {}, services: {} },
+    udp: { routers: {}, services: {} },
+  };
+  if (entry) {
+    const lan = `(${state.lanRanges.map((r) => `ClientIP(\`${r}\`)`).join(' || ')})`;
+    const add = (route: { lanOnly: boolean; entryPort: number; protocol: StreamProtocol }, service: string, address: string) => {
+      const ep = streamEntryPointFor(route.entryPort, route.protocol);
+      const out = streams[route.protocol];
+      out.services[service] = { loadBalancer: { servers: [{ address }] } };
+      out.routers[ep] =
+        route.protocol === 'tcp'
+          ? { rule: route.lanOnly ? `HostSNI(\`*\`) && ${lan}` : 'HostSNI(`*`)', service, entryPoints: [ep] }
+          : { service, entryPoints: [ep] };
+    };
+    for (const route of state.streamRoutes) add(route, `srv-${route.deploymentId}-${route.containerPort}-${route.protocol}`, `${proxyAliasFor(route.deploymentId)}:${route.containerPort}`);
+    for (const route of state.remoteStreamRoutes) add(route, `node-${route.address.replace(/[^0-9a-f]/gi, '-')}-${route.port}-${route.protocol}`, `${hostOf(route.address)}:${route.port}`);
+  }
+
   // Empty sections are left out: Traefik refuses a file with an empty
   // `routers` ("cannot be a standalone element") and then serves nothing from it.
+  const out: Record<string, unknown> = {};
   const http: Record<string, unknown> = {};
   if (Object.keys(routers).length) http.routers = routers;
   if (Object.keys(services).length) http.services = services;
   if (Object.keys(middlewares).length) http.middlewares = middlewares;
-  return `${JSON.stringify(Object.keys(http).length ? { http } : {}, null, 2)}\n`;
+  if (Object.keys(http).length) out.http = http;
+  for (const protocol of ['tcp', 'udp'] as const) {
+    if (Object.keys(streams[protocol].routers).length) out[protocol] = streams[protocol];
+  }
+  return `${JSON.stringify(out, null, 2)}\n`;
 }
 
 /** Ports the node publishes its proxy on, from `PROXY_HTTP_PORT` / `PROXY_HTTPS_PORT` / `PROXY_FORWARD_PORT` / `PROXY_GAME_PORT`. */
@@ -430,11 +577,23 @@ export function proxyPortsFromEnv(env: Record<string, string | undefined>): Prox
  * The forwarding entry point trusts `X-Forwarded-*` from the entry nodes only,
  * so a server sees its visitor's address rather than the entry node's.
  */
-export function traefikContainerSpec(opts: { name: string; volume: string; role: Exclude<ProxyRole, 'off'>; ports: ProxyPorts; entryAddresses: string[]; entryPorts?: number[] }) {
+export function traefikContainerSpec(opts: {
+  name: string;
+  volume: string;
+  role: Exclude<ProxyRole, 'off'>;
+  ports: ProxyPorts;
+  entryAddresses: string[];
+  entryPorts?: number[];
+  /** TCP and UDP routes' entry ports (`streamPorts`). */
+  streamPorts?: { port: number; protocol: StreamProtocol }[];
+}) {
   const entry = opts.role === 'entry';
   // An internal node opens none: they are only for visitors. So adding one does
   // not make an internal node's Traefik again.
   const extras = entry ? [...(opts.entryPorts ?? [])].sort((a, b) => a - b) : [];
+  const streamList = entry ? [...(opts.streamPorts ?? [])].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol)) : [];
+  const tcpStreams = streamList.filter((p) => p.protocol === 'tcp').map((p) => p.port);
+  const udpStreams = streamList.filter((p) => p.protocol === 'udp').map((p) => p.port);
   const web = `${WEB_PORT}/tcp`;
   const websecure = `${WEBSECURE_PORT}/tcp`;
   const forward = `${FORWARD_PORT}/tcp`;
@@ -444,6 +603,8 @@ export function traefikContainerSpec(opts: { name: string; volume: string; role:
   const Cmd = [
     ...(entry ? [`--entrypoints.web.address=:${WEB_PORT}`, `--entrypoints.websecure.address=:${WEBSECURE_PORT}`] : []),
     ...extras.map((port, i) => `--entrypoints.${entryPointFor(port)}.address=:${EXTRA_PORT_BASE + i}`),
+    ...tcpStreams.map((port, i) => `--entrypoints.${streamEntryPointFor(port, 'tcp')}.address=:${TCP_PORT_BASE + i}/tcp`),
+    ...udpStreams.map((port, i) => `--entrypoints.${streamEntryPointFor(port, 'udp')}.address=:${UDP_PORT_BASE + i}/udp`),
     `--entrypoints.forward.address=:${FORWARD_PORT}`,
     ...trusted,
     `--providers.file.directory=${PROXY_CONFIG_DIR}`,
@@ -469,10 +630,13 @@ export function traefikContainerSpec(opts: { name: string; volume: string; role:
     ExposedPorts[web] = {};
     ExposedPorts[websecure] = {};
   }
-  extras.forEach((port, i) => {
-    PortBindings[`${EXTRA_PORT_BASE + i}/tcp`] = publishOn(port);
-    ExposedPorts[`${EXTRA_PORT_BASE + i}/tcp`] = {};
-  });
+  const publish = (inside: string, port: number) => {
+    PortBindings[inside] = publishOn(port);
+    ExposedPorts[inside] = {};
+  };
+  extras.forEach((port, i) => publish(`${EXTRA_PORT_BASE + i}/tcp`, port));
+  tcpStreams.forEach((port, i) => publish(`${TCP_PORT_BASE + i}/tcp`, port));
+  udpStreams.forEach((port, i) => publish(`${UDP_PORT_BASE + i}/udp`, port));
   const spec = createHash('sha256').update(JSON.stringify({ image: TRAEFIK_IMAGE, Cmd, PortBindings })).digest('hex').slice(0, 16);
   return {
     Image: TRAEFIK_IMAGE,
@@ -484,6 +648,7 @@ export function traefikContainerSpec(opts: { name: string; volume: string; role:
       'nexusinfra.proxy.ports': `${opts.ports.http},${opts.ports.https},${opts.ports.forward}`,
       // Whether a route is HTTPS is in the routes file, and changes without making Traefik again.
       'nexusinfra.proxy.entry-ports': extras.join(','),
+      'nexusinfra.proxy.stream-ports': streamList.map((p) => `${p.port}/${p.protocol}`).join(','),
     },
     Cmd,
     User: '65534:65534',

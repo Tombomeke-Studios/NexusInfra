@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { entryPortClash, parseProxyState, type ProxyPorts } from './proxy.js';
+import { entryPortClash, tcpEntryPorts, parseProxyState, type ProxyPorts } from './proxy.js';
 import { ProxyPortTakenError, type ProxyRuntime } from './runtime.js';
 import type { HostAddressWatcher } from './hostAddress.js';
 
@@ -40,7 +40,7 @@ export function createProxyRouter(runtime: ProxyRuntime, options: ProxyRouterOpt
     const ports = options.ports;
     if (parsed.state.role !== 'off' && 'problem' in ports) return res.status(409).json({ error: `this node's proxy settings are wrong: ${ports.problem}` });
     // Before anything changes: Traefik made again with a port it cannot take would take every domain down with it.
-    const clash = parsed.state.role === 'entry' && !('problem' in ports) ? entryPortClash(parsed.state.entryPorts, ports) : null;
+    const clash = parsed.state.role === 'entry' && !('problem' in ports) ? entryPortClash(tcpEntryPorts(parsed.state), ports) : null;
     if (clash) return res.status(409).json({ error: clash });
 
     const run = queue.then(() => runtime.applyProxy(parsed.state, ports as ProxyPorts));

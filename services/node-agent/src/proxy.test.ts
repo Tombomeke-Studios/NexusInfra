@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_LAN_RANGES,
   ENTRY_PORT_HEADER,
+  GAME_ENTRY,
   MAX_EXTRA_ENTRY_PORTS,
   MAX_LAN_RANGES,
   PROXY_LABEL,
@@ -17,6 +18,8 @@ import {
   proxyNetworkFor,
   proxyPortsFromEnv,
   routedDeployments,
+  streamPorts,
+  tcpEntryPorts,
   traefikContainerSpec,
   traefikDynamicConfig,
   type ProxyState,
@@ -72,11 +75,11 @@ const base = { role: 'entry', lanRanges: ['10.0.0.0/8'], entryAddresses: ['192.1
 describe('parseProxyState', () => {
   it('takes a well-formed request', () => {
     const parsed = parseProxyState({ ...base, routes: [route], remoteRoutes: [remote] });
-    expect(parsed).toEqual({ state: { ...base, routes: [route], remoteRoutes: [remote], gameRoutes: [], remoteGameRoutes: [] } });
+    expect(parsed).toEqual({ state: { ...base, routes: [route], remoteRoutes: [remote], gameRoutes: [], remoteGameRoutes: [], gamePorts: [], streamRoutes: [], remoteStreamRoutes: [] } });
   });
 
   it('uses the default LAN ranges, and no entry nodes or routes, when none are given', () => {
-    expect(parseProxyState({ role: 'off' })).toEqual({ state: { role: 'off', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: [], entryPorts: [], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [] } });
+    expect(parseProxyState({ role: 'off' })).toEqual({ state: { role: 'off', lanRanges: DEFAULT_LAN_RANGES, entryAddresses: [], entryPorts: [], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [], gamePorts: [], streamRoutes: [], remoteStreamRoutes: [] } });
   });
 
   it('puts a route on 80 and 443 when an older orchestrator names no entry ports', () => {
@@ -109,10 +112,63 @@ describe('parseProxyState', () => {
   });
 
   it('checks game routes as it does the others', () => {
-    expect(parseProxyState({ ...base, gameRoutes: [route], remoteGameRoutes: [remote] })).toMatchObject({ state: { gameRoutes: [route], remoteGameRoutes: [remote] } });
-    expect(parseProxyState({ ...base, routes: [route], gameRoutes: [route] })).toHaveProperty('error');
+    // 80 is an orchestrator from before: it meant the game router's own port.
+    expect(parseProxyState({ ...base, gameRoutes: [route], remoteGameRoutes: [remote] })).toMatchObject({
+      state: { gameRoutes: [{ ...route, entryPort: GAME_ENTRY }], remoteGameRoutes: [{ ...remote, entryPort: GAME_ENTRY }] },
+    });
+    expect(parseProxyState({ ...base, gameRoutes: [route, route] })).toHaveProperty('error');
     expect(parseProxyState({ ...base, gameRoutes: [{ ...route, domain: 'a`b' }] })).toHaveProperty('error');
     expect(parseProxyState({ ...base, role: 'internal', remoteGameRoutes: [remote] })).toHaveProperty('error');
+  });
+
+  it('lets one name carry a website and a Minecraft server, and Minecraft on more than one port', () => {
+    const parsed = parseProxyState({
+      ...base,
+      gamePorts: [25566],
+      routes: [route],
+      gameRoutes: [{ ...route, entryPort: GAME_ENTRY }, { ...route, deploymentId: 'dep-2', entryPort: 25566 }],
+    });
+    expect('state' in parsed && parsed.state.gameRoutes.map((r) => [r.deploymentId, r.entryPort])).toEqual([['dep-1', GAME_ENTRY], ['dep-2', 25566]]);
+    expect(parseProxyState({ ...base, gameRoutes: [{ ...route, entryPort: 25566 }] })).toEqual({ error: expect.stringMatching(/Minecraft entry port this cluster does not open/) });
+    expect(parseProxyState({ ...base, entryPorts: [25566], gamePorts: [25566] })).toEqual({ error: expect.stringMatching(/both a web and a Minecraft/) });
+    expect(parseProxyState({ ...base, gamePorts: [GAME_ENTRY] })).toHaveProperty('error');
+  });
+
+  describe('TCP and UDP routes', () => {
+    const tcp = { domain: 'terraria.example.com', deploymentId: 'dep-3', containerPort: 7777, lanOnly: true, entryPort: 7777, protocol: 'tcp' };
+    const udp = { ...tcp, domain: 'valheim.example.com', deploymentId: 'dep-4', containerPort: 2456, lanOnly: false, entryPort: 2456, protocol: 'udp' };
+    const far = { domain: 'far.example.com', address: '192.168.0.229', port: 30001, lanOnly: false, entryPort: 7777, protocol: 'udp' };
+
+    it('takes them on an entry node, here and on other nodes', () => {
+      const parsed = parseProxyState({ ...base, streamRoutes: [tcp, udp], remoteStreamRoutes: [far] });
+      expect(parsed).toMatchObject({ state: { streamRoutes: [tcp, udp], remoteStreamRoutes: [far] } });
+    });
+
+    it('gives a TCP or UDP port to one server, whatever the domain — but TCP and UDP on one number are two', () => {
+      expect(parseProxyState({ ...base, streamRoutes: [tcp, { ...tcp, domain: 'other.example.com', deploymentId: 'dep-9' }] })).toEqual({ error: expect.stringMatching(/7777 TCP is routed twice/) });
+      expect(parseProxyState({ ...base, streamRoutes: [tcp, { ...tcp, protocol: 'udp', lanOnly: false }] })).toHaveProperty('state');
+    });
+
+    it('refuses UDP as LAN only, a TCP port that is a web or Minecraft one, and any of them on another kind of node', () => {
+      expect(parseProxyState({ ...base, streamRoutes: [{ ...udp, lanOnly: true }] })).toEqual({ error: expect.stringMatching(/UDP route cannot be LAN only/) });
+      expect(parseProxyState({ ...base, entryPorts: [7777], streamRoutes: [tcp] })).toEqual({ error: expect.stringMatching(/web or Minecraft entry port/) });
+      expect(parseProxyState({ ...base, streamRoutes: [{ ...tcp, entryPort: 443 }] })).toHaveProperty('error');
+      expect(parseProxyState({ ...base, streamRoutes: [{ ...tcp, entryPort: GAME_ENTRY }] })).toHaveProperty('error');
+      expect(parseProxyState({ ...base, streamRoutes: [{ ...tcp, protocol: 'sctp' }] })).toHaveProperty('error');
+      expect(parseProxyState({ ...base, role: 'internal', streamRoutes: [tcp] })).toEqual({ error: 'only an entry node has TCP and UDP routes' });
+    });
+
+    it('counts every extra port, of any kind, toward the one bound', () => {
+      const many = Array.from({ length: MAX_EXTRA_ENTRY_PORTS }, (_, i) => ({ ...udp, entryPort: 40000 + i }));
+      expect(parseProxyState({ ...base, streamRoutes: many })).toHaveProperty('state');
+      expect(parseProxyState({ ...base, entryPorts: [9000], streamRoutes: many })).toEqual({ error: expect.stringMatching(/at most/) });
+    });
+
+    it('lists the TCP ports an entry node opens, of every kind', () => {
+      const parsed = parseProxyState({ ...base, entryPorts: [9000], gamePorts: [25566], streamRoutes: [tcp, udp] });
+      expect('state' in parsed && tcpEntryPorts(parsed.state)).toEqual([7777, 9000, 25566]);
+      expect(streamPorts([tcp, udp, { ...tcp, protocol: 'udp' } as typeof udp])).toEqual([{ port: 2456, protocol: 'udp' }, { port: 7777, protocol: 'tcp' }, { port: 7777, protocol: 'udp' }]);
+    });
   });
 
   it('drops fields it does not know', () => {
@@ -173,7 +229,7 @@ describe('networks and names', () => {
 });
 
 describe('traefikDynamicConfig', () => {
-  const state = (over: Partial<ProxyState> = {}): ProxyState => ({ role: 'entry', lanRanges: ['10.0.0.0/8'], entryAddresses: [], entryPorts: [], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [], ...over });
+  const state = (over: Partial<ProxyState> = {}): ProxyState => ({ role: 'entry', lanRanges: ['10.0.0.0/8'], entryAddresses: [], entryPorts: [], routes: [], remoteRoutes: [], gameRoutes: [], remoteGameRoutes: [], gamePorts: [], streamRoutes: [], remoteStreamRoutes: [], ...over });
   const parse = (s: ProxyState) => JSON.parse(traefikDynamicConfig(s));
   const routersOf = (config: { http: { routers: Record<string, Record<string, unknown>> } }) => Object.values(config.http.routers);
 
@@ -284,6 +340,24 @@ describe('traefikDynamicConfig', () => {
     const config = parse(state({ routes: [route, { ...route, domain: 'www.example.com' }] }));
     expect(Object.keys(config.http.services)).toHaveLength(1);
   });
+
+  it('sends a TCP or UDP entry port to its one server, here by its alias and elsewhere at the port it publishes', () => {
+    const config = parse(state({
+      lanRanges: ['10.0.0.0/8', 'fd00::/8'],
+      streamRoutes: [
+        { domain: 'terraria.example.com', deploymentId: 'dep-3', containerPort: 7777, lanOnly: true, entryPort: 7777, protocol: 'tcp' },
+        { domain: 'terraria.example.com', deploymentId: 'dep-3', containerPort: 7777, lanOnly: false, entryPort: 7777, protocol: 'udp' },
+      ],
+      remoteStreamRoutes: [{ domain: 'far.example.com', address: 'fd00::5', port: 30001, lanOnly: false, entryPort: 9999, protocol: 'tcp' }],
+    }));
+    expect(config.http).toBeUndefined();
+    expect(config.tcp.routers.t7777).toEqual({ rule: 'HostSNI(`*`) && (ClientIP(`10.0.0.0/8`) || ClientIP(`fd00::/8`))', service: 'srv-dep-3-7777-tcp', entryPoints: ['t7777'] });
+    expect(config.tcp.routers.t9999.rule).toBe('HostSNI(`*`)');
+    expect(config.tcp.services['srv-dep-3-7777-tcp'].loadBalancer.servers).toEqual([{ address: `${proxyAliasFor('dep-3')}:7777` }]);
+    expect(config.tcp.services[config.tcp.routers.t9999.service].loadBalancer.servers).toEqual([{ address: '[fd00::5]:30001' }]);
+    // UDP matches nothing: no rule at all.
+    expect(config.udp.routers.u7777).toEqual({ service: 'srv-dep-3-7777-udp', entryPoints: ['u7777'] });
+  });
 });
 
 describe('entry ports', () => {
@@ -378,6 +452,19 @@ describe('traefikContainerSpec', () => {
     });
     expect(s.Cmd).toEqual(expect.arrayContaining(['--entrypoints.p81.address=:20000', '--entrypoints.p9443.address=:20001']));
     expect(s.Labels['nexusinfra.proxy.entry-ports']).toBe('81,9443');
+  });
+
+  it('opens TCP and UDP routes\' entry ports on an entry node, each with its own protocol', () => {
+    const s = make({ streamPorts: [{ port: 7777, protocol: 'udp' }, { port: 7777, protocol: 'tcp' }, { port: 2456, protocol: 'udp' }] });
+    expect(s.HostConfig.PortBindings).toMatchObject({
+      '21000/tcp': [{ HostIp: '0.0.0.0', HostPort: '7777' }],
+      '22000/udp': [{ HostIp: '0.0.0.0', HostPort: '2456' }],
+      '22001/udp': [{ HostIp: '0.0.0.0', HostPort: '7777' }],
+    });
+    expect(s.Cmd).toEqual(expect.arrayContaining(['--entrypoints.t7777.address=:21000/tcp', '--entrypoints.u2456.address=:22000/udp', '--entrypoints.u7777.address=:22001/udp']));
+    expect(s.Labels['nexusinfra.proxy.stream-ports']).toBe('2456/udp,7777/tcp,7777/udp');
+    expect(Object.keys(make({ role: 'internal', streamPorts: [{ port: 7777, protocol: 'tcp' }] }).HostConfig.PortBindings)).toEqual(['8480/tcp']);
+    expect(s.Labels[PROXY_SPEC_LABEL]).not.toBe(spec.Labels[PROXY_SPEC_LABEL]);
   });
 
   it('opens no extra entry port on an internal node, and is not made again when the list changes', () => {
