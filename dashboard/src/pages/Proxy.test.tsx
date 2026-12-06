@@ -40,6 +40,12 @@ const route = (over: Record<string, unknown> = {}) => ({
 });
 const OK = { ok: true, nodes: [] };
 /** Unfold a domain: folded, a group shows only its name. */
+/** Opens a node's line to its settings. */
+const openNode = async (name: string) => {
+  const region = await screen.findByRole('region', { name: `Proxy on ${name}` });
+  await userEvent.click(region.querySelector('summary')!);
+  return region;
+};
 const openGroup = (domain: string) => userEvent.click(screen.getByText(domain, { selector: '.domain-group__name' }));
 /** How the route on :80 is named on its buttons. */
 const SHOP = 'shop.example.com on :80 HTTP';
@@ -156,7 +162,8 @@ describe('Proxy page', () => {
   it('makes a node an entry node, with the address typed', async () => {
     const calls = stubFetch((path, init) => (init?.method === 'PATCH' ? { ...node(), sync: OK } : routed(path, init)));
     renderPage();
-    const gpu = await screen.findByRole('region', { name: 'Proxy on gpu' });
+    const gpu = await openNode('gpu');
+    expect(within(gpu).getByText('no address yet')).toBeInTheDocument();
     expect(within(gpu).getByText(/No address found for this node yet/)).toBeInTheDocument();
     await userEvent.type(within(gpu).getByLabelText('Address override for gpu'), '192.168.0.50');
     await userEvent.selectOptions(within(gpu).getByLabelText('Role of gpu'), 'internal');
@@ -169,7 +176,7 @@ describe('Proxy page', () => {
   it('shows the address found on the machine, and needs none typed to set a role', async () => {
     const calls = stubFetch((path, init) => (init?.method === 'PATCH' ? { ...node(), sync: OK } : routed(path, init)));
     renderPage();
-    const box = await screen.findByRole('region', { name: 'Proxy on box' });
+    const box = await openNode('box');
     expect(within(box).getByText(/Reached at/)).toHaveTextContent('Reached at 192.168.0.229 (found on the machine)');
     expect(within(box).getByLabelText('Address override for box')).toHaveValue('');
     await userEvent.selectOptions(within(box).getByLabelText('Role of box'), 'internal');
@@ -182,7 +189,8 @@ describe('Proxy page', () => {
       init?.method === 'PATCH' ? { ...node(), sync: OK } : path.endsWith('/proxy') ? overview({ nodes: [node({ address: '10.0.0.9', effectiveAddress: { address: '10.0.0.9', source: 'set' } })] }) : routed(path, init)
     );
     renderPage();
-    const field = await screen.findByLabelText('Address override for box');
+    await openNode('box');
+    const field = screen.getByLabelText('Address override for box');
     expect(screen.getByText(/Reached at/)).toHaveTextContent('(typed in)');
     await userEvent.clear(field);
     await userEvent.click(screen.getByRole('button', { name: 'Use the detected address' }));
@@ -193,7 +201,9 @@ describe('Proxy page', () => {
   it('saves a node\'s LAN ranges typed one per line', async () => {
     const calls = stubFetch((path, init) => (init?.method === 'PATCH' ? { ...node(), sync: OK } : routed(path, init)));
     renderPage();
-    const box = await screen.findByLabelText('LAN ranges of box, one per line');
+    const region = await openNode('box');
+    await userEvent.click(within(region).getByText('LAN ranges'));
+    const box = screen.getByLabelText('LAN ranges of box, one per line');
     await userEvent.clear(box);
     await userEvent.type(box, '10.1.0.0/16{enter}10.2.0.0/16');
     await userEvent.click(within(screen.getByRole('region', { name: 'Proxy on box' })).getByRole('button', { name: 'Save ranges' }));
@@ -204,8 +214,31 @@ describe('Proxy page', () => {
   it('shows what a node failed to take', async () => {
     stubFetch((path, init) => (init?.method === 'PATCH' ? { ...node(), sync: { ok: false, nodes: [{ id: 'node-1', name: 'box', ok: false, error: 'port 80 is taken' }] } } : routed(path, init)));
     renderPage();
-    await userEvent.selectOptions(await screen.findByLabelText('Role of box'), 'internal');
+    await openNode('box');
+    await userEvent.selectOptions(screen.getByLabelText('Role of box'), 'internal');
     expect(await screen.findByText(/box did not take it: port 80 is taken/)).toBeInTheDocument();
+  });
+
+  it('shows each node as one line, its settings folded', async () => {
+    stubFetch(() => overview({ nodes: [node({ agent: { reachable: true, status: { ...STATUS, ports: { http: 80, https: 443, forward: 8480, extra: [9000] } } } })] }));
+    renderPage();
+    const box = await screen.findByRole('region', { name: 'Proxy on box' });
+    const line = box.querySelector('summary')!;
+    expect(line.textContent?.replace(/\s+/g, ' ')).toContain('box · Entry · 192.168.0.229');
+    expect(within(box).getByRole('status')).toHaveTextContent('Running on ports 80 (HTTP) and 443 (HTTPS), and 9000 · forwarding on 8480');
+    expect(box.querySelector('details')).not.toHaveAttribute('open');
+    await userEvent.click(line);
+    expect(box.querySelector('details')).toHaveAttribute('open');
+    // The long explanations sit behind a (?), not on the page.
+    expect(within(box).getByRole('button', { name: 'Address help' })).toBeInTheDocument();
+    expect(within(box).queryByText(/found again every few minutes/)).toBeNull();
+  });
+
+  it('keeps a node behind NAT warned on its line, unopened', async () => {
+    stubFetch(() => overview({ nodes: [node({ connection: 'outbound' })] }));
+    renderPage();
+    const box = await screen.findByRole('region', { name: 'Proxy on box' });
+    expect(within(box).getByRole('note')).toHaveTextContent(/Behind NAT/);
   });
 
   it('asks for a new domain\'s name, then its server, port and protocol, LAN only by default', async () => {

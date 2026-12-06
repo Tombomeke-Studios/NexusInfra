@@ -92,9 +92,7 @@ export function Proxy() {
           )}
 
           <h2 style={{ fontSize: '1.05rem', margin: '0 0 10px' }}>Nodes</h2>
-          {data.nodes.map((n) => (
-            <ProxyNode key={n.id} node={n} onChanged={() => void load()} />
-          ))}
+          <NodeList nodes={data.nodes} onChanged={() => void load()} />
 
           <h2 style={{ fontSize: '1.05rem', margin: '26px 0 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
             Domains
@@ -112,7 +110,21 @@ export function Proxy() {
   );
 }
 
-/** One node's part in the proxy: its role, its address, what counts as its LAN, and what it is doing. */
+/** A role in one word, for the node's line. */
+const ROLE_SHORT: Record<ProxyRole, string> = { off: 'Off', entry: 'Entry', internal: 'Internal' };
+
+/** Every node's part in the proxy, one line each; a node opens to its settings. */
+function NodeList({ nodes, onChanged }: { nodes: ProxyOverviewNode[]; onChanged: () => void }) {
+  return (
+    <div className="card" style={{ padding: '6px 18px' }}>
+      {nodes.map((n) => (
+        <ProxyNode key={n.id} node={n} onChanged={onChanged} />
+      ))}
+    </div>
+  );
+}
+
+/** One node's part in the proxy: a line with its role, address and what it is doing; open, its role, address override and LAN ranges. */
 export function ProxyNode({ node, onChanged }: { node: ProxyOverviewNode; onChanged: () => void }) {
   const { toast } = useToast();
   const [address, setAddress] = useState(node.address ?? '');
@@ -147,111 +159,115 @@ export function ProxyNode({ node, onChanged }: { node: ProxyOverviewNode; onChan
   // The role goes with the address in the field, so both are set in one go the first time.
   const setRole = (role: ProxyRole) =>
     void save({ role, ...(typedAddress && typedAddress !== node.address ? { address: typedAddress } : {}) }, role === 'off' ? 'Reverse proxy switched off' : `Now ${role === 'entry' ? 'an entry node' : 'an internal node'}`);
+  const tone = status.tone === 'ok' ? 'var(--color-success)' : status.tone === 'warn' ? 'var(--color-warning)' : 'var(--color-text-muted)';
 
   return (
-    <section className="card" aria-label={`Proxy on ${node.name}`} style={{ padding: '16px 18px', marginBottom: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-        <Link to={`/nodes/${encodeURIComponent(node.id)}`} style={{ fontWeight: 600 }}>
-          {node.name}
-        </Link>
-        {/* Plain text, not a badge: badges capitalise every word, and these are sentences. */}
-        <span role="status" style={{ fontSize: '.82rem', color: status.tone === 'ok' ? 'var(--color-success)' : status.tone === 'warn' ? 'var(--color-warning)' : 'var(--color-text-muted)' }}>
-          {status.tone === 'ok' ? '● ' : status.tone === 'warn' ? '▲ ' : '○ '}
-          {status.text}
-        </span>
-      </div>
+    <section aria-label={`Proxy on ${node.name}`} className="proxy-node">
+      <details className="domain-group">
+        <summary className="domain-group__head proxy-node__line">
+          <span className="proxy-node__what">
+            <Link to={`/nodes/${encodeURIComponent(node.id)}`} className="domain-group__name" onClick={(e) => e.stopPropagation()}>
+              {node.name}
+            </Link>
+            <span className="subtle"> · {ROLE_SHORT[node.role]} · </span>
+            {detected ? (
+              <span className="mono" title={`Reached at ${detected.address} (${ADDRESS_SOURCE_LABELS[detected.source]})`}>
+                {detected.address}
+              </span>
+            ) : (
+              <span style={{ color: 'var(--color-warning)' }}>no address yet</span>
+            )}
+          </span>
+          {/* Plain text, not a badge: badges capitalise every word, and these are sentences. */}
+          <span role="status" className="proxy-node__status" style={{ color: tone }}>
+            {status.tone === 'ok' ? '● ' : status.tone === 'warn' ? '▲ ' : '○ '}
+            {status.text}
+          </span>
+        </summary>
+        <div className="proxy-node__settings">
+          <label className="proxy-node__field">
+            <span className="proxy-node__label">
+              Role
+              <InfoHint
+                text="An entry node takes the web traffic for every domain on ports 80 and 443 and sends it on to the node the server runs on. An internal node only serves its own servers, to the entry nodes, on its forwarding port. Ports: PROXY_HTTP_PORT, PROXY_HTTPS_PORT and PROXY_FORWARD_PORT on the node agent. The proxy has no dashboard and no Docker access; this page is the only way to change it."
+                label="Role help"
+              />
+            </span>
+            <select className="input" value={node.role} disabled={busy} onChange={(e) => setRole(e.target.value as ProxyRole)} aria-label={`Role of ${node.name}`}>
+              {(Object.keys(PROXY_ROLE_LABELS) as ProxyRole[]).map((r) => (
+                <option key={r} value={r}>
+                  {PROXY_ROLE_LABELS[r]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="proxy-node__field">
+            <span className="proxy-node__label">
+              Address
+              <InfoHint
+                label="Address help"
+                text={`The node's own address on the LAN, found again every few minutes so a changed IP is followed: the entry nodes send to it there, and an entry node's address is the only one the other proxies let in. Type one only if it picks the wrong network (a VPN, say); leave it empty to use the detected one.${configured ? ` Forwarding port: ${configured.forward}.` : ''}`}
+              />
+            </span>
+            <span className="proxy-node__address">
+              <input
+                className="input mono"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder={detected && detected.source !== 'set' ? detected.address : 'e.g. 192.168.1.10'}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={`Address override for ${node.name}`}
+              />
+              <button
+                className="btn btn--secondary btn--sm"
+                data-ripple
+                disabled={busy || typedAddress === (node.address ?? '')}
+                onClick={() => void save({ address: typedAddress || null }, 'Address saved')}
+              >
+                {typedAddress || !node.address ? 'Save address' : 'Use the detected address'}
+              </button>
+            </span>
+            <span className="subtle proxy-node__source">
+              {detected ? (
+                <>
+                  Reached at <span className="mono">{detected.address}</span> ({ADDRESS_SOURCE_LABELS[detected.source]})
+                </>
+              ) : (
+                <span style={{ color: 'var(--color-warning)' }}>No address found for this node yet — type its LAN address.</span>
+              )}
+            </span>
+          </div>
+          <details className="proxy-node__ranges">
+            <summary>
+              LAN ranges {node.lanRangesAreDefault ? <span className="subtle">(the private ranges)</span> : <span className="subtle">({node.lanRanges.length} set)</span>}
+              <InfoHint label="LAN ranges help" text="Who a LAN-only domain answers when it comes in through this node, by the address the connection comes from. One range per line." />
+            </summary>
+            <textarea className="input mono" rows={4} value={ranges} onChange={(e) => setRanges(e.target.value)} aria-label={`LAN ranges of ${node.name}, one per line`} spellCheck={false} />
+            <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn--secondary btn--sm" data-ripple disabled={busy} onClick={() => void save({ lanRanges: parseRangesText(ranges) }, 'LAN ranges saved')}>
+                Save ranges
+              </button>
+              {!node.lanRangesAreDefault && (
+                <button className="btn btn--ghost btn--sm" data-ripple disabled={busy} onClick={() => void save({ lanRanges: null }, 'LAN ranges back to the private ranges')}>
+                  Use the private ranges
+                </button>
+              )}
+            </span>
+          </details>
+        </div>
+      </details>
       {error && (
-        <p role="alert" className="alert alert--error" style={{ margin: '0 0 12px' }}>
+        <p role="alert" className="alert alert--error proxy-node__note">
           {error}
         </p>
       )}
-      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
-        <label style={{ flex: '1 1 240px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>
-            Role
-            <InfoHint
-              text="An entry node takes the web traffic for every domain on ports 80 and 443 and sends it on to the node the server runs on. An internal node only serves its own servers, to the entry nodes, on its forwarding port. Ports: PROXY_HTTP_PORT, PROXY_HTTPS_PORT and PROXY_FORWARD_PORT on the node agent. The proxy has no dashboard and no Docker access; this page is the only way to change it."
-              label="Role help"
-            />
-          </span>
-          <select className="input" value={node.role} disabled={busy} onChange={(e) => setRole(e.target.value as ProxyRole)} aria-label={`Role of ${node.name}`}>
-            {(Object.keys(PROXY_ROLE_LABELS) as ProxyRole[]).map((r) => (
-              <option key={r} value={r}>
-                {PROXY_ROLE_LABELS[r]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={{ flex: '1 1 180px', minWidth: 0 }}>
-          <span className="field__label" style={{ fontSize: '.78rem' }}>
-            Address <span className="subtle" style={{ fontWeight: 400 }}>(optional — only to override)</span>
-          </span>
-          <input
-            className="input mono"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder={detected && detected.source !== 'set' ? detected.address : 'e.g. 192.168.1.10'}
-            autoComplete="off"
-            spellCheck={false}
-            aria-label={`Address override for ${node.name}`}
-          />
-        </label>
-        <button
-          className="btn btn--secondary btn--sm"
-          data-ripple
-          disabled={busy || typedAddress === (node.address ?? '')}
-          onClick={() => void save({ address: typedAddress || null }, 'Address saved')}
-          style={{ minHeight: 40 }}
-        >
-          {typedAddress || !node.address ? 'Save address' : 'Use the detected address'}
-        </button>
-      </div>
-      <p style={{ margin: '0 0 4px', fontSize: '.84rem' }}>
-        {detected ? (
-          <>
-            Reached at <span className="mono">{detected.address}</span> <span className="subtle">({ADDRESS_SOURCE_LABELS[detected.source]})</span>
-          </>
-        ) : (
-          <span style={{ color: 'var(--color-warning)' }}>No address found for this node yet — type its LAN address above.</span>
-        )}
-      </p>
-      <p className="subtle" style={{ margin: '0 0 10px', fontSize: '.8rem' }}>
-        The node&apos;s own address on the LAN, found again every few minutes so a changed IP is followed: the entry nodes send to it there, and an entry
-        node&apos;s address is the only one the other proxies let in. Type one only if it picks the wrong network (a VPN, say).
-        {configured && (
-          <>
-            {' '}
-            Forwarding port: <span className="mono">{configured.forward}</span>.
-          </>
-        )}
-      </p>
       {node.connection === 'outbound' && node.role !== 'off' && (
-        <p role="note" className="alert alert--warning" style={{ margin: '0 0 10px', fontSize: '.84rem' }}>
-          This node is behind NAT (its agent dials in), so the entry nodes cannot reach its proxy. Its servers&apos; domains are answered only{' '}
+        <p role="note" className="alert alert--warning proxy-node__note">
+          Behind NAT (its agent dials in), so the entry nodes cannot reach its proxy. Its servers&apos; domains are answered only{' '}
           {node.role === 'entry' ? 'by this node itself' : 'once it can be reached'}.
         </p>
       )}
-      <details>
-        <summary style={{ cursor: 'pointer', fontSize: '.84rem' }}>
-          LAN ranges {node.lanRangesAreDefault ? <span className="subtle">(the private ranges)</span> : <span className="subtle">({node.lanRanges.length} set)</span>}
-        </summary>
-        <label style={{ display: 'block', margin: '10px 0 8px' }}>
-          <textarea className="input mono" rows={4} value={ranges} onChange={(e) => setRanges(e.target.value)} aria-label={`LAN ranges of ${node.name}, one per line`} spellCheck={false} style={{ fontSize: '.82rem', resize: 'vertical' }} />
-        </label>
-        <p className="subtle" style={{ margin: '0 0 10px', fontSize: '.8rem' }}>
-          Who a LAN-only domain answers when it comes in through this node, by the address the connection comes from. One range per line.
-        </p>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button className="btn btn--secondary btn--sm" data-ripple disabled={busy} onClick={() => void save({ lanRanges: parseRangesText(ranges) }, 'LAN ranges saved')}>
-            Save ranges
-          </button>
-          {!node.lanRangesAreDefault && (
-            <button className="btn btn--ghost btn--sm" data-ripple disabled={busy} onClick={() => void save({ lanRanges: null }, 'LAN ranges back to the private ranges')}>
-              Use the private ranges
-            </button>
-          )}
-        </div>
-      </details>
     </section>
   );
 }

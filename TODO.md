@@ -117,6 +117,7 @@ Working checklist and roadmap, grouped per branch. Conventions and the iteration
 - [x] Raw TCP and UDP forwarding: a TCP/UDP port goes to one server for every name (refused when taken), TCP and UDP may share a number, UDP is never LAN only; Traefik `t<port>`/`u<port>` routers, another node's server at the host port it publishes — `node-agent/src/proxy.ts`
 - [x] The game router listens on every Minecraft entry port, not only 25565 — `node-agent/src/gameRouter.ts` (`gameListenPorts`)
 - [x] Panel: protocol on every route line and the add form, the port always asked, the + on every domain, `TCP + UDP` as one line, conflicts said before saving — `components/ProxyCards.tsx`, `proxyView.ts`
+- [x] Proxy tab nodes as one line each (name, role, address, status), settings folded and explained behind a (?) — `pages/Proxy.tsx` (`ProxyNode`)
 
 ### `feature/finvault-compose` — run NexusInfra beside FinVault from source
 

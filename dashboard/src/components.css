@@ -1940,6 +1940,102 @@ summary.domain-group__head::before {
   padding: 0 0 0 1em;
 }
 
+/* Proxy tab nodes (Proxy.tsx ProxyNode): one line per node — name, role,
+   address, status — in the domain groups' look; open, its settings. */
+.proxy-node + .proxy-node {
+  border-top: 1px solid var(--color-border);
+}
+.proxy-node .domain-group,
+.proxy-node .domain-group:last-child {
+  border: 0;
+}
+.proxy-node__line {
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 0;
+}
+.proxy-node__what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.proxy-node__status {
+  font-size: 0.82rem;
+  min-width: 0;
+}
+.proxy-node__settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 16px;
+  padding: 2px 0 10px 1em;
+  font-size: 0.86rem;
+}
+.proxy-node__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.proxy-node__label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.proxy-node__address {
+  display: flex;
+  gap: 8px;
+}
+.proxy-node__address .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.proxy-node__address .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.proxy-node__source {
+  font-size: 0.78rem;
+}
+.proxy-node__settings .input {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 0.84rem;
+}
+.proxy-node__ranges {
+  flex-basis: 100%;
+}
+.proxy-node__ranges > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 0.84rem;
+}
+.proxy-node__ranges textarea.input {
+  display: block;
+  height: auto;
+  margin: 8px 0;
+  padding: 6px 8px;
+  font-size: 0.82rem;
+  resize: vertical;
+}
+.proxy-node__note {
+  margin: 0 0 8px 1em;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+@media (max-width: 560px) {
+  /* The status wraps under the name, not under the fold mark. */
+  .proxy-node__status {
+    flex-basis: 100%;
+    padding-left: calc(1em + 8px);
+  }
+}
+
 /* One route on one line. The columns are the same width in every group so
    lines read down the page; .route--no-server (a server's own card) drops the
    first one. */
