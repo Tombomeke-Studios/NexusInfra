@@ -1018,8 +1018,32 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       const { stderr, exitCode } = await this.exec(containerId, ['find', dir, '-mindepth', '1', '-delete']);
       if (exitCode !== 0) throw new Error(stderr.trim() || `cannot empty ${dir}`);
     }
-    // A failing stream (a refused entry) destroys the request, so this rejects with its error.
-    await this.docker.getContainer(containerId).putArchive(tar, { path: dir });
+    // A stream that fails (a refused entry, a client gone) aborts Docker's
+    // request. It may already have failed while the directory was being made —
+    // then Docker would wait for a body that never comes — so it is watched
+    // from here rather than left to the request.
+    const stream = tar as NodeJS.ReadableStream & { errored?: Error | null; destroyed?: boolean; readableEnded?: boolean };
+    const abort = new AbortController();
+    let failure: Error | null = stream.errored ?? (stream.destroyed && !stream.readableEnded ? new Error('the upload ended early') : null);
+    const onError = (err: Error) => {
+      failure ??= err;
+      abort.abort();
+    };
+    const onClose = () => {
+      if (!stream.readableEnded) onError(new Error('the upload ended early'));
+    };
+    if (failure) throw failure;
+    stream.on('error', onError);
+    stream.on('close', onClose);
+    try {
+      await this.docker.getContainer(containerId).putArchive(tar, { path: dir, abortSignal: abort.signal });
+    } catch (err) {
+      throw failure ?? err;
+    } finally {
+      stream.removeListener('error', onError);
+      stream.removeListener('close', onClose);
+    }
+    if (failure) throw failure;
   }
 
   async snapshotPath(containerId: string, path: string): Promise<Buffer> {

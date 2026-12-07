@@ -1,5 +1,4 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { pipeline } from 'node:stream';
 import type { ContainerRuntime } from './runtime.js';
 import { ArchiveRejected, archiveLimitsFromEnv, createArchiveGuard, parseOwner, type ArchiveLimits } from './archive.js';
 
@@ -45,8 +44,13 @@ export function createFileRouter(runtime: ContainerRuntime, limits: ArchiveLimit
     guard.on('error', (err) => {
       if (err instanceof ArchiveRejected) refused = err;
     });
-    // A client that goes away destroys the guard, which ends Docker's request too.
-    pipeline(req, guard, () => {});
+    // Not `pipeline`: on a refused entry it would destroy the request — and the
+    // socket the answer goes back on. A client that goes away destroys the guard,
+    // which aborts Docker's request (runtime.extractArchive).
+    req.pipe(guard);
+    req.on('close', () => {
+      if (!req.complete) guard.destroy(new Error('the upload ended early'));
+    });
     try {
       await runtime.extractArchive(req.params.containerId, path, guard, { clear: req.query.clear === 'true' });
       res.status(200).json(guard.summary());

@@ -137,6 +137,14 @@ describe('file router', () => {
       expect(res.body.error).toMatch(/climbs out/);
     });
 
+    it('still answers when the refused entry comes first in a large upload', async () => {
+      // The rest of the body is drained, not the connection cut, so the reason arrives.
+      const body = Buffer.concat([tarOf('evil', '', '2').subarray(0, 512), Buffer.alloc(4 * 1024 * 1024)]);
+      const res = await put({ path: '/app' }, body);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/link/);
+    });
+
     it('answers 413 past the size cap', async () => {
       const small = express();
       small.use(createFileRouter(runtime as unknown as ContainerRuntime, { maxBytes: 1024, maxEntries: 10 }));
