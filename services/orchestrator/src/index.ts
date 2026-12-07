@@ -14,7 +14,7 @@ import { createBillingProxyRouter } from './billingProxy.js';
 import { createBillingPlansRouter } from './billingPlans.js';
 import { createMonitoringRouter } from './monitoring.js';
 import { createConfigRouter, finvaultFromEnv } from './config.js';
-import { createSystemRouter } from './systemReport.js';
+import { createSystemRouter, privateNetworkCounts } from './systemReport.js';
 import { bridgeFetch } from './bridge.js';
 import { createSftpServer, parseSftpPort } from './sftp.js';
 import { createAgentSftpFiles, createSftpAuthenticator, loadOrCreateHostKey } from './sftpBackend.js';
@@ -340,6 +340,7 @@ app.use(
       agentFetch,
       bridgeFetch,
       controlRoomUrl: process.env.CONTROL_ROOM_URL || 'http://control-room:9000',
+      networkCounts: () => privateNetworkCounts(repo),
     })
   )
 );

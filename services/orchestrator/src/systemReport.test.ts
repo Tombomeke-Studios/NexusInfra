@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { createSystemRouter, featureChecklist, probeHealth, proxyFeature, systemReport, versionProblem, type ComponentReport, type SystemDeps } from './systemReport.js';
+import { createSystemRouter, featureChecklist, networkFeature, privateNetworkCounts, probeHealth, proxyFeature, systemReport, versionProblem, type ComponentReport, type SystemDeps } from './systemReport.js';
+import { InMemoryRepository } from './repository.js';
 import type { NodeRecord } from './types.js';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -164,5 +165,30 @@ describe('proxyFeature', () => {
     const row = proxyFeature([{ name: 'box', proxyRole: 'off' }]);
     expect(row.state).toBe('off');
     expect(row.summary).toMatch(/entry node on the Proxy tab/);
+  });
+});
+
+describe('private networks (container groups)', () => {
+  it("counts a node's groups, servers with databases and servers with domains", async () => {
+    const repo = new InMemoryRepository();
+    await repo.upsertNode({ id: 'n1', name: 'box', lastHeartbeat: new Date().toISOString() });
+    await repo.upsertNode({ id: 'n2', name: 'nas', lastHeartbeat: new Date().toISOString() });
+    await repo.createGroup({ name: 'g', userId: 'u', nodeId: 'n1' });
+    const config = await repo.createServerConfig({ userId: 'u', name: 's', dockerImage: 'img' });
+    const d = await repo.createDeployment(config.id, 'n1');
+    await repo.createDatabase({ deploymentId: d.id, engine: 'mysql', name: 'db', username: 'u', password: 'p', host: 'db', port: 3306, lanHost: null, lanPort: null, containerId: 'c' });
+    await repo.createProxyRoute({ deploymentId: d.id, domain: 'a.example.com', containerPort: 80, lanOnly: true, entryPort: 80, protocol: 'http', createdBy: 'u' });
+    expect(await privateNetworkCounts(repo)).toEqual([
+      { node: 'box', networks: 3 },
+      { node: 'nas', networks: 0 },
+    ]);
+  });
+
+  it("warns once a node nears Docker's default address pools", () => {
+    expect(networkFeature([{ node: 'box', networks: 3 }])).toMatchObject({ state: 'on', summary: expect.stringContaining('3 (box)') });
+    const row = networkFeature([{ node: 'box', networks: 21 }, { node: 'nas', networks: 2 }]);
+    expect(row.state).toBe('warning');
+    expect(row.summary).toMatch(/^box has 21 — Docker's default address pools/);
+    expect(networkFeature([]).state).toBe('on');
   });
 });

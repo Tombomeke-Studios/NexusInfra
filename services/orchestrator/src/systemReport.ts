@@ -6,7 +6,7 @@ import { fleetRunnerUrl } from './fleetRunner.js';
 import { parseSftpPort } from './sftp.js';
 import { rememberDaysProblem, rememberDeviceDays } from './rememberDevice.js';
 import { secretsKeyProblem, secretsKeyState, SECRETS_KEY_PREVIOUS_VAR, SECRETS_KEY_VAR } from './secretBox.js';
-import type { NodeRecord } from './types.js';
+import type { NodeRecord, Repository } from './types.js';
 
 // The System page (#447): what each part of this installation runs, and which
 // optional features are on.
@@ -258,6 +258,51 @@ export function proxyFeature(nodes: Pick<NodeRecord, 'name' | 'proxyRole'>[]): F
   };
 }
 
+/**
+ * From this many private networks on one node, the System page warns. Docker's
+ * default address pools hold about 30 bridge networks per machine (the default
+ * bridge and any compose project's take some), and past them a new network —
+ * a group's, a server's first database's — cannot be made at all.
+ */
+export const NETWORK_WARNING_AT = 20;
+
+/**
+ * The private networks the panel makes on each node: one per container group,
+ * one per server with a database, one per server with a domain.
+ */
+export async function privateNetworkCounts(repo: Repository): Promise<Array<{ node: string; networks: number }>> {
+  const nodes = await repo.listNodes();
+  const deployments = await repo.listDeployments();
+  const routed = new Set((await repo.listProxyRoutes()).map((r) => r.deploymentId));
+  const counts = new Map(nodes.map((n) => [n.id, 0]));
+  const add = (nodeId: string | null) => {
+    if (nodeId && counts.has(nodeId)) counts.set(nodeId, (counts.get(nodeId) ?? 0) + 1);
+  };
+  for (const g of await repo.listGroups()) add(g.nodeId);
+  for (const d of deployments) {
+    if ((await repo.listDatabases(d.id)).length) add(d.nodeId);
+    if (routed.has(d.id)) add(d.nodeId);
+  }
+  return nodes.map((n) => ({ node: n.name, networks: counts.get(n.id) ?? 0 }));
+}
+
+/** The row for those networks: a warning once a node nears Docker's default pools. */
+export function networkFeature(counts: Array<{ node: string; networks: number }>): FeatureReport {
+  const busiest = [...counts].sort((a, b) => b.networks - a.networks)[0];
+  const crowded = counts.filter((c) => c.networks >= NETWORK_WARNING_AT);
+  return {
+    id: 'private-networks',
+    label: 'Private networks',
+    state: crowded.length ? 'warning' : 'on',
+    summary: crowded.length
+      ? `${crowded.map((c) => `${c.node} has ${c.networks}`).join(', ')} — Docker's default address pools hold about 30 networks per machine, and past that a new group or a server's first database cannot be made. Widen default-address-pools in that node's Docker daemon.json.`
+      : busiest
+        ? `Container groups, databases and domains each get a network of their own; the most on one node is ${busiest.networks} (${busiest.node}), well within Docker's default address pools.`
+        : 'Container groups, databases and domains each get a network of their own; no node holds any yet.',
+    variables: [],
+  };
+}
+
 export interface SystemDeps {
   self: BuildInfo;
   env: Env;
@@ -269,6 +314,8 @@ export interface SystemDeps {
   bridgeFetch: (path: string, init?: RequestInit) => Promise<globalThis.Response>;
   controlRoomUrl: string;
   fetch?: typeof fetch;
+  /** The panel's private networks per node (`privateNetworkCounts`); no row without it. */
+  networkCounts?: () => Promise<Array<{ node: string; networks: number }>>;
 }
 
 export async function systemReport(deps: SystemDeps) {
@@ -287,6 +334,7 @@ export async function systemReport(deps: SystemDeps) {
   const components = await Promise.all(probes);
   const features = featureChecklist(deps.env, deps.hosted);
   if (!deps.hosted) features.push(proxyFeature(nodes));
+  if (deps.networkCounts) features.push(networkFeature(await deps.networkCounts()));
   return { components, versionProblem: versionProblem(components), features };
 }
 
