@@ -372,6 +372,7 @@ function toConfigRecord(c: PrismaConfig): ServerConfigRecord {
     secretEnvKeys: parseStringList(c.secretEnvKeys),
     stopTimeoutSec: c.stopTimeoutSec ?? null,
     backupRetention: parseRetentionColumn(c.backupRetention),
+    registryCredentialId: c.registryCredentialId ?? null,
     type: c.type,
     createdAt: c.createdAt.toISOString(),
   };
@@ -916,8 +917,23 @@ export class PrismaRepository implements Repository {
     return count ? this.getCredential(id) : null;
   }
 
-  async deleteCredential(id: string): Promise<void> {
-    await this.client.credential.deleteMany({ where: { id } });
+  async deleteCredential(id: string): Promise<string[]> {
+    const detached = await this.listServersUsingCredential(id);
+    // One transaction: a login gone while a server still names it would be a pull that fails without saying why.
+    await this.client.$transaction([
+      this.client.serverConfig.updateMany({ where: { registryCredentialId: id }, data: { registryCredentialId: null } }),
+      this.client.credential.deleteMany({ where: { id } }),
+    ]);
+    return detached.map((s) => s.deploymentId);
+  }
+
+  async listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]> {
+    const rows = await this.client.deployment.findMany({
+      where: { serverConfig: { registryCredentialId: id } },
+      select: { id: true, serverConfig: { select: { name: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map((r) => ({ deploymentId: r.id, name: r.serverConfig.name }));
   }
 
   async touchCredential(id: string, at: string): Promise<void> {
@@ -1068,6 +1084,7 @@ export class PrismaRepository implements Repository {
         persistPaths: JSON.stringify(input.persistPaths ?? []),
         secretEnvKeys: JSON.stringify(input.secretEnvKeys ?? []),
         stopTimeoutSec: input.stopTimeoutSec ?? null,
+        registryCredentialId: input.registryCredentialId ?? null,
         type: input.type ?? 'generic',
       },
     });
@@ -1169,6 +1186,7 @@ export class PrismaRepository implements Repository {
         ...(provided(patch.secretEnvKeys) ? { secretEnvKeys: JSON.stringify(patch.secretEnvKeys) } : {}),
         ...(provided(patch.stopTimeoutSec) ? { stopTimeoutSec: patch.stopTimeoutSec } : {}),
         ...(provided(patch.backupRetention) ? { backupRetention: JSON.stringify(patch.backupRetention) } : {}),
+        ...(provided(patch.registryCredentialId) ? { registryCredentialId: patch.registryCredentialId } : {}),
       },
     });
     return toConfigRecord(updated);
@@ -1563,6 +1581,7 @@ export class PrismaRepository implements Repository {
       secretEnvKeys: config.secretEnvKeys,
       stopTimeoutSec: config.stopTimeoutSec,
       backupRetention: config.backupRetention,
+      registryCredentialId: config.registryCredentialId,
       events: d.events.map((e) => ({
         id: e.id,
         deploymentId: e.deploymentId,

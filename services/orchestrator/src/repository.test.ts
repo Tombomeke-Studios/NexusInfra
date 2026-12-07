@@ -25,6 +25,15 @@ describe('InMemoryRepository', () => {
     expect(await repo.listCredentials()).toEqual([]);
   });
 
+  it('detaches a removed login from the servers that pulled with it', async () => {
+    await repo.createCredential({ id: 'c2', label: 'LAN', kinds: ['registry'], host: 'registry.lan', username: 'u', secret: 's', createdBy: 'u1' });
+    const config = await repo.createServerConfig({ userId: 'u1', name: 'app', dockerImage: 'registry.lan/app', registryCredentialId: 'c2' });
+    const d = await repo.createDeployment(config.id, null);
+    expect(await repo.listServersUsingCredential('c2')).toEqual([{ deploymentId: d.id, name: 'app' }]);
+    expect(await repo.deleteCredential('c2')).toEqual([d.id]);
+    expect((await repo.getDeployment(d.id))?.registryCredentialId).toBeNull();
+  });
+
   it('upserts a node, preserving prior fields when omitted', async () => {
     await repo.upsertNode({
       id: 'node-1',

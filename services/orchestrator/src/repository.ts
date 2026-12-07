@@ -538,8 +538,18 @@ export class InMemoryRepository implements Repository {
     return { ...next };
   }
 
-  async deleteCredential(id: string): Promise<void> {
+  async deleteCredential(id: string): Promise<string[]> {
+    const detached = await this.listServersUsingCredential(id);
+    for (const config of this.configs.values()) if (config.registryCredentialId === id) this.configs.set(config.id, { ...config, registryCredentialId: null });
     this.credentials.delete(id);
+    return detached.map((s) => s.deploymentId);
+  }
+
+  async listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]> {
+    return [...this.deployments.values()]
+      .map((d) => ({ d, config: this.configs.get(d.serverConfigId) }))
+      .filter(({ config }) => config?.registryCredentialId === id)
+      .map(({ d, config }) => ({ deploymentId: d.id, name: config!.name }));
   }
 
   async touchCredential(id: string, at: string): Promise<void> {
@@ -688,6 +698,7 @@ export class InMemoryRepository implements Repository {
       secretEnvKeys: input.secretEnvKeys ?? [],
       stopTimeoutSec: input.stopTimeoutSec ?? null,
       backupRetention: {},
+      registryCredentialId: input.registryCredentialId ?? null,
       type: input.type ?? 'generic',
       createdAt: new Date().toISOString(),
     };
@@ -780,6 +791,7 @@ export class InMemoryRepository implements Repository {
       secretEnvKeys: config.secretEnvKeys ?? [],
       stopTimeoutSec: config.stopTimeoutSec ?? null,
       backupRetention: config.backupRetention ?? {},
+      registryCredentialId: config.registryCredentialId ?? null,
     };
   }
 
@@ -817,6 +829,7 @@ export class InMemoryRepository implements Repository {
       secretEnvKeys: patch.secretEnvKeys ?? config.secretEnvKeys,
       stopTimeoutSec: patch.stopTimeoutSec === undefined ? config.stopTimeoutSec : patch.stopTimeoutSec,
       backupRetention: patch.backupRetention ?? config.backupRetention,
+      registryCredentialId: patch.registryCredentialId === undefined ? (config.registryCredentialId ?? null) : patch.registryCredentialId,
     };
     this.configs.set(config.id, next);
     return next;

@@ -261,6 +261,19 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect(await repo.getCredential('cred-1')).toBeNull();
   });
 
+  it('attaches a login to a server, lists who uses it, and detaches it with the login', async () => {
+    await repo.createCredential({ id: 'cred-2', label: 'LAN', kinds: ['registry'], host: 'registry.lan:5000', username: 'u', secret: 'sealed-fake', createdBy: 'u1' });
+    const id = await server('private', { dockerImage: 'registry.lan:5000/app:1', registryCredentialId: 'cred-2' });
+    expect((await repo.getDeployment(id))?.registryCredentialId).toBe('cred-2');
+    expect(await repo.listServersUsingCredential('cred-2')).toEqual([{ deploymentId: id, name: 'private' }]);
+    expect(await repo.deleteCredential('cred-2')).toEqual([id]);
+    expect((await repo.getDeploymentConfig(id))?.registryCredentialId).toBeNull();
+    await repo.updateDeploymentConfig(id, { registryCredentialId: 'cred-x' });
+    expect((await repo.getDeploymentConfig(id))?.registryCredentialId).toBe('cred-x');
+    await repo.updateDeploymentConfig(id, { name: 'renamed' });
+    expect((await repo.getDeploymentConfig(id))?.registryCredentialId).toBe('cred-x');
+  });
+
   it('disables an account and enables it again', async () => {
     await repo.createUser({ id: 'u-off', email: 'off@example.com', displayName: 'off', passwordHash: '!', platformRole: 'user' });
     const at = new Date().toISOString();
