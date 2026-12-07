@@ -23,6 +23,8 @@ export interface FilterableDeployment {
   nodeId: string | null;
   userId: string;
   createdAt: string;
+  /** The container group it is in, if any; absent counts as none. */
+  groupId?: string | null;
 }
 
 export interface DeploymentFilter {
@@ -34,6 +36,12 @@ export interface DeploymentFilter {
   nodeId?: string;
   /** Exact owner account id. */
   ownerId?: string;
+  /**
+   * `false` leaves out members of a container group, `true` keeps only them.
+   * The Servers list shows groups as their own folded lines and asks for the
+   * rest with `false`, so its pages stay full and its count stays right.
+   */
+  grouped?: boolean;
 }
 
 export interface PageRequest {
@@ -73,6 +81,7 @@ export function parseFilter(query: Record<string, unknown>): DeploymentFilter {
     status: text(query.status),
     nodeId: text(query.nodeId),
     ownerId: text(query.ownerId),
+    grouped: query.grouped === 'true' ? true : query.grouped === 'false' ? false : undefined,
   };
 }
 
@@ -102,6 +111,7 @@ export function matchesFilter(row: FilterableDeployment, filter: DeploymentFilte
     if (row.nodeId !== wanted) return false;
   }
   if (filter.ownerId && row.userId !== filter.ownerId) return false;
+  if (filter.grouped !== undefined && Boolean(row.groupId) !== filter.grouped) return false;
   return true;
 }
 

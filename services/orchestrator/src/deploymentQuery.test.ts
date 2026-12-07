@@ -49,11 +49,18 @@ describe('parseFilter', () => {
       status: 'running',
       nodeId: undefined,
       ownerId: undefined,
+      grouped: undefined,
     });
   });
 
   it('treats blank as absent', () => {
-    expect(parseFilter({ q: '   ', status: '' })).toEqual({ q: undefined, status: undefined, nodeId: undefined, ownerId: undefined });
+    expect(parseFilter({ q: '   ', status: '' })).toEqual({ q: undefined, status: undefined, nodeId: undefined, ownerId: undefined, grouped: undefined });
+  });
+
+  it('reads grouped as true or false, and anything else as absent', () => {
+    expect(parseFilter({ grouped: 'false' }).grouped).toBe(false);
+    expect(parseFilter({ grouped: 'true' }).grouped).toBe(true);
+    expect(parseFilter({ grouped: 'yes' }).grouped).toBeUndefined();
   });
 });
 
@@ -85,6 +92,14 @@ describe('matchesFilter', () => {
   it('combines filters as "and"', () => {
     expect(matchesFilter(web, { q: 'web', status: 'running' })).toBe(true);
     expect(matchesFilter(web, { q: 'web', status: 'stopped' })).toBe(false);
+  });
+
+  it('keeps or leaves out the members of container groups', () => {
+    const member = row({ id: 'm', groupId: 'g1' });
+    expect(matchesFilter(member, { grouped: false })).toBe(false);
+    expect(matchesFilter(member, { grouped: true })).toBe(true);
+    expect(matchesFilter(web, { grouped: false })).toBe(true);
+    expect(matchesFilter(web, { grouped: true })).toBe(false);
   });
 
   it('matches everything with no filter at all', () => {
