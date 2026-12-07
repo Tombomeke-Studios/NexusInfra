@@ -126,7 +126,9 @@ here too: you put into a role only permissions you hold, and edit or delete only
 permissions you all hold, so nobody makes a role stronger than their own. On the hosted edition the
 default role — the one every customer signs up with — can never hold `accounts.*`, `roles.manage` or
 `billing.admin`, checked by the API whatever the panel shows: the default role cannot be given them, and
-a role that holds any of them cannot be made the default. Deleting a role moves its accounts to a
+a role that holds any of them cannot be made the default. Role changes run one at a time, each checked
+against the table as the previous change left it, so two at once cannot together give the default role
+what neither could alone. Deleting a role moves its accounts to a
 replacement below admin in the same transaction, so no account is left pointing at a role that is gone.
 Server roles stay fixed.
 

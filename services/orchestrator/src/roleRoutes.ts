@@ -43,6 +43,20 @@ function requireRoleViewer(req: Request, res: Response, next: NextFunction): voi
   res.status(403).json({ error: 'your account may not do this', permission: 'accounts.view' });
 }
 
+// Every role write — create, edit, delete, a new default — runs one at a time
+// in this process. Each checks the table and then writes; two at once could
+// each pass against the table before the other's write (on hosted: one gives
+// a role account administration while the other makes it the default). The
+// orchestrator is one process, so a queue here is the whole guard.
+let roleWrites: Promise<unknown> = Promise.resolve();
+
+/** Run `work` after every role write queued before it; a failed one does not stop the queue. */
+export function oneRoleWriteAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const run = roleWrites.then(work, work);
+  roleWrites = run.catch(() => undefined);
+  return run;
+}
+
 export function createRoleRouter(deps: RoleRouterDeps): Router {
   const { repo } = deps;
   const hosted = deps.hosted ?? isHosted();
@@ -105,138 +119,154 @@ export function createRoleRouter(deps: RoleRouterDeps): Router {
    * stored row names it, so two changes at once leave the later one — never
    * two defaults, never none. Accounts that exist keep their roles.
    */
-  router.put('/roles/default', requirePlatformPermission('roles.manage'), async (req: Request, res: Response) => {
-    const actor = principalOf(req);
-    const table = activeRoleTable();
-    const slug = typeof req.body?.slug === 'string' ? req.body.slug : '';
-    const refused = defaultRoleProblem({ actor: actor.platformRole, slug, hosted, table });
-    if (refused) return res.status(refused.status).json({ error: refused.error });
-
-    if (slug !== table.defaultRole) {
-      let set: boolean;
-      try {
-        set = await repo.setDefaultPlatformRole(slug);
-      } finally {
-        await reload();
-      }
-      if (!set) return res.status(404).json({ error: 'role not found' });
-    }
-    const now = activeRoleTable();
-    const role = now.get(slug);
-    if (!role) return res.status(404).json({ error: 'role not found' });
-    return res.json(view(role, (await accountsWith(slug)).length, actor.platformRole, true, now));
-  });
-
-  router.post('/roles', requirePlatformPermission('roles.manage'), async (req: Request, res: Response) => {
-    const actor = principalOf(req);
-    const table = activeRoleTable();
-    const body = (req.body ?? {}) as { name?: unknown; permissions?: unknown };
-    const nameProblem = roleNameProblem(body.name, table);
-    if (nameProblem) return res.status(nameProblem.endsWith('exists') ? 409 : 400).json({ error: nameProblem });
-    const parsed = parsePermissions(body.permissions ?? []);
-    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
-    const refused = roleChangeProblem({ actor: actor.platformRole, slug: null, permissions: parsed.permissions, hosted, table });
-    if (refused) return res.status(refused.status).json({ error: refused.error });
-    if ([...table.keys()].filter((s) => !isBuiltInRole(s)).length >= MAX_CUSTOM_ROLES) {
-      return res.status(409).json({ error: `at most ${MAX_CUSTOM_ROLES} roles besides the built-in ones` });
-    }
-
-    const name = (body.name as string).trim();
-    const slug = slugFor(name, table.keys());
-    try {
-      await repo.createPlatformRole({ slug, name, permissions: parsed.permissions });
-    } catch (err) {
+  router.put('/roles/default', requirePlatformPermission('roles.manage'), (req: Request, res: Response) =>
+    oneRoleWriteAtATime(async () => {
+      const actor = principalOf(req);
+      // Read inside the queue: the write before this one may have changed it.
       await reload();
-      // Another request made a role with the same slug in between.
-      if (activeRoleTable().has(slug)) return res.status(409).json({ error: 'a role with that name exists' });
-      throw err;
-    }
-    await reload();
-    const now = activeRoleTable();
-    return res.status(201).json(view(now.get(slug) ?? { slug, name, permissions: parsed.permissions }, 0, actor.platformRole, true, now));
-  });
+      const table = activeRoleTable();
+      const slug = typeof req.body?.slug === 'string' ? req.body.slug : '';
+      const refused = defaultRoleProblem({ actor: actor.platformRole, slug, hosted, table });
+      if (refused) return res.status(refused.status).json({ error: refused.error });
+
+      if (slug !== table.defaultRole) {
+        let set: boolean;
+        try {
+          set = await repo.setDefaultPlatformRole(slug);
+        } finally {
+          await reload();
+        }
+        if (!set) return res.status(404).json({ error: 'role not found' });
+      }
+      const now = activeRoleTable();
+      const role = now.get(slug);
+      if (!role) return res.status(404).json({ error: 'role not found' });
+      return res.json(view(role, (await accountsWith(slug)).length, actor.platformRole, true, now));
+    })
+  );
+
+  router.post('/roles', requirePlatformPermission('roles.manage'), (req: Request, res: Response) =>
+    oneRoleWriteAtATime(async () => {
+      const actor = principalOf(req);
+      // Read inside the queue: the write before this one may have changed it.
+      await reload();
+      const table = activeRoleTable();
+      const body = (req.body ?? {}) as { name?: unknown; permissions?: unknown };
+      const nameProblem = roleNameProblem(body.name, table);
+      if (nameProblem) return res.status(nameProblem.endsWith('exists') ? 409 : 400).json({ error: nameProblem });
+      const parsed = parsePermissions(body.permissions ?? []);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      const refused = roleChangeProblem({ actor: actor.platformRole, slug: null, permissions: parsed.permissions, hosted, table });
+      if (refused) return res.status(refused.status).json({ error: refused.error });
+      if ([...table.keys()].filter((s) => !isBuiltInRole(s)).length >= MAX_CUSTOM_ROLES) {
+        return res.status(409).json({ error: `at most ${MAX_CUSTOM_ROLES} roles besides the built-in ones` });
+      }
+
+      const name = (body.name as string).trim();
+      const slug = slugFor(name, table.keys());
+      try {
+        await repo.createPlatformRole({ slug, name, permissions: parsed.permissions });
+      } catch (err) {
+        await reload();
+        // Another request made a role with the same slug in between.
+        if (activeRoleTable().has(slug)) return res.status(409).json({ error: 'a role with that name exists' });
+        throw err;
+      }
+      await reload();
+      const now = activeRoleTable();
+      return res.status(201).json(view(now.get(slug) ?? { slug, name, permissions: parsed.permissions }, 0, actor.platformRole, true, now));
+    })
+  );
 
   /**
    * Rename a role or replace its permissions. Built-in names stay; owner and
    * admin cannot change at all. Applies to every account with the role on its
    * next request.
    */
-  router.patch('/roles/:slug', requirePlatformPermission('roles.manage'), async (req: Request, res: Response) => {
-    const actor = principalOf(req);
-    const table = activeRoleTable();
-    const role = table.get(req.params.slug);
-    if (!role) return res.status(404).json({ error: 'role not found' });
-    const body = (req.body ?? {}) as { name?: unknown; permissions?: unknown };
-
-    let name: string | undefined;
-    if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim() !== role.name)) {
-      if (isBuiltInRole(role.slug)) return res.status(400).json({ error: 'a built-in role keeps its name' });
-      const problem = roleNameProblem(body.name, table, role.slug);
-      if (problem) return res.status(problem.endsWith('exists') ? 409 : 400).json({ error: problem });
-      name = (body.name as string).trim();
-    }
-    let permissions: PlatformPermission[] | undefined;
-    if (body.permissions !== undefined) {
-      const parsed = parsePermissions(body.permissions);
-      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
-      permissions = parsed.permissions;
-    }
-    const refused = roleChangeProblem({ actor: actor.platformRole, slug: role.slug, permissions: permissions ?? role.permissions, hosted, table });
-    if (refused) return res.status(refused.status).json({ error: refused.error });
-
-    const holders = await accountsWith(role.slug);
-    if (permissions && !permissions.includes('servers.create') && role.permissions.includes('servers.create')) {
-      // Servers would be held by accounts that may not own them.
-      const owned = await serversOwnedBy(holders);
-      if (owned) return res.status(409).json({ error: `accounts with this role own ${owned} server${owned === 1 ? '' : 's'}; transfer them first`, servers: owned });
-    }
-
-    try {
-      await repo.updatePlatformRole(role.slug, { ...(name !== undefined ? { name } : {}), ...(permissions ? { permissions } : {}) });
-    } finally {
+  router.patch('/roles/:slug', requirePlatformPermission('roles.manage'), (req: Request, res: Response) =>
+    oneRoleWriteAtATime(async () => {
+      const actor = principalOf(req);
+      // Read inside the queue: the write before this one may have changed it.
       await reload();
-    }
-    // A webhook made while the role could reach private addresses keeps that only while it still may.
-    if (permissions && !permissions.includes('notify.privateWebhooks')) {
-      for (const u of holders) await repo.restrictUserWebhooks(u.id);
-    }
-    const now = activeRoleTable();
-    return res.json(view(now.get(role.slug) ?? role, holders.length, actor.platformRole, true, now));
-  });
+      const table = activeRoleTable();
+      const role = table.get(req.params.slug);
+      if (!role) return res.status(404).json({ error: 'role not found' });
+      const body = (req.body ?? {}) as { name?: unknown; permissions?: unknown };
+
+      let name: string | undefined;
+      if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim() !== role.name)) {
+        if (isBuiltInRole(role.slug)) return res.status(400).json({ error: 'a built-in role keeps its name' });
+        const problem = roleNameProblem(body.name, table, role.slug);
+        if (problem) return res.status(problem.endsWith('exists') ? 409 : 400).json({ error: problem });
+        name = (body.name as string).trim();
+      }
+      let permissions: PlatformPermission[] | undefined;
+      if (body.permissions !== undefined) {
+        const parsed = parsePermissions(body.permissions);
+        if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+        permissions = parsed.permissions;
+      }
+      const refused = roleChangeProblem({ actor: actor.platformRole, slug: role.slug, permissions: permissions ?? role.permissions, hosted, table });
+      if (refused) return res.status(refused.status).json({ error: refused.error });
+
+      const holders = await accountsWith(role.slug);
+      if (permissions && !permissions.includes('servers.create') && role.permissions.includes('servers.create')) {
+        // Servers would be held by accounts that may not own them.
+        const owned = await serversOwnedBy(holders);
+        if (owned) return res.status(409).json({ error: `accounts with this role own ${owned} server${owned === 1 ? '' : 's'}; transfer them first`, servers: owned });
+      }
+
+      try {
+        await repo.updatePlatformRole(role.slug, { ...(name !== undefined ? { name } : {}), ...(permissions ? { permissions } : {}) });
+      } finally {
+        await reload();
+      }
+      // A webhook made while the role could reach private addresses keeps that only while it still may.
+      if (permissions && !permissions.includes('notify.privateWebhooks')) {
+        for (const u of holders) await repo.restrictUserWebhooks(u.id);
+      }
+      const now = activeRoleTable();
+      return res.json(view(now.get(role.slug) ?? role, holders.length, actor.platformRole, true, now));
+    })
+  );
 
   /**
    * Delete a role. Its accounts move to `replacement` (the default role unless
    * named) in the same transaction, so none is left pointing at a role that
    * is gone. The default role itself is refused until another is chosen.
    */
-  router.delete('/roles/:slug', requirePlatformPermission('roles.manage'), async (req: Request, res: Response) => {
-    const actor = principalOf(req);
-    const table = activeRoleTable();
-    const role = table.get(req.params.slug);
-    if (!role) return res.status(404).json({ error: 'role not found' });
-    const replacement = typeof req.body?.replacement === 'string' && req.body.replacement ? req.body.replacement : table.defaultRole;
-    const refused = roleDeleteProblem({ actor: actor.platformRole, slug: role.slug, replacement, table });
-    if (refused) return res.status(refused.status).json({ error: refused.error });
-
-    const holders = await accountsWith(role.slug);
-    if (!canOnPlatform(replacement, 'servers.create', table)) {
-      const owned = await serversOwnedBy(holders);
-      if (owned) return res.status(409).json({ error: `accounts with this role own ${owned} server${owned === 1 ? '' : 's'}; pick a role that may own servers`, servers: owned });
-    }
-
-    let moved: { accountIds: string[] } | null | 'is-default';
-    try {
-      moved = await repo.deletePlatformRole(role.slug, replacement);
-    } finally {
+  router.delete('/roles/:slug', requirePlatformPermission('roles.manage'), (req: Request, res: Response) =>
+    oneRoleWriteAtATime(async () => {
+      const actor = principalOf(req);
+      // Read inside the queue: the write before this one may have changed it.
       await reload();
-    }
-    if (!moved) return res.status(404).json({ error: 'role not found' });
-    if (moved === 'is-default') return res.status(409).json({ error: 'new accounts get this role; make another role the default first' });
-    if (!canOnPlatform(replacement, 'notify.privateWebhooks')) {
-      for (const id of moved.accountIds) await repo.restrictUserWebhooks(id);
-    }
-    return res.json({ accountsMoved: moved.accountIds.length });
-  });
+      const table = activeRoleTable();
+      const role = table.get(req.params.slug);
+      if (!role) return res.status(404).json({ error: 'role not found' });
+      const replacement = typeof req.body?.replacement === 'string' && req.body.replacement ? req.body.replacement : table.defaultRole;
+      const refused = roleDeleteProblem({ actor: actor.platformRole, slug: role.slug, replacement, table });
+      if (refused) return res.status(refused.status).json({ error: refused.error });
+
+      const holders = await accountsWith(role.slug);
+      if (!canOnPlatform(replacement, 'servers.create', table)) {
+        const owned = await serversOwnedBy(holders);
+        if (owned) return res.status(409).json({ error: `accounts with this role own ${owned} server${owned === 1 ? '' : 's'}; pick a role that may own servers`, servers: owned });
+      }
+
+      let moved: { accountIds: string[] } | null | 'is-default';
+      try {
+        moved = await repo.deletePlatformRole(role.slug, replacement);
+      } finally {
+        await reload();
+      }
+      if (!moved) return res.status(404).json({ error: 'role not found' });
+      if (moved === 'is-default') return res.status(409).json({ error: 'new accounts get this role; make another role the default first' });
+      if (!canOnPlatform(replacement, 'notify.privateWebhooks')) {
+        for (const id of moved.accountIds) await repo.restrictUserWebhooks(id);
+      }
+      return res.json({ accountsMoved: moved.accountIds.length });
+    })
+  );
 
   return router;
 }

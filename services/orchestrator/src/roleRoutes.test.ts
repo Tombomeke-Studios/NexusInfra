@@ -351,6 +351,30 @@ describe('platform roles over HTTP', () => {
       expect((await repo.listPlatformRoles()).filter((r) => r.isDefault)).toHaveLength(1);
     });
 
+    it('on hosted, never ends with a default holding account administration when the two changes overlap', async () => {
+      app = buildApp(users, repo, true);
+      // Slow writes, so each request's check would run before the other's write without the lock.
+      const slow = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) => async (...args: A) => {
+        await new Promise((r) => setTimeout(r, 30));
+        return fn(...args);
+      };
+      repo.listUsers = slow(repo.listUsers.bind(repo));
+      repo.setDefaultPlatformRole = slow(repo.setDefaultPlatformRole.bind(repo));
+      for (let round = 0; round < 3; round++) {
+        await as(owner).put('/roles/default', { slug: 'user' });
+        await as(owner).patch('/roles/member', { permissions: ['servers.create'] });
+        const [patched, made] = await Promise.all([
+          as(owner).patch('/roles/member', { permissions: ['servers.create', 'accounts.view'] }),
+          as(owner).put('/roles/default', { slug: 'member' }),
+        ]);
+        // One of the two is refused, whichever came second.
+        expect([patched.status, made.status].sort()).toEqual([200, 400]);
+        const stored = await repo.listPlatformRoles();
+        const member = stored.find((r) => r.slug === 'member');
+        expect(member?.isDefault && member.permissions.includes('accounts.view')).toBe(false);
+      }
+    });
+
     it('on hosted, moves the account-administration rule to whichever role is the default', async () => {
       app = buildApp(users, repo, true);
       await as(owner).post('/roles', { name: 'Support', permissions: ['accounts.view'] });
