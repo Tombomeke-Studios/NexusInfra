@@ -113,6 +113,16 @@ a minute, in case another process changed it), so a change applies on the next r
 hold every permission whatever their rows say, including permissions added by a later release; until
 the table has been read, only the built-ins exist, so a custom role holds nothing rather than too much.
 
+**Custom roles** (`roles.manage`, `platformRoles.ts`). An owner or admin — or a custom role given
+`roles.manage` — makes roles from the same permissions. Owner and admin cannot be changed; observer and
+user keep their names and cannot be deleted, but their permissions can change. The subset rule holds
+here too: you put into a role only permissions you hold, and edit or delete only a role whose
+permissions you all hold, so nobody makes a role stronger than their own. On the hosted edition the user
+role — the one every customer signs up with — can never hold `accounts.*`, `roles.manage` or
+`billing.admin`, checked by the API whatever the panel shows. Deleting a role moves its accounts to a
+replacement below admin in the same transaction, so no account is left pointing at a role that is gone.
+Server roles stay fixed.
+
 **Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
 accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
 who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages

@@ -34,6 +34,7 @@ export function defaultRoutes(orchestrator: string): RouteRule[] {
     { prefix: '/agent-link', target: orchestrator, public: true },
     { prefix: '/me', target: orchestrator },
     { prefix: '/users', target: orchestrator },
+    { prefix: '/roles', target: orchestrator },
     { prefix: '/teams', target: orchestrator },
     { prefix: '/deployments', target: orchestrator },
     { prefix: '/nodes', target: orchestrator },

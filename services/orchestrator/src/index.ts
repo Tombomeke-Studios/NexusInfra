@@ -29,6 +29,7 @@ import { createNodeRegistry } from './nodeRegistry.js';
 import { createHistoryRecorder } from './historyRecorder.js';
 import { LiveNodes, withLiveNodes } from './liveNodes.js';
 import { loadRoleTable } from './platform.js';
+import { createRoleRouter } from './roleRoutes.js';
 import { createLifecycle } from './lifecycle.js';
 import { createNotifier, defaultTransports } from './notifier.js';
 import { createNotificationRouter } from './notificationRoutes.js';
@@ -272,6 +273,7 @@ app.use(catchAsync(createAccountRouter({ users, repo })));
 app.use(catchAsync(emailVerification.accountRouter()));
 app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
+app.use(catchAsync(createRoleRouter({ repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
 app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
 // After the deployment router: its access guard answers for /deployments/:id first.

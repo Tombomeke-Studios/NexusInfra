@@ -71,6 +71,35 @@ export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'billing.admin',
 ];
 
+/** How the Roles editor groups the permissions. */
+export type PermissionGroup = 'servers' | 'nodes' | 'proxy' | 'accounts' | 'system' | 'other';
+
+/**
+ * Each permission's group and the words the panel shows for it — answered by
+ * `GET /roles`, so the dashboard keeps no copy of the list. In the order of
+ * `PLATFORM_PERMISSIONS`.
+ */
+export const PERMISSION_INFO: Record<PlatformPermission, { group: PermissionGroup; label: string }> = {
+  'servers.create': { group: 'servers', label: 'Create servers of their own' },
+  'servers.all.view': { group: 'servers', label: 'See every server (no secrets)' },
+  'servers.all.manage': { group: 'servers', label: 'Manage every server, as its owner' },
+  'servers.importDirectory': { group: 'servers', label: "Bind a node's directory into a server" },
+  'nodes.view': { group: 'nodes', label: 'See nodes whole: addresses, disk, history' },
+  'nodes.manage': { group: 'nodes', label: 'Add, change and remove nodes' },
+  'proxy.view': { group: 'proxy', label: 'See the reverse proxy' },
+  'proxy.manage': { group: 'proxy', label: 'Change the reverse proxy' },
+  'accounts.view': { group: 'accounts', label: 'See the accounts' },
+  'accounts.manage': { group: 'accounts', label: 'Create, edit, disable and delete accounts' },
+  'accounts.roles': { group: 'accounts', label: "Change an account's role" },
+  'roles.manage': { group: 'accounts', label: 'Create, edit and delete roles' },
+  'system.view': { group: 'system', label: 'See the System page' },
+  'ports.outsideRange': { group: 'other', label: "Use ports outside a node's range" },
+  'databases.expose': { group: 'other', label: 'Publish a database on the LAN' },
+  'notify.nodeEvents': { group: 'other', label: 'Be told when a node goes down' },
+  'notify.privateWebhooks': { group: 'other', label: 'Send webhooks to private addresses' },
+  'billing.admin': { group: 'other', label: 'Billing administration (hosted)' },
+};
+
 /** The roles every installation has. Owner and admin are locked; observer and user can be edited, never deleted. */
 export type BuiltInRole = 'owner' | 'admin' | 'observer' | 'user';
 

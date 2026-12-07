@@ -1,0 +1,226 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import { InMemoryRepository } from './repository.js';
+import { createUserService, type UserService } from './users.js';
+import { createAccountRouter, createAuthRouter, createRequireAuth, createUserAdminRouter } from './auth.js';
+import { createRoleRouter } from './roleRoutes.js';
+import { BUILT_IN_ROLE_TABLE, loadRoleTable, setActiveRoleTable } from './platform.js';
+
+function buildApp(users: UserService, repo: InMemoryRepository, hosted = false) {
+  const app = express();
+  app.use(express.json());
+  app.use(createAuthRouter({ users, repo }));
+  app.use(createRequireAuth({ repo }));
+  app.use(createAccountRouter({ users, repo }));
+  app.use(createUserAdminRouter({ users, repo }));
+  app.use(createRoleRouter({ repo, hosted }));
+  return app;
+}
+
+describe('platform roles over HTTP', () => {
+  let repo: InMemoryRepository;
+  let users: UserService;
+  let app: express.Express;
+  let owner: string;
+
+  const tokenFor = async (email: string, password = 'a-password') =>
+    (await request(app).post('/auth/login').send({ email, password })).body.token as string;
+  async function makeAccount(email: string, platformRole = 'user') {
+    const result = await users.register({ email, password: 'a-password', platformRole });
+    if (!result.ok) throw new Error(result.error);
+    return result.user;
+  }
+  const as = (token: string) => ({
+    get: (path: string) => request(app).get(path).set('authorization', `Bearer ${token}`),
+    post: (path: string, body: object) => request(app).post(path).set('authorization', `Bearer ${token}`).send(body),
+    patch: (path: string, body: object) => request(app).patch(path).set('authorization', `Bearer ${token}`).send(body),
+    delete: (path: string, body: object = {}) => request(app).delete(path).set('authorization', `Bearer ${token}`).send(body),
+  });
+  async function ownServer(userId: string) {
+    const config = await repo.createServerConfig({ userId, name: 'mine', dockerImage: 'nginx' });
+    await repo.createDeployment(config.id, 'node-a');
+  }
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    users = createUserService({ repo });
+    await loadRoleTable(repo);
+    app = buildApp(users, repo);
+    await users.bootstrapOwner({ email: 'admin@local', password: 'admin123!' });
+    owner = await tokenFor('admin@local', 'admin123!');
+  });
+
+  afterEach(() => setActiveRoleTable(BUILT_IN_ROLE_TABLE));
+
+  it('lists the built-in roles with their accounts, what may be changed, and every permission grouped', async () => {
+    await makeAccount('ada@example.com');
+    const res = await as(owner).get('/roles');
+    expect(res.status).toBe(200);
+    expect(res.body.roles.map((r: { slug: string; accounts: number; editable: boolean; deletable: boolean }) => [r.slug, r.accounts, r.editable, r.deletable])).toEqual([
+      ['owner', 1, false, false],
+      ['admin', 0, false, false],
+      ['observer', 0, true, false],
+      ['user', 1, true, false],
+    ]);
+    expect(res.body.roles[0]).toMatchObject({ name: 'Owner', builtIn: true, locked: true, forbidden: [] });
+    expect(res.body.permissions).toContainEqual({ id: 'roles.manage', group: 'accounts', label: 'Create, edit and delete roles' });
+    expect(res.body.canCreate).toBe(true);
+  });
+
+  it('shows the list to an observer, who may change none of it, and not to a user', async () => {
+    await makeAccount('watcher@example.com', 'observer');
+    await makeAccount('ada@example.com');
+    const watcher = await as(await tokenFor('watcher@example.com')).get('/roles');
+    expect(watcher.status).toBe(200);
+    expect(watcher.body.roles.some((r: { editable: boolean }) => r.editable)).toBe(false);
+    expect(watcher.body.canCreate).toBe(false);
+    expect((await as(await tokenFor('watcher@example.com')).post('/roles', { name: 'x', permissions: [] })).status).toBe(403);
+    expect((await as(await tokenFor('ada@example.com')).get('/roles')).status).toBe(403);
+  });
+
+  it('makes a role that can be given at once and applies on the next request', async () => {
+    const res = await as(owner).post('/roles', { name: '  Support desk ', permissions: ['accounts.manage', 'accounts.view'] });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ slug: 'support-desk', name: 'Support desk', permissions: ['accounts.view', 'accounts.manage'], builtIn: false, deletable: true });
+
+    expect((await as(owner).get('/me')).body.creatableRoles).toContain('support-desk');
+    const ada = await makeAccount('ada@example.com');
+    const hers = await tokenFor('ada@example.com');
+    expect((await as(hers).get('/users')).status).toBe(403);
+    const given = await as(owner).patch(`/users/${ada.id}`, { platformRole: 'support-desk' });
+    expect(given.status).toBe(200);
+    expect((await as(hers).get('/users')).status).toBe(200);
+    expect((await as(hers).get('/me')).body).toMatchObject({ platformRole: 'support-desk', platformRoleName: 'Support desk' });
+  });
+
+  it('refuses a taken name, an empty one, and a permission that does not exist', async () => {
+    expect((await as(owner).post('/roles', { name: 'observer', permissions: [] })).status).toBe(409);
+    expect((await as(owner).post('/roles', { name: '  ', permissions: [] })).status).toBe(400);
+    expect((await as(owner).post('/roles', { name: 'Root', permissions: ['everything'] })).status).toBe(400);
+    expect((await as(owner).post('/roles', { name: 'Support', permissions: [] })).status).toBe(201);
+    expect((await as(owner).post('/roles', { name: 'SUPPORT', permissions: [] })).status).toBe(409);
+  });
+
+  describe('the subset rule', () => {
+    let helpdesk: string;
+
+    beforeEach(async () => {
+      await as(owner).post('/roles', { name: 'Helpdesk', permissions: ['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'servers.create'] });
+      await makeAccount('help@example.com', 'helpdesk');
+      helpdesk = await tokenFor('help@example.com');
+    });
+
+    it('lets a role manager put only permissions it holds into a role', async () => {
+      const refused = await as(helpdesk).post('/roles', { name: 'Ops', permissions: ['nodes.manage'] });
+      expect(refused.status).toBe(403);
+      expect(refused.body.error).toMatch(/nodes\.manage/);
+      expect((await as(helpdesk).post('/roles', { name: 'Clerk', permissions: ['accounts.view'] })).status).toBe(201);
+    });
+
+    it('keeps it off a role holding more than it does, and off its accounts', async () => {
+      const list = (await as(helpdesk).get('/roles')).body.roles as { slug: string; editable: boolean }[];
+      expect(list.filter((r) => r.editable).map((r) => r.slug)).toEqual(['user', 'helpdesk']);
+      expect((await as(helpdesk).patch('/roles/observer', { permissions: [] })).status).toBe(403);
+
+      const watcher = await makeAccount('watcher@example.com', 'observer');
+      expect((await as(helpdesk).patch(`/users/${watcher.id}`, { displayName: 'Mine' })).status).toBe(403);
+      const ada = await makeAccount('ada@example.com');
+      expect((await as(helpdesk).patch(`/users/${ada.id}`, { platformRole: 'observer' })).status).toBe(403);
+      expect((await as(helpdesk).patch(`/users/${ada.id}`, { platformRole: 'helpdesk' })).status).toBe(200);
+    });
+  });
+
+  it("edits a built-in role's permissions, applying at once, but never its name or Owner and Admin", async () => {
+    await makeAccount('watcher@example.com', 'observer');
+    const watcher = await tokenFor('watcher@example.com');
+    expect((await as(watcher).get('/me')).body.permissions).toContain('nodes.view');
+
+    const res = await as(owner).patch('/roles/observer', { permissions: ['servers.all.view'] });
+    expect(res.status).toBe(200);
+    expect(res.body.permissions).toEqual(['servers.all.view']);
+    expect((await as(watcher).get('/me')).body.permissions).toEqual(['servers.all.view']);
+
+    expect((await as(owner).patch('/roles/observer', { name: 'Auditor' })).status).toBe(400);
+    expect((await as(owner).patch('/roles/observer', { name: 'Observer' })).status).toBe(200);
+    expect((await as(owner).patch('/roles/admin', { permissions: [] })).status).toBe(409);
+    expect((await as(owner).patch('/roles/nope', { permissions: [] })).status).toBe(404);
+  });
+
+  it('renames a custom role and keeps its slug', async () => {
+    await as(owner).post('/roles', { name: 'Support', permissions: [] });
+    const res = await as(owner).patch('/roles/support', { name: 'Help' });
+    expect(res.body).toMatchObject({ slug: 'support', name: 'Help' });
+    expect((await as(owner).patch('/roles/support', { name: 'user' })).status).toBe(409);
+  });
+
+  it('keeps account, role and billing administration out of the user role on hosted', async () => {
+    app = buildApp(users, repo, true);
+    const list = (await as(owner).get('/roles')).body.roles as { slug: string; forbidden: string[] }[];
+    expect(list.find((r) => r.slug === 'user')?.forbidden).toEqual(['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin']);
+    for (const p of ['accounts.view', 'roles.manage', 'billing.admin']) {
+      expect((await as(owner).patch('/roles/user', { permissions: ['servers.create', p] })).status).toBe(400);
+    }
+    expect((await as(owner).patch('/roles/user', { permissions: ['servers.create', 'nodes.view'] })).status).toBe(200);
+    // A custom role may hold them.
+    expect((await as(owner).post('/roles', { name: 'Support', permissions: ['accounts.view'] })).status).toBe(201);
+  });
+
+  it('allows account administration in the user role on community', async () => {
+    expect((await as(owner).patch('/roles/user', { permissions: ['servers.create', 'accounts.view'] })).status).toBe(200);
+  });
+
+  it('refuses taking servers.create from a role whose accounts own servers', async () => {
+    const ada = await makeAccount('ada@example.com');
+    await ownServer(ada.id);
+    const res = await as(owner).patch('/roles/user', { permissions: [] });
+    expect(res.status).toBe(409);
+    expect(res.body.servers).toBe(1);
+  });
+
+  it('stops webhooks reaching private addresses when the role no longer may', async () => {
+    await as(owner).post('/roles', { name: 'Ops', permissions: ['notify.privateWebhooks'] });
+    const ops = await makeAccount('ops@example.com', 'ops');
+    await repo.createNotificationChannel({ userId: ops.id, kind: 'webhook', target: 'http://10.0.0.5/hook', format: 'json', events: [], secret: null, allowPrivate: true, enabled: true });
+    expect((await as(owner).patch('/roles/ops', { permissions: [] })).status).toBe(200);
+    expect((await repo.listNotificationChannels([ops.id]))[0].allowPrivate).toBe(false);
+  });
+
+  describe('deleting a role', () => {
+    beforeEach(async () => {
+      await as(owner).post('/roles', { name: 'Support', permissions: ['servers.create', 'accounts.view'] });
+    });
+
+    it('moves its accounts to User unless another role is picked', async () => {
+      const ada = await makeAccount('ada@example.com', 'support');
+      const res = await as(owner).delete('/roles/support');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ accountsMoved: 1 });
+      expect((await repo.getUser(ada.id))?.platformRole).toBe('user');
+      expect((await as(owner).get('/roles')).body.roles.map((r: { slug: string }) => r.slug)).not.toContain('support');
+      expect((await as(owner).delete('/roles/support')).status).toBe(404);
+    });
+
+    it('moves them to the role picked, never to Admin, Owner or itself', async () => {
+      const ada = await makeAccount('ada@example.com', 'support');
+      expect((await as(owner).delete('/roles/support', { replacement: 'admin' })).status).toBe(400);
+      expect((await as(owner).delete('/roles/support', { replacement: 'support' })).status).toBe(400);
+      expect((await as(owner).delete('/roles/support', { replacement: 'nope' })).status).toBe(400);
+      expect((await as(owner).delete('/roles/support', { replacement: 'observer' })).status).toBe(200);
+      expect((await repo.getUser(ada.id))?.platformRole).toBe('observer');
+    });
+
+    it('never deletes a built-in role', async () => {
+      expect((await as(owner).delete('/roles/user')).status).toBe(409);
+      expect((await as(owner).delete('/roles/observer')).status).toBe(409);
+    });
+
+    it('refuses a replacement that cannot own the servers its accounts own', async () => {
+      const ada = await makeAccount('ada@example.com', 'support');
+      await ownServer(ada.id);
+      const res = await as(owner).delete('/roles/support', { replacement: 'observer' });
+      expect(res.status).toBe(409);
+      expect((await repo.getUser(ada.id))?.platformRole).toBe('support');
+    });
+  });
+});

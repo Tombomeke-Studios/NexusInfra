@@ -185,18 +185,20 @@ the request is ignored — registration never grants privilege.
 
 The signed-in account (never including any credential material) with `permissions`: the platform
 permissions its role holds (`servers.create`, `nodes.manage`, …, see [security.md](security.md#platform-permissions)) —
-the panel shows only what they allow. And a password change that requires
+the panel shows only what they allow — and `platformRoleName`, the name of its role.
+`platformRole` is the role's slug, a built-in or a custom one. And a password change that requires
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 
 ### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
 
 Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,
-`delete`) — and `assignableRoles`, the roles the caller may change it to (`owner`, `admin`,
-`observer`, `user`). Both are the rank rules below,
+`delete`) — and `assignableRoles`, the slugs of the roles the caller may change it to (built-in and
+custom). Both are the rank rules and the subset rule below,
 answered here so the panel keeps no copy of them. `POST /users` creates one
-(`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner
-(`403`). `GET /me` lists the roles you may create as `creatableRoles` when you manage accounts.
+(`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner, and
+only with a role whose permissions you all hold (`403`); a role that does not exist is `400`. `GET /me`
+lists the roles you may create as `creatableRoles` when you manage accounts.
 
 ### `PATCH /users/:id`  *(`accounts.manage`; a role change also `accounts.roles`)*
 
@@ -220,6 +222,35 @@ activity notes the change, and everything that was only the deleted account's (s
 recovery codes, remembered devices, reset and confirmation links, notification channels, its shares and
 memberships) goes in the same transaction. Answers `{ serversMoved, teamsMoved }`. In the hosted edition
 the account's billing records stay with the Billing Bridge.
+
+### `GET /roles` · `POST /roles`  *(`accounts.view` or `roles.manage` · `roles.manage`)*
+
+Every platform role and every permission, so the panel keeps no copy of either:
+`{ permissions: [{ id, group, label }], roles: [...], canCreate }`. A permission's `group` is `servers`,
+`nodes`, `proxy`, `accounts`, `system` or `other`. Each role has `slug` (what accounts point at; never
+changes), `name`, `builtIn`, `locked` (owner and admin), `permissions`, `accounts` (how many have it),
+`editable` and `deletable` (for the caller), and `forbidden` — permissions it can never be given here.
+Built-ins come first.
+
+`POST /roles` makes one: `{ "name": "Support", "permissions": ["accounts.view"] }` → `201` with the
+role; its slug comes from the name. A name is 1–32 characters of plain text, unique whatever the case
+(`409`); an unknown permission is `400`; a permission you do not hold yourself is `403`. At most 50
+roles besides the built-ins.
+
+### `PATCH /roles/:slug` · `DELETE /roles/:slug`  *(`roles.manage`)*
+
+`PATCH` renames a role or replaces its permissions (`{ name?, permissions? }`), for every account with it
+on its next request. Owner and admin cannot change (`409`); observer and user keep their names (`400`) but
+their permissions may change. You edit only a role whose permissions you all hold, and give only
+permissions you hold (`403`). On the hosted edition the user role — every new customer's — never holds
+`accounts.*`, `roles.manage` or `billing.admin` (`400`). Taking `servers.create` from a role whose
+accounts own servers is `409` with `servers`, the count; taking `notify.privateWebhooks` stops those
+accounts' webhooks reaching private addresses. Answers the role.
+
+`DELETE` removes a custom role (a built-in one is `409`). Its accounts move, in the same transaction, to
+`{ "replacement": "<slug>" }` — `user` when absent — which must be another existing role below admin
+(`400`) whose permissions you all hold (`403`); a replacement that cannot own servers, for accounts that
+own some, is `409`. Answers `{ accountsMoved }`.
 
 ### `POST /users/:id/password`  *(`accounts.manage`)*
 
