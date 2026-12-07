@@ -376,7 +376,6 @@ it". Every item carries the `edition:hosted` label on GitHub.
 - [x] The PostgreSQL schema guards never ran on Windows — the sync script exited 0 without doing anything, and the migration check could not start Prisma (#361) 🐛
 - [x] The port backfill handed a clashing port to the newer server instead of the one holding it — it walked the list newest first; its test only passed when both servers shared a millisecond (#358) 🐛
 
-
 ### 📝 Panel feedback round (2026-12-03) — no issues yet
 
 From a walk through the panel. Each item gets its issue when its group is promoted to a branch.
@@ -456,7 +455,9 @@ Build in order: the scaffold and the client come first, everything else sits on 
 - [x] An empty PHP site gets a placeholder `index.php` saying where its files go (sent the same way, from the wizard)
 - [x] Files tab: a website opens at its web root; *Upload folder* / *Upload .zip* beside *Upload*, confirmed on one line with *Clear this folder first* off — `pages/ServerDetail.tsx`
 
-### `feature/LS/custom-roles` — platform roles, part 2 of 2: custom roles
+## Done
+
+### `feature/LS/custom-roles` — platform roles, part 2 of 2: custom roles — merged in #556
 
 Platform roles only; team roles come with teams v2. Server roles stay fixed, and caps wait for allocations.
 
@@ -476,8 +477,6 @@ Platform roles only; team roles come with teams v2. Server roles stay fixed, and
 ### `fix/LS/servers-limits-column` — the Servers list scrolled sideways
 
 - [x] Drop the Limits column from the Servers list: at 1440 px and wider it pushed the table 69 px past its card, so the list scrolled sideways; a server's caps stay on its own page — `dashboard/src/pages/Servers.tsx` (and the now unused `formatLimits`) (#557)
-
-## Done
 
 ### `feature/LS/platform-roles` — platform roles, part 1 of 2 merged in #550
 
