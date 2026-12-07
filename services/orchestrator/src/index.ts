@@ -28,6 +28,8 @@ import { createProxyRouter, createProxySync, logSyncProblems, PROXY_SYNC_EVERY_M
 import { createNodeRegistry } from './nodeRegistry.js';
 import { createHistoryRecorder } from './historyRecorder.js';
 import { LiveNodes, withLiveNodes } from './liveNodes.js';
+import { loadRoleTable } from './platform.js';
+import { createRoleRouter } from './roleRoutes.js';
 import { createLifecycle } from './lifecycle.js';
 import { createNotifier, defaultTransports } from './notifier.js';
 import { createNotificationRouter } from './notificationRoutes.js';
@@ -76,6 +78,14 @@ await useWriteAheadLog().then(
 // (liveNodes.ts); every reader goes through this wrapper to see the live values.
 const liveNodes = new LiveNodes();
 const repo = withLiveNodes(new PrismaRepository(), liveNodes);
+
+// Platform roles live in the database and are held in memory (platform.ts):
+// read now, after every role change (roleRoutes.ts), and once a minute in case
+// another process changed them. Until a read succeeds only the built-ins exist,
+// so an account with a custom role holds nothing rather than too much.
+const refreshRoles = () => loadRoleTable(repo).catch((err: unknown) => console.warn('[orchestrator] could not read the platform roles:', err instanceof Error ? err.message : err));
+await refreshRoles();
+setInterval(() => void refreshRoles(), 60_000).unref();
 
 // Prometheus metrics (#246). Created first: the publishers and consumers below
 // count into it.
@@ -263,6 +273,7 @@ app.use(catchAsync(createAccountRouter({ users, repo })));
 app.use(catchAsync(emailVerification.accountRouter()));
 app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
+app.use(catchAsync(createRoleRouter({ repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
 app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
 // After the deployment router: its access guard answers for /deployments/:id first.

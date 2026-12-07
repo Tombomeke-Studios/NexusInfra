@@ -16,6 +16,7 @@ import {
   signToken,
 } from './auth.js';
 import { createLoginLimiter } from './loginLimiter.js';
+import { platformPermissionsOf } from './platform.js';
 import { counterFor, totpCode } from './totp.js';
 
 // A small app: public auth routes, the account routes, and one protected route
@@ -94,14 +95,15 @@ describe('authentication', () => {
     expect(res.status).toBe(401);
   });
 
-  it('defaults an unrecognised stored role to the least privilege, whatever the token claims', async () => {
+  it('keeps an unrecognised stored role, which holds nothing, whatever the token claims', async () => {
     await repo.createUser({ id: 'someone', email: 'someone@example.com', displayName: 'someone', passwordHash: '!', platformRole: 'nonsense' });
     const session = await repo.createSession({ userId: 'someone' });
     const token = signToken({ id: 'someone', platformRole: 'owner', sessionId: session.id });
     const res = await request(app).get('/protected').set('authorization', `Bearer ${token}`);
     // `mfa: false` because this token was minted without a second factor being
     // satisfied — the claim is about that login, not about the account (#229).
-    expect(res.body.principal).toEqual({ id: 'someone', platformRole: 'user', sessionId: session.id, mfa: false });
+    expect(res.body.principal).toEqual({ id: 'someone', platformRole: 'nonsense', sessionId: session.id, mfa: false });
+    expect(platformPermissionsOf('nonsense')).toEqual([]);
   });
 });
 

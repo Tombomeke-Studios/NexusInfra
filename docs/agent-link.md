@@ -93,8 +93,8 @@ type 4 RESET  both ways: the stream failed; payload = a short UTF-8 reason
 ### When there is no link
 
 A call to an outbound node while it has no link answers `502` with `{ "error": "node has no agent link" }`
-— the same status an unreachable direct agent gets. That includes `GET /nodes/:id/disk`, so that endpoint
-keeps meaning "this node can be controlled". A terminal opened then is closed straight away.
+— the same status an unreachable direct agent gets. That includes `GET /nodes/:id/disk` (`nodes.stats`), so
+that endpoint keeps meaning "this node can be controlled". A terminal opened then is closed straight away.
 
 `GET /config` lists `features: ["agent-link"]`, so a client can tell whether a control plane supports any
 of this before relying on it.

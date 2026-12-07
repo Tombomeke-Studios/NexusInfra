@@ -39,7 +39,9 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   NodeSampleRecord,
   ServerSampleRecord,
   UpdateUserInput,
+  PlatformRoleRecord,
 } from './types.js';
+import { PLATFORM_ROLE_PERMISSIONS } from './platform.js';
 
 /**
  * In-memory Repository implementation.
@@ -66,6 +68,15 @@ export class InMemoryRepository implements Repository {
   private backups = new Map<string, ServerBackupRecord>();
   private schedules = new Map<string, ServerScheduleRecord>();
   private subusers = new Map<string, ServerSubuserRecord>();
+  // The built-ins, as their migration seeds them.
+  private platformRoles = new Map<string, PlatformRoleRecord>(
+    (['owner', 'admin', 'observer', 'user'] as const).map((slug) => [
+      slug,
+      { slug, name: slug[0].toUpperCase() + slug.slice(1), permissions: [...PLATFORM_ROLE_PERMISSIONS[slug]], createdAt: new Date(0).toISOString(), isDefault: false },
+    ])
+  );
+  // The role new accounts get, seeded as its migration does.
+  private defaultPlatformRole = 'user';
 
   // ── Accounts (#174) ─────────────────────────────────────────────────────────
   async createUser(input: CreateUserInput): Promise<UserRecord> {
@@ -168,6 +179,49 @@ export class InMemoryRepository implements Repository {
     for (const [cid, c] of this.channels) {
       if (c.userId === userId) this.channels.set(cid, { ...c, allowPrivate: false });
     }
+  }
+
+  // ── Platform roles ──────────────────────────────────────────────────────────
+  private copyRole(r: PlatformRoleRecord): PlatformRoleRecord {
+    return { ...r, permissions: [...r.permissions], isDefault: r.slug === this.defaultPlatformRole };
+  }
+
+  async listPlatformRoles(): Promise<PlatformRoleRecord[]> {
+    return [...this.platformRoles.values()].map((r) => this.copyRole(r));
+  }
+
+  async createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord> {
+    if (this.platformRoles.has(input.slug)) throw new Error(`a role ${input.slug} exists`);
+    const role: PlatformRoleRecord = { ...input, permissions: [...input.permissions], createdAt: new Date().toISOString(), isDefault: false };
+    this.platformRoles.set(role.slug, role);
+    return this.copyRole(role);
+  }
+
+  async setDefaultPlatformRole(slug: string): Promise<boolean> {
+    if (!this.platformRoles.has(slug)) return false;
+    this.defaultPlatformRole = slug;
+    return true;
+  }
+
+  async updatePlatformRole(slug: string, patch: { name?: string; permissions?: string[] }): Promise<PlatformRoleRecord | null> {
+    const role = this.platformRoles.get(slug);
+    if (!role) return null;
+    const updated = { ...role, ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.permissions ? { permissions: [...patch.permissions] } : {}) };
+    this.platformRoles.set(slug, updated);
+    return this.copyRole(updated);
+  }
+
+  async deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null | 'is-default'> {
+    if (!this.platformRoles.has(slug)) return null;
+    if (slug === this.defaultPlatformRole) return 'is-default';
+    const accountIds: string[] = [];
+    for (const [id, u] of this.users) {
+      if (u.platformRole !== slug) continue;
+      this.users.set(id, { ...u, platformRole: replacement });
+      accountIds.push(id);
+    }
+    this.platformRoles.delete(slug);
+    return { accountIds };
   }
 
   // ── Teams (#177) ────────────────────────────────────────────────────────────

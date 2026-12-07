@@ -173,7 +173,7 @@ export function Layout() {
               to="/account"
               className="navlink appbar__user"
               data-ripple
-              title={`${user.email} · ${user.platformRole} — open your account`}
+              title={`${user.email} · ${user.platformRoleName ?? user.platformRole} — open your account`}
             >
               <span className="appbar__user-name">{user.displayName}</span>
               {/* Only shown in the phone menu, where a bare name does not read as a link. */}

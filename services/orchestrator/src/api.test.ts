@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { readPayload, type EventEnvelope } from 'shared';
 import { InMemoryRepository } from './repository.js';
 import { createApiRouter } from './api.js';
 import { createUserService } from './users.js';
+import { BUILT_IN_ROLE_TABLE, roleTable, setActiveRoleTable } from './platform.js';
 import { FALLBACK_VERSIONS, offeredVersions } from './minecraftVersions.js';
 
 // API tests use a real Express app with the in-memory repo and a captured
@@ -3369,5 +3370,83 @@ describe('the observer platform role', () => {
     expect((await request(app).post('/deployments').send({ name: 'mine', dockerImage: 'nginx' })).status).toBe(403);
     const handed = await request(buildApp(repo, [])).post(`/deployments/${deploymentId}/transfer`).send({ email: OBSERVER.email });
     expect(handed.status).toBe(400);
+  });
+});
+
+// Node visibility, split three ways: `nodes.view` (the node pages and who holds
+// which port), `nodes.stats` (history, disk by server) and `nodes.network`
+// (where a machine is). The last two add to the first.
+describe('node permissions', () => {
+  const as = (platformRole: string) => ({ id: `user-${platformRole}`, email: `${platformRole}@example.com`, platformRole }) as unknown as typeof OWNER;
+  let repo: InMemoryRepository;
+
+  function app(principal: typeof OWNER) {
+    return express()
+      .use(express.json())
+      .use(asPrincipal(principal))
+      .use(
+        createApiRouter({
+          repo,
+          publish: async () => true,
+          checkQuota: allowQuota,
+          getEntitlements: noPlan,
+          getStanding: noStanding,
+          diskUsage: async () => ({ measuredAt: 't', deployments: [] }),
+        })
+      );
+  }
+
+  beforeEach(async () => {
+    setActiveRoleTable(
+      roleTable([
+        { slug: 'nodeview', name: 'Node view', permissions: ['nodes.view'] },
+        { slug: 'nodestats', name: 'Node stats', permissions: ['nodes.view', 'nodes.stats'] },
+        { slug: 'nodenet', name: 'Node network', permissions: ['nodes.view', 'nodes.network'] },
+        { slug: 'statsalone', name: 'Stats alone', permissions: ['nodes.stats', 'nodes.network'] },
+        { slug: 'netmanager', name: 'Net manager', permissions: ['nodes.manage'] },
+      ])
+    );
+    repo = new InMemoryRepository();
+    await repo.registerNode({ id: 'node-a', name: 'A', agentUrl: 'http://10.0.0.5:9100', connection: 'direct' });
+    await repo.upsertNode({ id: 'node-a', lastHeartbeat: new Date().toISOString(), cpuPercent: 5, ramUsedMb: 500, ramTotalMb: 8000 });
+  });
+  afterEach(() => setActiveRoleTable(BUILT_IN_ROLE_TABLE));
+
+  const NETWORK = ['ipAddress', 'agentUrl', 'connection', 'proxyRole', 'proxyAddress', 'proxyLanRanges'];
+
+  it('shows where a node is only with nodes.network on top of nodes.view', async () => {
+    for (const role of ['user', 'nodeview', 'nodestats', 'statsalone']) {
+      const node = (await request(app(as(role))).get('/nodes')).body[0];
+      for (const field of NETWORK) expect(node, `${role} ${field}`).not.toHaveProperty(field);
+      expect(node).toMatchObject({ id: 'node-a', name: 'A', cpuPercent: 5, health: 'healthy' });
+    }
+    for (const role of ['nodenet', 'admin', 'observer']) {
+      expect((await request(app(as(role))).get('/nodes')).body[0]).toMatchObject({ agentUrl: 'http://10.0.0.5:9100', connection: 'direct' });
+    }
+  });
+
+  it("keeps a node's history and disk by server to nodes.stats on top of nodes.view", async () => {
+    for (const role of ['nodestats', 'observer', 'admin']) {
+      expect((await request(app(as(role))).get('/nodes/node-a/history')).status, role).toBe(200);
+      expect((await request(app(as(role))).get('/nodes/node-a/disk')).status, role).toBe(200);
+    }
+    for (const role of ['user', 'nodeview', 'nodenet', 'statsalone']) {
+      expect((await request(app(as(role))).get('/nodes/node-a/history')).status, role).toBe(403);
+      expect((await request(app(as(role))).get('/nodes/node-a/disk')).status, role).toBe(403);
+    }
+  });
+
+  it('lists who holds which port on a node with nodes.view alone', async () => {
+    expect((await request(app(as('nodeview'))).get('/nodes/node-a/ports')).status).toBe(200);
+    expect((await request(app(as('user'))).get('/nodes/node-a/ports')).status).toBe(403);
+  });
+
+  it('answers a node change without its address to a manager who lacks nodes.network', async () => {
+    const changed = await request(app(as('netmanager'))).patch('/nodes/node-a/maintenance').send({ maintenance: true });
+    expect(changed.status).toBe(200);
+    expect(changed.body).toMatchObject({ id: 'node-a', maintenance: true });
+    expect(changed.body).not.toHaveProperty('agentUrl');
+    const made = await request(app(as('admin'))).post('/nodes').send({ id: 'node-b', agentUrl: 'http://10.0.0.6:9100' });
+    expect(made.body).toMatchObject({ id: 'node-b', agentUrl: 'http://10.0.0.6:9100' });
   });
 });

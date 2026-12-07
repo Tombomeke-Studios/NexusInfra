@@ -852,6 +852,12 @@ input[type='range']::-moz-range-thumb {
 .link-button:hover {
   text-decoration-thickness: 2px;
 }
+/* A link-style button that cannot be used now. */
+.link-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+  text-decoration: none;
+}
 
 /* ── Auth (login) ───────────────────────────────────────────────────────── */
 .auth-wrap {
@@ -1640,6 +1646,9 @@ a.appbar__brand:focus-visible {
   gap: var(--space-4);
   flex-wrap: wrap;
 }
+.danger-zone__row + .danger-zone__row {
+  margin-top: var(--space-3);
+}
 .danger-zone__row p {
   margin: 2px 0 0;
   font-size: 0.82rem;
@@ -2094,6 +2103,64 @@ summary.domain-group__head::before {
   .account-line--plain .account-line__meta {
     margin-left: 0;
   }
+}
+
+/* Roles on the Accounts page (PlatformRoles.tsx): a role's permissions as
+   ticks, one small group per area, side by side where they fit. A box the
+   caller may not tick is greyed, with why in its title. */
+.role-perms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 4px 16px;
+  margin-bottom: 12px;
+}
+.role-perms__group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.role-perms__group legend {
+  padding: 0;
+  margin-bottom: 2px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-subtle, currentColor);
+}
+.role-perm {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.86rem;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.role-perm--locked {
+  opacity: 0.55;
+  cursor: default;
+}
+/* A permission that only adds to the one above it (node stats and addresses
+   on top of seeing the nodes): indented under it. */
+.role-perm--adds {
+  padding-left: 1.4em;
+}
+/* Select all / Clear all: small text buttons, one for the whole list above
+   it and one on each group's heading line. */
+.role-perms__all-line {
+  margin-bottom: 4px;
+  font-size: 0.8rem;
+}
+.role-perms__all {
+  margin-left: 8px;
+  font-size: 0.78rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.role-perms__all-line .role-perms__all {
+  margin-left: 0;
 }
 
 /* Proxy tab nodes (Proxy.tsx ProxyNode): one line per node — name, role,

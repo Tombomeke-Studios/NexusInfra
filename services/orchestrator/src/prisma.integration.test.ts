@@ -278,6 +278,50 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect(await repo.listSessions('u-gone')).toEqual([]);
   });
 
+  it('seeds the built-in roles and deletes a role in one go, moving its accounts', async () => {
+    const seeded = await repo.listPlatformRoles();
+    expect(seeded.map((r) => r.slug).sort()).toEqual(['admin', 'observer', 'owner', 'user']);
+    // 20261207160000 gave every role holding nodes.view the two permissions split off it.
+    expect(seeded.find((r) => r.slug === 'observer')?.permissions).toEqual(['servers.all.view', 'nodes.view', 'nodes.stats', 'nodes.network', 'accounts.view', 'system.view', 'notify.nodeEvents']);
+    expect(seeded.find((r) => r.slug === 'user')?.permissions).toEqual(['servers.create']);
+    expect(seeded.find((r) => r.slug === 'admin')?.permissions).toContain('roles.manage');
+
+    await repo.createPlatformRole({ slug: 'helpdesk', name: 'Helpdesk', permissions: ['accounts.view', 'accounts.manage'] });
+    await expect(repo.createPlatformRole({ slug: 'helpdesk', name: 'Twice', permissions: [] })).rejects.toThrow();
+    expect(await repo.updatePlatformRole('helpdesk', { name: 'Help desk', permissions: ['accounts.view'] })).toMatchObject({ slug: 'helpdesk', name: 'Help desk', permissions: ['accounts.view'] });
+    await repo.createUser({ id: 'u-help', email: 'help@example.com', displayName: 'h', passwordHash: '!', platformRole: 'helpdesk' });
+
+    expect(await repo.deletePlatformRole('helpdesk', 'user')).toEqual({ accountIds: ['u-help'] });
+    expect((await repo.getUser('u-help'))?.platformRole).toBe('user');
+    expect((await repo.listPlatformRoles()).map((r) => r.slug)).not.toContain('helpdesk');
+    expect(await repo.deletePlatformRole('helpdesk', 'user')).toBeNull();
+  });
+
+  it('keeps exactly one default role for new accounts, even when two changes race, and never deletes it', async () => {
+    const defaults = async () => (await repo.listPlatformRoles()).filter((r) => r.isDefault).map((r) => r.slug);
+    expect(await defaults()).toEqual(['user']);
+    await repo.createPlatformRole({ slug: 'member', name: 'Member', permissions: ['servers.create'] });
+    await repo.createPlatformRole({ slug: 'guest', name: 'Guest', permissions: [] });
+
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => repo.setDefaultPlatformRole(i % 2 ? 'member' : 'guest')));
+    expect(results).toEqual([true, true, true, true, true, true]);
+    expect(await defaults()).toHaveLength(1);
+    expect(await repo.setDefaultPlatformRole('nope')).toBe(false);
+
+    expect(await repo.setDefaultPlatformRole('member')).toBe(true);
+    expect(await defaults()).toEqual(['member']);
+    expect((await repo.updatePlatformRole('member', { name: 'Members' }))?.isDefault).toBe(true);
+    await repo.createUser({ id: 'u-member', email: 'member@example.com', displayName: 'm', passwordHash: '!', platformRole: 'member' });
+    expect(await repo.deletePlatformRole('member', 'user')).toBe('is-default');
+    expect((await repo.getUser('u-member'))?.platformRole).toBe('member');
+    expect((await repo.listPlatformRoles()).map((r) => r.slug)).toContain('member');
+
+    // Once another role is the default, it goes like any other.
+    expect(await repo.setDefaultPlatformRole('user')).toBe(true);
+    expect(await repo.deletePlatformRole('member', 'user')).toEqual({ accountIds: ['u-member'] });
+    expect(await defaults()).toEqual(['user']);
+  });
+
   // #344: a reset link is single-use even when it is submitted twice at once,
   // and a newer link supersedes the older one.
   it('spends a password reset exactly once, and only the newest works', async () => {

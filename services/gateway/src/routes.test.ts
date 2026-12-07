@@ -31,6 +31,7 @@ describe('matchRoute', () => {
     expect(matchRoute('/billing/wallet', routes)?.public).toBe(false);
     expect(matchRoute('/monitoring', routes)?.public).toBe(false);
     expect(matchRoute('/proxy', routes)).toEqual({ target: 'http://orchestrator:9200', public: false, prefix: '/proxy' });
+    expect(matchRoute('/roles/support', routes)).toEqual({ target: 'http://orchestrator:9200', public: false, prefix: '/roles' });
   });
 
   it('returns null for an unknown path', () => {

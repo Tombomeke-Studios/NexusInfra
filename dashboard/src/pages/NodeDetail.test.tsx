@@ -320,3 +320,56 @@ describe('NodeDetail deregister', () => {
     expect(screen.queryByRole('region', { name: 'Danger zone' })).not.toBeInTheDocument();
   });
 });
+
+// Node visibility, split three ways (nodes.view, nodes.stats, nodes.network):
+// the page shows what /me's permissions allow, never by role name.
+describe('NodeDetail by node permission', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stub(permissions: string[], extra: object = {}) {
+    const fetchMock = vi.fn((url: string) => {
+      const path = String(url);
+      let body: unknown = [];
+      if (path.endsWith('/nodes')) body = [{ ...node, ...extra }];
+      else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole: 'custom', permissions, createdAt: '' };
+      else if (path.includes('/history')) body = { range: '1h', bucketMinutes: 1, from: '', to: '', points: [] };
+      else if (path.endsWith('/disk')) body = { measuredAt: new Date().toISOString(), deployments: [] };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAt('node-1');
+    return fetchMock;
+  }
+
+  it('gives nodes.view alone the tabs without Stats, and never asks for history or disk', async () => {
+    const fetchMock = stub(['nodes.view']);
+    expect(await screen.findByRole('button', { name: 'servers' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'stats' })).not.toBeInTheDocument();
+    expect(screen.getByText('my-nginx')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock.mock.calls.some(([u]) => /\/(history|disk)/.test(String(u)))).toBe(false);
+  });
+
+  it('adds the Stats tab with nodes.stats', async () => {
+    stub(['nodes.view', 'nodes.stats']);
+    expect(await screen.findByRole('button', { name: 'stats' })).toBeInTheDocument();
+    expect(await screen.findByText('Disk by server')).toBeInTheDocument();
+  });
+
+  it('shows where the node is only when the API sends it (nodes.network)', async () => {
+    stub(['nodes.view', 'nodes.network'], { ipAddress: '192.168.0.229', agentUrl: 'http://192.168.0.229:9100', connection: 'direct' });
+    expect(await screen.findByTestId('node-network')).toHaveTextContent('192.168.0.229 · http://192.168.0.229:9100 · direct');
+  });
+
+  it('says an outbound node dials in and whether its link is up', async () => {
+    stub(['nodes.view', 'nodes.network'], { ipAddress: null, agentUrl: null, connection: 'outbound', linked: false });
+    expect(await screen.findByTestId('node-network')).toHaveTextContent('dials in, not linked');
+  });
+
+  it('shows no address line without it', async () => {
+    stub(['nodes.view']);
+    await screen.findByRole('heading', { name: 'Home box' });
+    expect(screen.queryByTestId('node-network')).not.toBeInTheDocument();
+  });
+});

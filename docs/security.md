@@ -97,19 +97,60 @@ dozen places, which is a dozen places to update for every new role and one place
 | Role | Holds |
 |---|---|
 | **user** | `servers.create` — servers of their own, and whatever is shared with them |
-| **observer** | `servers.all.view`, `nodes.view`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
-| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
+| **observer** | `servers.all.view`, `nodes.view`, `nodes.stats`, `nodes.network`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
+| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, platform roles (`roles.manage`), the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
 
 An API token may use the permissions that administer the installation (`nodes.*`, `proxy.*`,
-`accounts.*`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin` scope (#228).
-A scope never adds what the account's role lacks.
+`accounts.*`, `roles.manage`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin`
+scope (#228). A scope never adds what the account's role lacks.
+
+**Node visibility is three permissions.** `nodes.view` opens the node pages (and who holds which port on a
+node); `nodes.stats` adds a node's resource history and its disk use per server; `nodes.network` adds where
+a machine is — its address, agent URL, connection and link state, and its proxy address. The last two only
+add to `nodes.view`: a role cannot be given one without it, and a stored role that somehow holds one alone
+is read as not holding it. Every account, whatever it holds, keeps the member view of the node list.
+
+An account's role is kept as stored. A role that does not exist holds nothing — it is never read as
+`user`.
+
+Roles are rows of one table — the four built-ins, seeded by their migration, and any an administrator
+makes. The orchestrator holds the table in memory and reads it again after every role change (and once
+a minute, in case another process changed it), so a change applies on the next request. Owner and admin
+hold every permission whatever their rows say, including permissions added by a later release; until
+the table has been read, only the built-ins exist, so a custom role holds nothing rather than too much.
+
+**Custom roles** (`roles.manage`, `platformRoles.ts`). An owner or admin — or a custom role given
+`roles.manage` — makes roles from the same permissions. Owner and admin cannot be changed; observer and
+user keep their names and cannot be deleted, but their permissions can change. The subset rule holds
+here too: you put into a role only permissions you hold, and edit or delete only a role whose
+permissions you all hold, so nobody makes a role stronger than their own. On the hosted edition the
+default role — the one every customer signs up with — can never hold `accounts.*`, `roles.manage` or
+`billing.admin`, checked by the API whatever the panel shows: the default role cannot be given them, and
+a role that holds any of them cannot be made the default. Role changes run one at a time, each checked
+against the table as the previous change left it, so two at once cannot together give the default role
+what neither could alone. Deleting a role moves its accounts to a
+replacement below admin in the same transaction, so no account is left pointing at a role that is gone.
+Server roles stay fixed.
+
+**The default role** is the one every new account gets: a hosted sign-up, and an account an
+administrator makes without naming a role. It is `user` until changed, stored as a single row, so there
+is always exactly one; the first-run owner is still made an owner. Changing it (`roles.manage`) follows
+the subset rule — you make the default only a role whose permissions you all hold — and owner and admin
+can never be it, so no sign-up is ever handed administration of the installation. The default role cannot be deleted
+— the database refuses it too — until another role is made the default, and it is where a deleted
+role's accounts go when no replacement is named.
 
 **Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
 accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
 who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages
 accounts. Only an owner makes someone an admin or an owner, and nobody disables or deletes their own
 account. Without this, any administrator an owner appointed could lock that owner out and take the
-installation. A consequence worth knowing: an owner who forgets their password is let back in only by
+installation. Custom roles rank with user and observer, below admin.
+
+**The subset rule.** You give a role, or touch an account that has one, only when you hold every
+permission of that role yourself. A custom role that manages accounts therefore never reaches an account
+stronger than its own, and never hands out a role that is. Owner and admin hold everything, so for them
+only rank applies. A consequence worth knowing: an owner who forgets their password is let back in only by
 the mailed reset (#344) — another owner cannot do it for them.
 
 **Disabling an account** locks it out without deleting anything: its sessions end at once, and every way
@@ -135,15 +176,16 @@ Values are stored as before, in the orchestrator's database. Which variables the
 (`secretEnvKeys`) is a display choice so a value is not on screen by accident; it is not encryption. An
 environment edit is logged by variable name only, never by value.
 
-### How a node is reached is for administrators only
+### How a node is reached is `nodes.network` only
 
 `GET /nodes` is open to every signed-in account, because creating and resizing a server needs the
 nodes' names, health and capacity. It used to return each node's whole record, so any account — a
-hosted customer included — could read the fleet's internal addresses and agent URLs. Now only a
-platform administrator (and, for an API token, one with the `admin` scope) sees a node whole; everyone
-else gets the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection` and
-`linked`. The member view is an **allowlist**: a field added to the node record later stays hidden from
-members until someone adds it there on purpose. A node's `gpus` were added on purpose: the model and how
+hosted customer included — could read the fleet's internal addresses and agent URLs. Now everyone gets
+the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection`, `linked` and the
+proxy fields; only `nodes.network` (with `nodes.view`, and for an API token the `admin` scope) adds them.
+Owner, admin and observer hold it. Both lists are **allowlists**: a field added to the node record later
+stays hidden from everyone until someone adds it to one on purpose. The Proxy tab (`proxy.view`) shows the
+entry nodes' addresses on its own, since that is where DNS must point. A node's `gpus` were added on purpose: the model and how
 busy each card is help choose where a server goes, like CPU and RAM. They come from the agent, which may
 run on a machine of its own, so the orchestrator checks them before anyone sees them (`nodeGpus.ts`):
 a bounded list, plain-text names, figures in range.

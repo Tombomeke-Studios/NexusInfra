@@ -121,7 +121,7 @@ export function Account() {
               Platform role
               <InfoHint text="Your panel-wide standing: who may manage nodes and accounts. Separate from your role on an individual server, which is granted per server or through a team." label="Platform role help" />
             </dt>
-            <dd style={{ margin: 0, textTransform: 'capitalize' }}>{user.platformRole}</dd>
+            <dd style={{ margin: 0, textTransform: 'capitalize' }}>{user.platformRoleName ?? user.platformRole}</dd>
           </dl>
         ) : (
           !loadError && <Loading />

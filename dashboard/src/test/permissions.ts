@@ -8,12 +8,15 @@ const ALL: PlatformPermission[] = [
   'servers.all.manage',
   'servers.importDirectory',
   'nodes.view',
+  'nodes.stats',
+  'nodes.network',
   'nodes.manage',
   'proxy.view',
   'proxy.manage',
   'accounts.view',
   'accounts.manage',
   'accounts.roles',
+  'roles.manage',
   'system.view',
   'ports.outsideRange',
   'databases.expose',
@@ -25,6 +28,6 @@ const ALL: PlatformPermission[] = [
 export function permissionsFor(role: string): PlatformPermission[] {
   if (role === 'owner' || role === 'admin') return ALL;
   if (role === 'user') return ['servers.create'];
-  if (role === 'observer') return ['servers.all.view', 'nodes.view', 'accounts.view', 'system.view', 'notify.nodeEvents'];
+  if (role === 'observer') return ['servers.all.view', 'nodes.view', 'nodes.stats', 'nodes.network', 'accounts.view', 'system.view', 'notify.nodeEvents'];
   return [];
 }

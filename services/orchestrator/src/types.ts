@@ -29,6 +29,18 @@ export interface UserRecord {
   disabledAt?: string | null;
 }
 
+/** A platform role as stored: built-in or made by an administrator. `platform.ts` turns these into the role table. */
+export interface PlatformRoleRecord {
+  /** What an account's `platformRole` names. Never changes. */
+  slug: string;
+  name: string;
+  /** Platform permissions; one this release does not know is ignored when read. */
+  permissions: string[];
+  createdAt: string;
+  /** Whether every new account gets this role — exactly one role is. */
+  isDefault: boolean;
+}
+
 export interface CreateUserInput {
   id: string;
   email: string;
@@ -645,6 +657,26 @@ export interface Repository {
    * when it owns nothing. Null when there is no such account.
    */
   deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null>;
+
+  // Platform roles (custom roles).
+  /** Every platform role, the built-ins included, oldest first; the one new accounts get says `isDefault`. */
+  listPlatformRoles(): Promise<PlatformRoleRecord[]>;
+  createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord>;
+  /**
+   * Make `slug` the role every new account gets, in place of the one that was.
+   * There is one default by construction, so two changes at once leave the
+   * later one. False when there is no such role.
+   */
+  setDefaultPlatformRole(slug: string): Promise<boolean>;
+  /** Rename a role or replace its permissions; null when there is no such role. */
+  updatePlatformRole(slug: string, patch: { name?: string; permissions?: string[] }): Promise<PlatformRoleRecord | null>;
+  /**
+   * Delete a role and move every account that has it to `replacement`, in one
+   * transaction — an account never points at a role that is gone. Answers the
+   * ids of the accounts moved, null when there is no such role, or
+   * `'is-default'` (nothing changed) when it is the role new accounts get.
+   */
+  deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null | 'is-default'>;
 
   // Teams (#177).
   createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord>;

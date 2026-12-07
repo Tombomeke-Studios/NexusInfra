@@ -177,6 +177,9 @@ Create an account and receive a token for it, as a hosting customer would.
 { "token": "<jwt>", "user": { "id": "…", "email": "you@example.com", "platformRole": "user" } }
 ```
 
+The account gets the default role — the one every new account gets, `user` unless an administrator
+chose another (see `GET /roles`); a role in the request is ignored.
+
 `403` in the community edition, where accounts are created by an administrator instead. `409` when
 the email is taken, `400` on an invalid email or a password under 8 characters. A `platformRole` in
 the request is ignored — registration never grants privilege.
@@ -185,18 +188,22 @@ the request is ignored — registration never grants privilege.
 
 The signed-in account (never including any credential material) with `permissions`: the platform
 permissions its role holds (`servers.create`, `nodes.manage`, …, see [security.md](security.md#platform-permissions)) —
-the panel shows only what they allow. And a password change that requires
+the panel shows only what they allow — and `platformRoleName`, the name of its role.
+`platformRole` is the role's slug, a built-in or a custom one. And a password change that requires
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 
 ### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
 
 Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,
-`delete`) — and `assignableRoles`, the roles the caller may change it to (`owner`, `admin`,
-`observer`, `user`). Both are the rank rules below,
+`delete`) — and `assignableRoles`, the slugs of the roles the caller may change it to (built-in and
+custom). Both are the rank rules and the subset rule below,
 answered here so the panel keeps no copy of them. `POST /users` creates one
-(`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner
-(`403`). `GET /me` lists the roles you may create as `creatableRoles` when you manage accounts.
+(`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner, and
+only with a role whose permissions you all hold (`403`); a role that does not exist is `400`. Without
+`platformRole` the account gets the default role, held to the same rules. `GET /me` lists the roles you
+may create as `creatableRoles` when you manage accounts, and the default role as `defaultRole` — what
+the new-account form starts on.
 
 ### `PATCH /users/:id`  *(`accounts.manage`; a role change also `accounts.roles`)*
 
@@ -220,6 +227,49 @@ activity notes the change, and everything that was only the deleted account's (s
 recovery codes, remembered devices, reset and confirmation links, notification channels, its shares and
 memberships) goes in the same transaction. Answers `{ serversMoved, teamsMoved }`. In the hosted edition
 the account's billing records stay with the Billing Bridge.
+
+### `GET /roles` · `POST /roles`  *(`accounts.view` or `roles.manage` · `roles.manage`)*
+
+Every platform role and every permission, so the panel keeps no copy of either:
+`{ permissions: [{ id, group, label }], roles: [...], canCreate, defaultRole }` — `defaultRole` is the
+slug of the role every new account gets. A permission's `group` is `servers`,
+`nodes`, `proxy`, `accounts`, `system` or `other`. A permission that only adds to another carries
+`requires` — `nodes.stats` and `nodes.network` require `nodes.view` — and a role given it without that one is
+`400`. Each role has `slug` (what accounts point at; never
+changes), `name`, `builtIn`, `locked` (owner and admin), `permissions`, `accounts` (how many have it),
+`editable` and `deletable` (for the caller), `forbidden` — permissions it can never be given here —
+`isDefault`, and `canMakeDefault` (for the caller). Built-ins come first.
+
+`POST /roles` makes one: `{ "name": "Support", "permissions": ["accounts.view"] }` → `201` with the
+role; its slug comes from the name. A name is 1–32 characters of plain text, unique whatever the case
+(`409`); an unknown permission is `400`; a permission you do not hold yourself is `403`. At most 50
+roles besides the built-ins.
+
+### `PATCH /roles/:slug` · `DELETE /roles/:slug`  *(`roles.manage`)*
+
+`PATCH` renames a role or replaces its permissions (`{ name?, permissions? }`), for every account with it
+on its next request. Owner and admin cannot change (`409`); observer and user keep their names (`400`) but
+their permissions may change. You edit only a role whose permissions you all hold, and give only
+permissions you hold (`403`). On the hosted edition the default role — every new customer's — never holds
+`accounts.*`, `roles.manage` or `billing.admin` (`400`). Taking `servers.create` from a role whose
+accounts own servers is `409` with `servers`, the count; taking `notify.privateWebhooks` stops those
+accounts' webhooks reaching private addresses. Answers the role.
+
+`DELETE` removes a custom role (a built-in one is `409`, and so is the default role until another is
+made the default). Its accounts move, in the same transaction, to
+`{ "replacement": "<slug>" }` — the default role when absent — which must be another existing role below admin
+(`400`) whose permissions you all hold (`403`); a replacement that cannot own servers, for accounts that
+own some, is `409`. Answers `{ accountsMoved }`.
+
+### `PUT /roles/default`  *(`roles.manage`)*
+
+Make a role the one every new account gets — a hosted sign-up, and an account made without a role:
+`{ "slug": "member" }` → `200` with the role. Accounts that exist keep their roles. There is always
+exactly one default (`user` until changed); two changes at once leave the later one. Owner and admin
+can never be it (`400`); a role that does not exist is `404`; you make the default only a role whose
+permissions you all hold (`403`). On the hosted edition a role holding `accounts.*`, `roles.manage` or
+`billing.admin` cannot be made the default (`400`). Making the current default the default again
+changes nothing.
 
 ### `POST /users/:id/password`  *(`accounts.manage`)*
 
@@ -749,7 +799,7 @@ stays `409`, and is said before the range. Each port let through is logged on th
 | Method + path | Purpose |
 |---|---|
 | `PATCH /nodes/:id/ports` | Platform admin. `{ range: { start, end } }`, or `{ range: null }` to remove it. Existing ports outside a new range are **kept**, not renumbered; the answer says how many (`outsideRange`). |
-| `GET /nodes/:id/ports` | Platform admin. `[{ port, deploymentId, name, primary }]` |
+| `GET /nodes/:id/ports` | `nodes.view`. `[{ port, deploymentId, name, primary }]` |
 | `PUT /deployments/:id/ports/primary` | `server.edit`. `{ port }` — which of the server's ports the Network tab shows first. `404` if it holds no such port. |
 
 `GET /deployments/:id` carries `portAllocations: [{ port, primary }]`. Servers created before this
@@ -936,7 +986,7 @@ it is not running, `502` if the node operation fails.
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/disk` | How much disk this server uses (`server.stats`): `{ measuredAt, volumesBytes, writableBytes, volumes: [{ name, path, bytes }] }` — its data volumes and its container's own layer, measured by the node that holds them. `null` is something Docker could not measure, never a 0. `502` when the node cannot answer |
-| `GET /nodes/:id/disk` | Every server on the node by disk use, largest first — platform administrators only. Each row also carries `name` and `known`; `known: false` is data whose server the panel no longer has |
+| `GET /nodes/:id/disk` | Every server on the node by disk use, largest first — `nodes.stats`. Each row also carries `name` and `known`; `known: false` is data whose server the panel no longer has |
 
 The node caches its measurement for a minute: Docker walks every volume to take it. Nothing here
 limits anything — enforcing a cap is #278.
@@ -946,7 +996,7 @@ limits anything — enforcing a cap is #278.
 | Method & path | Who | Answer |
 |---|---|---|
 | `GET /deployments/:id/history?range=` | anyone with `server.stats` (as the live stats) | The server's CPU, memory and network over the range |
-| `GET /nodes/:id/history?range=` | platform administrators | The node's CPU, memory, disk and GPU over the range |
+| `GET /nodes/:id/history?range=` | `nodes.stats` | The node's CPU, memory, disk and GPU over the range |
 
 `range` is `1h` (default), `3h`, `24h` or `7d`; anything else is `400`. Samples are stored per minute and
 kept for seven days. The answer is `{ range, bucketMinutes, from, to, points }`: one point per bucket that
@@ -1142,8 +1192,8 @@ node and the off-site store the same way (#390). An imported host directory (#26
 ### `GET /nodes`
 
 Registered nodes with their latest resources and derived `health` (`healthy | degraded | offline`).
-Each carries `connection` (`direct | outbound`, #416); an outbound node also carries `linked` — whether its
-agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
+With `nodes.network`, each carries `connection` (`direct | outbound`, #416); an outbound node also carries
+`linked` — whether its agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
 whether it can be controlled.
 
 A node whose agent can see NVIDIA GPUs (see [GPU monitoring](deployment.md#gpu-monitoring)) also carries
@@ -1153,10 +1203,12 @@ without a GPU it can see has no `gpus` field. The list is live only — it is no
 orchestrator restart it appears with the node's next beat (within 5 s). What an agent reports is checked
 first: at most 16 cards, names of plain text up to 128 characters, figures finite and in range.
 
-Every signed-in account may call it, but only a platform administrator — for an API token, one with the
-`admin` scope — sees the whole node. Everyone else gets the member view: the same list without
-`ipAddress`, `agentUrl`, `connection` and `linked`. Name, location, resources (`gpus` included), `health`,
-`maintenance`, the port range and `capacity` stay, since creating and resizing a server read them.
+Every signed-in account may call it and gets the member view: name, location, resources (`gpus`
+included), `health`, `maintenance`, the port range and `capacity`, since creating and resizing a server
+read them. Where a node is — `ipAddress`, `agentUrl`, `connection`, `linked`, `proxyRole`, `proxyAddress`,
+`proxyLanRanges` — comes only with `nodes.network` (on top of `nodes.view`; for an API token, with the
+`admin` scope). Both views are allowlists: a new node field appears in neither until it is added to one.
+`POST /nodes`, `PATCH /nodes/:id/ports` and `PATCH /nodes/:id/maintenance` answer the node the same way.
 
 ### `POST /nodes`
 

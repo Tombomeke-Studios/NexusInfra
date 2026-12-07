@@ -1,10 +1,11 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { PLATFORM_ROLES, canSelfRegister, displayNameProblem, isPlatformRole, isValidEmail, normalizeEmail, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
+import { canSelfRegister, displayNameProblem, isPlatformRole, isValidEmail, normalizeEmail, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
 import type { ApiTokenRecord, RememberedDeviceRecord, Repository, SessionRecord, UserRecord } from './types.js';
 import {
   accountActionProblem,
   accountAllowances,
+  activeRoleTable,
   canOnPlatform,
   createAccountProblem,
   holdsPlatformPermission,
@@ -122,7 +123,7 @@ export function createLocalAuthProvider(users: UserService): AuthProvider {
     async login(identifier, password) {
       const user = await users.authenticate(identifier, password);
       if (!user) return null;
-      return { id: user.id, platformRole: isPlatformRole(user.platformRole) ? user.platformRole : 'user' };
+      return { id: user.id, platformRole: roleOf(user) };
     },
   };
 }
@@ -147,7 +148,8 @@ export function verifyToken(token: string): Principal {
   if (!decoded.sub) throw new Error('token missing subject');
   return {
     id: decoded.sub,
-    platformRole: isPlatformRole(decoded.role) ? decoded.role : 'user',
+    // Only a hint: `checkSessionToken` replaces it with the account's own role.
+    platformRole: typeof decoded.role === 'string' ? decoded.role : 'user',
     sessionId: decoded.sid,
     mfa: decoded.mfa === true,
     ...(decoded.ksi === true ? { keepSignedIn: true } : {}),
@@ -217,9 +219,12 @@ export async function checkSessionToken(repo: Pick<Repository, 'getSession' | 'g
   return { ok: true, principal: { ...principal, platformRole: roleOf(account) }, session };
 }
 
-/** An account's platform role; anything unrecognised is the least: `user`. */
+/**
+ * An account's platform role, as stored. A role that no longer exists is kept
+ * as it is and holds nothing (`canOnPlatform`) — never quietly read as `user`.
+ */
 export function roleOf(account: Pick<UserRecord, 'platformRole'>): PlatformRole {
-  return isPlatformRole(account.platformRole) ? account.platformRole : 'user';
+  return account.platformRole;
 }
 
 /**
@@ -313,7 +318,7 @@ export async function authenticateApiToken(repo: Repository, secret: string): Pr
 
   return {
     id: user.id,
-    platformRole: isPlatformRole(user.platformRole) ? user.platformRole : 'user',
+    platformRole: roleOf(user),
     tokenId: record.id,
     scopes: parseScopes(record.scopes),
   };
@@ -583,7 +588,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       ipAddress: req.ip ?? null,
     });
     return res.status(201).json({
-      token: signToken({ id: result.user.id, platformRole: 'user', sessionId: session.id }),
+      token: signToken({ id: result.user.id, platformRole: result.user.platformRole, sessionId: session.id }),
       user: toPublicUser(result.user),
     });
   });
@@ -601,13 +606,17 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
     if (!user) return res.status(404).json({ error: 'user not found' });
     // What this account may do to the panel, so the dashboard shows only what
     // will work — and never keeps its own copy of the matrix.
-    const permissions = platformPermissionsOf(roleOf(user));
+    const roles = activeRoleTable();
+    const permissions = platformPermissionsOf(roleOf(user), roles);
     return res.json({
       ...toPublicUser(user),
+      // The role's name, so the Account page can say it without the role list.
+      platformRoleName: roles.get(user.platformRole)?.name ?? user.platformRole,
       permissions,
-      // The roles this account may create others with, for the Accounts page.
+      // The roles this account may create others with, and the one new
+      // accounts get (what the form starts on), for the Accounts page.
       ...(permissions.includes('accounts.manage')
-        ? { creatableRoles: PLATFORM_ROLES.filter((r) => !createAccountProblem(user, r)) }
+        ? { creatableRoles: [...roles.keys()].filter((r) => !createAccountProblem(user, r, roles)), defaultRole: roles.defaultRole }
         : {}),
     });
   });
@@ -907,11 +916,12 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
     const actor = principalOf(req);
     const all = await repo.listUsers();
     const owners = all.filter((u) => u.platformRole === 'owner').length;
-    const manages = holdsPlatformPermission(actor, 'accounts.manage');
-    const setsRoles = holdsPlatformPermission(actor, 'accounts.roles');
+    const table = activeRoleTable();
+    const manages = holdsPlatformPermission(actor, 'accounts.manage', table);
+    const setsRoles = holdsPlatformPermission(actor, 'accounts.roles', table);
     res.json(
       all.map((u) => {
-        const { actions, roles } = accountAllowances(actor, u, owners, PLATFORM_ROLES);
+        const { actions, roles } = accountAllowances(actor, u, owners, [...table.keys()], table);
         return {
           ...toPublicUser(u),
           allowed: manages ? actions.filter((a) => a !== 'role' || setsRoles) : [],
@@ -924,12 +934,14 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
   router.post('/users', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
     const { email, password, displayName, platformRole } = req.body ?? {};
     if (platformRole !== undefined && !isPlatformRole(platformRole)) {
-      return res.status(400).json({ error: 'platformRole must be owner, admin, observer or user' });
+      return res.status(400).json({ error: 'platformRole must name an existing role' });
     }
-    const refused = createAccountProblem(principalOf(req), platformRole ?? 'user');
+    // No role named: the one every new account gets, held to the same rules as one named.
+    const role: string = platformRole ?? activeRoleTable().defaultRole;
+    const refused = createAccountProblem(principalOf(req), role);
     if (refused) return res.status(403).json({ error: refused });
     // An administrator vouches for the address they type (#367).
-    const result = await users.register({ email: String(email ?? ''), password: String(password ?? ''), displayName, platformRole, verified: true });
+    const result = await users.register({ email: String(email ?? ''), password: String(password ?? ''), displayName, platformRole: role, verified: true });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     return res.status(201).json(toPublicUser(result.user));
   });
@@ -949,7 +961,7 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
 
     const role = body.platformRole !== undefined && body.platformRole !== target.platformRole ? body.platformRole : undefined;
     if (role !== undefined) {
-      if (!isPlatformRole(role)) return res.status(400).json({ error: 'platformRole must be owner, admin, observer or user' });
+      if (!isPlatformRole(role)) return res.status(400).json({ error: 'platformRole must name an existing role' });
       if (!holdsPlatformPermission(actor, 'accounts.roles')) return res.status(403).json({ error: 'your account may not change roles', permission: 'accounts.roles' });
       const refused = accountActionProblem({ actor, target, action: 'role', newRole: role, ownerCount });
       if (refused) return res.status(403).json({ error: refused });

@@ -43,6 +43,15 @@ export interface NodeView {
    * from live usage.
    */
   capacity?: NodeCapacity;
+  /**
+   * Where the node is — only for `nodes.network` (absent otherwise): its
+   * address, its agent's URL, how the control plane reaches it, and whether an
+   * outbound node's link is up.
+   */
+  ipAddress?: string | null;
+  agentUrl?: string | null;
+  connection?: 'direct' | 'outbound';
+  linked?: boolean;
 }
 
 /** One GPU on a node. A figure the driver cannot report is absent, never 0. */
@@ -375,13 +384,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 // ── Accounts (#174) ───────────────────────────────────────────────────────────
-export type PlatformRole = 'owner' | 'admin' | 'observer' | 'user';
+/** A platform role's slug: `owner`, `admin`, `observer`, `user`, or one an administrator made. */
+export type PlatformRole = string;
 
 export interface CurrentUser {
   id: string;
   email: string;
   displayName: string;
   platformRole: PlatformRole;
+  /** The role's name (`GET /me` only). */
+  platformRoleName?: string;
   createdAt: string;
   /** Whether this account has a second factor confirmed (#229). */
   twoFactorEnabled?: boolean;
@@ -393,6 +405,8 @@ export interface CurrentUser {
   permissions?: PlatformPermission[];
   /** The roles this account may create others with (`GET /me`, account managers only). */
   creatableRoles?: PlatformRole[];
+  /** The role every new account gets — what the new-account form starts on (`GET /me`, account managers only). */
+  defaultRole?: PlatformRole;
 }
 
 /** What the caller may do to one account — the orchestrator's rank rules, answered per row. */
@@ -595,6 +609,69 @@ export function deleteUser(id: string, newOwnerId?: string): Promise<{ serversMo
 /** Administrator-created account: the way in when self-registration is closed. */
 export function createUser(input: { email: string; password: string; displayName?: string; platformRole?: PlatformRole }): Promise<CurrentUser> {
   return request('/users', { method: 'POST', body: JSON.stringify(input) });
+}
+
+// ── Platform roles ────────────────────────────────────────────────────────────
+/** How the Roles editor groups permissions. */
+export type PermissionGroup = 'servers' | 'nodes' | 'proxy' | 'accounts' | 'system' | 'other';
+
+/** One platform permission, with the words the panel shows — from the orchestrator, never copied here. */
+export interface PermissionInfo {
+  id: PlatformPermission;
+  group: PermissionGroup;
+  label: string;
+  /** A permission this one only adds to: a role holds it only with that one too. */
+  requires?: PlatformPermission;
+}
+
+/** A platform role as `GET /roles` lists it, with what the caller may do to it. */
+export interface PlatformRoleInfo {
+  slug: PlatformRole;
+  name: string;
+  builtIn: boolean;
+  /** Owner and admin: every permission, always. */
+  locked: boolean;
+  permissions: PlatformPermission[];
+  /** How many accounts have it. */
+  accounts: number;
+  editable: boolean;
+  deletable: boolean;
+  /** Permissions this role can never be given here (the default role on hosted). */
+  forbidden: PlatformPermission[];
+  /** Every new account gets this role. */
+  isDefault: boolean;
+  /** Whether the caller may make it the default. */
+  canMakeDefault: boolean;
+}
+
+export interface RolesAnswer {
+  permissions: PermissionInfo[];
+  roles: PlatformRoleInfo[];
+  canCreate: boolean;
+  /** The slug of the role every new account gets. */
+  defaultRole: PlatformRole;
+}
+
+export function listRoles(): Promise<RolesAnswer> {
+  return request('/roles');
+}
+
+export function createRole(input: { name: string; permissions: PlatformPermission[] }): Promise<PlatformRoleInfo> {
+  return request('/roles', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function updateRole(slug: string, patch: { name?: string; permissions?: PlatformPermission[] }): Promise<PlatformRoleInfo> {
+  return request(`/roles/${encodeURIComponent(slug)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** Make a role the one every new account gets. */
+export function setDefaultRole(slug: string): Promise<PlatformRoleInfo> {
+  return request('/roles/default', { method: 'PUT', body: JSON.stringify({ slug }) });
+}
+
+/** Delete a role; its accounts move to `replacement` (the default role when absent). */
+export function deleteRole(slug: string, replacement?: string): Promise<{ accountsMoved: number }> {
+  return request(`/roles/${encodeURIComponent(slug)}`, { method: 'DELETE', body: JSON.stringify(replacement ? { replacement } : {}) });
 }
 
 // ── Runtime config (edition flag) ─────────────────────────────────────────────
