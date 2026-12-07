@@ -1646,6 +1646,9 @@ a.appbar__brand:focus-visible {
   gap: var(--space-4);
   flex-wrap: wrap;
 }
+.danger-zone__row + .danger-zone__row {
+  margin-top: var(--space-3);
+}
 .danger-zone__row p {
   margin: 2px 0 0;
   font-size: 0.82rem;
