@@ -383,7 +383,7 @@ is the migrations directory.
 ### services/gateway (API gateway — single entry point, #20)
 | Path | Contents |
 |---|---|
-| `src/routes.ts` | Pure routing table + `matchRoute` (longest-prefix, public/protected). `/agent-link` is public (#416): the orchestrator checks the node's link token |
+| `src/routes.ts` | Pure routing table + `matchRoute` (longest-prefix, public/protected). `/agent-link` is public (#416): the orchestrator checks the node's link token. `streamsRequestBody` — the paths whose body is piped on as it arrives instead of read whole (10 MB): the folder upload's tar |
 | `src/auth.ts` | `verifyToken`/`bearerToken` — validates the same JWTs the orchestrator issues (FinVault JWT later, #17) |
 | `src/rateLimit.ts` | Pure token-bucket `RateLimiter` (per-IP/user, injected clock) |
 | `src/gateway.ts` | `createGateway` → `{ app, upgrade }` (and `createGatewayApp` for just the app) — CORS → rate limit → token (protected routes) → **streaming** reverse proxy to the matched backend. One `gate` decides for HTTP and WebSocket upgrades alike, so a socket is no way around the limiter. A JWT is verified; an `nxi_` API token is opaque here and passed through for the orchestrator to judge. A client disconnect aborts the backend request — a log tail never ends on its own |

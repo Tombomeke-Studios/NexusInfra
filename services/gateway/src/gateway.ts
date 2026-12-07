@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream';
 import { Readable } from 'node:stream';
 import { buildInfo, metricsHandler, MetricsRegistry, registerBuildInfo } from 'shared';
 import { bearerToken, isApiToken, verifyToken, type VerifiedToken } from './auth.js';
-import { matchRoute, type MatchedRoute, type RouteRule } from './routes.js';
+import { matchRoute, streamsRequestBody, type MatchedRoute, type RouteRule } from './routes.js';
 import { RateLimiter } from './rateLimit.js';
 import { proxyUpgrade, refuseUpgrade } from './upgrade.js';
 
@@ -135,7 +135,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
   });
 
   // Capture the raw body as a Buffer so it streams through unmodified (any content type).
-  app.use(express.raw({ type: () => true, limit: '10mb' }));
+  // A folder upload is the exception: it is piped on as it arrives (streamsRequestBody).
+  app.use(express.raw({ type: (req) => !streamsRequestBody((req as Request).path), limit: '10mb' }));
 
   app.all('*', async (req: Request, res: Response) => {
     const decision = gate(req.path, bearerToken(req.headers.authorization), req.ip);
@@ -155,17 +156,19 @@ export function createGateway(deps: GatewayDeps): Gateway {
     });
 
     // Reverse-proxy to the backend, preserving method/path/query and body.
+    const streamed = !['GET', 'HEAD'].includes(req.method) && streamsRequestBody(req.path);
     const hasBody = !['GET', 'HEAD'].includes(req.method) && Buffer.isBuffer(req.body) && req.body.length > 0;
     let upstream: globalThis.Response;
     try {
       upstream = await fetch(`${route.target}${req.originalUrl}`, {
         method: req.method,
         headers: forwardHeaders(req),
-        body: hasBody ? req.body : undefined,
+        body: streamed ? (Readable.toWeb(req) as unknown as ReadableStream) : hasBody ? req.body : undefined,
+        ...(streamed ? { duplex: 'half' } : {}),
         // A redirect is the backend's answer to the client, not an instruction to us.
         redirect: 'manual',
         signal: abort.signal,
-      });
+      } as RequestInit);
     } catch {
       count(route.prefix, 'upstream_error', 502);
       if (abort.signal.aborted) return;
