@@ -98,6 +98,9 @@ export function replacementChoices(roles: readonly PlatformRoleInfo[], slug: str
 /** Shown above the default role's permissions: a change there reaches everyone. */
 export const DEFAULT_ROLE_WARNING = 'Every new account gets this role — a change here applies to all of them.';
 
+/** What making a role the default does — the danger zone's line and its confirmation. */
+export const DEFAULT_ROLE_EFFECT = 'Every account created from now on gets this role: by an administrator unless they pick another, and on a hosted panel everyone who signs up. A deleted role\'s accounts move to it too.';
+
 /** Why the default cannot move to this role, for someone who manages roles. */
 export const CANNOT_MAKE_DEFAULT = 'Only a role whose permissions you all hold can be the default — never Owner or Admin, and on hosted none that administers accounts, roles or billing.';
 

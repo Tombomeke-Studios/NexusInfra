@@ -341,15 +341,20 @@ describe('Users — roles', () => {
     answer(ADMIN, { ...ROLES, roles: ROLES.roles.map((r) => (r.slug === 'observer' ? { ...r, canMakeDefault: true } : r)) });
     renderUsers();
     const observer = within(await screen.findByTestId('role-observer'));
-    await userEvent.click(observer.getByRole('button', { name: 'Make default for new accounts' }));
+    await userEvent.click(observer.getByRole('button', { name: 'Make default' }));
+    // Nothing happens before the confirmation, which says what it does.
+    expect(fetchMock.mock.calls.some(([u, o]) => String(u).endsWith('/roles/default') && o?.method === 'PUT')).toBe(false);
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/Every account created from now on gets this role/)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: 'Make default' }));
     const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles/default') && o?.method === 'PUT');
     expect(JSON.parse(call![1].body as string)).toEqual({ slug: 'observer' });
 
-    expect(within(screen.getByTestId('role-support')).getByRole('button', { name: 'Make default for new accounts' })).toBeDisabled();
+    expect(within(screen.getByTestId('role-support')).getByRole('button', { name: 'Make default' })).toBeDisabled();
     expect(within(screen.getByTestId('role-support')).getByRole('button', { name: /Why this cannot be the default/ })).toBeInTheDocument();
     // Not offered on the default itself, on Owner and Admin, or to someone who does not manage roles.
-    expect(within(screen.getByTestId('role-user')).queryByRole('button', { name: 'Make default for new accounts' })).not.toBeInTheDocument();
-    expect(within(screen.getByTestId('role-owner')).queryByRole('button', { name: 'Make default for new accounts' })).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('role-user')).queryByRole('button', { name: 'Make default' })).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('role-owner')).queryByRole('button', { name: 'Make default' })).not.toBeInTheDocument();
   });
 
   it('hides the default action from someone who does not manage roles', async () => {
@@ -357,7 +362,7 @@ describe('Users — roles', () => {
     answer(watcher);
     renderUsers();
     const support = within(await screen.findByTestId('role-support'));
-    expect(support.queryByRole('button', { name: 'Make default for new accounts' })).not.toBeInTheDocument();
+    expect(support.queryByRole('button', { name: 'Make default' })).not.toBeInTheDocument();
   });
 
   it('starts the new-account form on the default role the server names', async () => {

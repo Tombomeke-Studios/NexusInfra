@@ -5,7 +5,7 @@ import { useToast } from './Toast';
 import { useDialog } from './Dialog';
 import { InfoHint } from './InfoHint';
 import { DangerZone } from './DangerZone';
-import { CANNOT_MAKE_DEFAULT, DEFAULT_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices, selectAllToggle, startingChoice, withBases } from '../rolesView';
+import { CANNOT_MAKE_DEFAULT, DEFAULT_ROLE_EFFECT, DEFAULT_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices, selectAllToggle, startingChoice, withBases } from '../rolesView';
 
 // The Roles list on the Accounts page: one line per platform role — name, how
 // many permissions, how many accounts — folded open to its permissions,
@@ -102,12 +102,21 @@ function RoleEditor({ role, answer, mine, onChanged }: { role: PlatformRoleInfo;
       await onChanged();
     }, 'Could not change that role');
 
-  const makeDefault = () =>
-    run(async () => {
+  const makeDefault = async () => {
+    const ok = await confirm({
+      title: `Make ${role.name} the default role?`,
+      message: `${DEFAULT_ROLE_EFFECT} Accounts that exist keep their role.`,
+      confirmLabel: 'Make default',
+      danger: true,
+    });
+    if (!ok) return;
+    await run(async () => {
       await setDefaultRole(role.slug);
       toast(`New accounts now get ${role.name}`, 'success', 'Roles');
       await onChanged();
     }, 'Could not make that role the default');
+  };
+  const offersDefault = !role.isDefault && mine.includes('roles.manage');
 
   const remove = async () => {
     const moving = role.accounts > 0;
@@ -150,47 +159,49 @@ function RoleEditor({ role, answer, mine, onChanged }: { role: PlatformRoleInfo;
           Save
         </button>
       )}
-      {!role.isDefault && mine.includes('roles.manage') && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10 }}>
-          <button
-            className="link-button"
-            type="button"
-            onClick={() => void makeDefault()}
-            disabled={busy || !role.canMakeDefault}
-            title={role.canMakeDefault ? 'Every new account gets this role from now on; accounts that exist keep theirs' : CANNOT_MAKE_DEFAULT}
-          >
-            Make default for new accounts
-          </button>
-          {!role.canMakeDefault && <InfoHint text={CANNOT_MAKE_DEFAULT} label="Why this cannot be the default" />}
-        </div>
-      )}
       {role.isDefault && role.editable && !role.builtIn && (
         <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.85rem' }}>
           Make another role the default before deleting this one.
         </p>
       )}
-      {role.deletable && (
+      {(offersDefault || role.deletable) && (
         <DangerZone>
-          <div className="danger-zone__row">
-            <div style={{ flex: 1 }}>
-              <strong>Delete this role</strong>
-              {role.accounts > 0 ? (
-                <>
-                  <p className="subtle">Its {accountCount(role.accounts)} move to:</p>
-                  <select className="input" aria-label="Move its accounts to" value={replacement} onChange={(e) => setReplacement(e.target.value)} style={{ maxWidth: 260 }}>
-                    {choices.map((r) => (
-                      <option key={r.slug} value={r.slug}>{r.name}</option>
-                    ))}
-                  </select>
-                </>
-              ) : (
-                <p className="subtle">No account has it.</p>
-              )}
+          {offersDefault && (
+            <div className="danger-zone__row">
+              <div style={{ flex: 1 }}>
+                <strong>Make this the default role</strong>
+                <p className="subtle">
+                  {DEFAULT_ROLE_EFFECT} Accounts that exist keep their role.
+                  {!role.canMakeDefault && <> <InfoHint text={CANNOT_MAKE_DEFAULT} label="Why this cannot be the default" /></>}
+                </p>
+              </div>
+              <button className="btn btn--danger btn--sm" data-ripple onClick={() => void makeDefault()} disabled={busy || !role.canMakeDefault}>
+                Make default
+              </button>
             </div>
-            <button className="btn btn--danger btn--sm" data-ripple onClick={() => void remove()} disabled={busy || (role.accounts > 0 && !replacement)}>
-              Delete
-            </button>
-          </div>
+          )}
+          {role.deletable && (
+            <div className="danger-zone__row">
+              <div style={{ flex: 1 }}>
+                <strong>Delete this role</strong>
+                {role.accounts > 0 ? (
+                  <>
+                    <p className="subtle">Its {accountCount(role.accounts)} move to:</p>
+                    <select className="input" aria-label="Move its accounts to" value={replacement} onChange={(e) => setReplacement(e.target.value)} style={{ maxWidth: 260 }}>
+                      {choices.map((r) => (
+                        <option key={r.slug} value={r.slug}>{r.name}</option>
+                      ))}
+                    </select>
+                  </>
+                ) : (
+                  <p className="subtle">No account has it.</p>
+                )}
+              </div>
+              <button className="btn btn--danger btn--sm" data-ripple onClick={() => void remove()} disabled={busy || (role.accounts > 0 && !replacement)}>
+                Delete
+              </button>
+            </div>
+          )}
         </DangerZone>
       )}
     </>
