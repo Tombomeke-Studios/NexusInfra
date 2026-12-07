@@ -834,6 +834,54 @@ export function getSystemReport(): Promise<SystemReport> {
   return request('/admin/system');
 }
 
+// ── Private registry logins (community; orchestrator registryRoutes.ts) ────────
+export type RegistryTestResult = 'ok' | 'unauthorized' | 'unreachable';
+
+/** A stored login as a manager sees it. The password or token is never sent back. */
+export interface RegistryLogin {
+  id: string;
+  label: string;
+  host: string;
+  username?: string;
+  hasSecret?: true;
+  createdBy?: string;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  lastTestedAt?: string | null;
+  lastTestResult?: RegistryTestResult | null;
+  lastTestMessage?: string | null;
+  lastUsedAt?: string | null;
+}
+
+export interface RegistryList {
+  /** False without a usable SECRETS_KEY: nothing can be stored. */
+  available: boolean;
+  problem: string | null;
+  items: RegistryLogin[];
+}
+
+export interface RegistryTest {
+  result: RegistryTestResult;
+  message: string;
+}
+
+export function listRegistries(): Promise<RegistryList> {
+  return request('/registries');
+}
+
+export function addRegistry(input: { label?: string; host: string; username: string; secret: string }): Promise<{ credential: RegistryLogin; test: RegistryTest }> {
+  return request('/registries', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function testRegistry(id: string): Promise<{ credential: RegistryLogin; test: RegistryTest }> {
+  return request(`/registries/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+export function removeRegistry(id: string): Promise<void> {
+  return request(`/registries/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 // ── Billing (hosted edition; proxied through the orchestrator, #149) ───────────
 export interface CreditWallet {
   userId: string;
