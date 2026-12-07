@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, type ProxyRouteRecord, type RouteProtocol } from './types.js';
+import { ProxyDomainTakenError, ServiceNameTakenError, type ProxyRouteRecord, type RouteProtocol, type ServerGroupRecord } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerBackupInput,
   CreateServerConfigInput,
@@ -64,6 +64,7 @@ export class InMemoryRepository implements Repository {
   private channels = new Map<string, NotificationChannelRecord>();
   private deliveries = new Map<string, NotificationDeliveryRecord>();
   private configs = new Map<string, ServerConfigRecord>();
+  private groups = new Map<string, ServerGroupRecord>();
   private deployments = new Map<string, DeploymentRecord>();
   private events: DeploymentEventRecord[] = [];
   private databases = new Map<string, ServerDatabaseRecord>();
@@ -701,7 +702,12 @@ export class InMemoryRepository implements Repository {
       registryCredentialId: input.registryCredentialId ?? null,
       type: input.type ?? 'generic',
       createdAt: new Date().toISOString(),
+      run: input.run ?? {},
+      groupId: input.groupId ?? null,
+      serviceName: input.groupId ? input.serviceName ?? null : null,
+      startAfter: input.groupId ? input.startAfter ?? [] : [],
     };
+    this.assertServiceNameFree(config.groupId, config.serviceName, config.id);
     this.configs.set(config.id, config);
     return config;
   }
@@ -718,6 +724,7 @@ export class InMemoryRepository implements Repository {
       createdAt: new Date().toISOString(),
       suspendedAt: null,
       suspendedReason: null,
+      health: null,
     };
     this.deployments.set(deployment.id, deployment);
     return deployment;
@@ -735,6 +742,7 @@ export class InMemoryRepository implements Repository {
       stoppedAt: patch.stoppedAt !== undefined ? patch.stoppedAt : current.stoppedAt,
       suspendedAt: patch.suspendedAt !== undefined ? patch.suspendedAt : current.suspendedAt,
       suspendedReason: patch.suspendedReason !== undefined ? patch.suspendedReason : current.suspendedReason,
+      health: patch.health !== undefined ? patch.health : current.health,
     };
     this.deployments.set(id, updated);
     return updated;
@@ -792,6 +800,8 @@ export class InMemoryRepository implements Repository {
       stopTimeoutSec: config.stopTimeoutSec ?? null,
       backupRetention: config.backupRetention ?? {},
       registryCredentialId: config.registryCredentialId ?? null,
+      run: config.run ?? {},
+      startAfter: config.startAfter ?? [],
     };
   }
 
@@ -830,7 +840,14 @@ export class InMemoryRepository implements Repository {
       stopTimeoutSec: patch.stopTimeoutSec === undefined ? config.stopTimeoutSec : patch.stopTimeoutSec,
       backupRetention: patch.backupRetention ?? config.backupRetention,
       registryCredentialId: patch.registryCredentialId === undefined ? (config.registryCredentialId ?? null) : patch.registryCredentialId,
+      run: patch.run ?? config.run,
+      serviceName: patch.serviceName !== undefined ? patch.serviceName : config.serviceName,
+      startAfter: patch.startAfter ?? config.startAfter,
     };
+    if (patch.groupId !== undefined) next.groupId = patch.groupId;
+    // Outside a group there is no hostname and no start order.
+    if (!next.groupId) Object.assign(next, { groupId: null, serviceName: null, startAfter: [] });
+    this.assertServiceNameFree(next.groupId, next.serviceName, config.id);
     this.configs.set(config.id, next);
     return next;
   }
@@ -1169,6 +1186,45 @@ export class InMemoryRepository implements Repository {
   private toView(d: DeploymentRecord): DeploymentView | null {
     const config = this.configs.get(d.serverConfigId);
     if (!config) return null;
-    return { ...d, name: config.name, dockerImage: config.dockerImage, userId: config.userId, teamId: config.teamId, type: config.type, resourceLimits: config.resourceLimits, autoRestart: config.autoRestart };
+    return { ...d, name: config.name, dockerImage: config.dockerImage, userId: config.userId, teamId: config.teamId, type: config.type, resourceLimits: config.resourceLimits, autoRestart: config.autoRestart, groupId: config.groupId ?? null, serviceName: config.serviceName ?? null };
+  }
+
+  /** The unique (group, service name) index the database has. */
+  private assertServiceNameFree(groupId: string | null, serviceName: string | null, configId: string): void {
+    if (!groupId || !serviceName) return;
+    for (const c of this.configs.values()) {
+      if (c.id !== configId && c.groupId === groupId && c.serviceName === serviceName) throw new ServiceNameTakenError(serviceName);
+    }
+  }
+
+  // ── Container groups ─────────────────────────────────────────────────────────
+
+  async createGroup(input: { name: string; userId: string; nodeId: string }): Promise<ServerGroupRecord> {
+    const group: ServerGroupRecord = { id: randomUUID(), ...input, createdAt: new Date().toISOString() };
+    this.groups.set(group.id, group);
+    return group;
+  }
+
+  async getGroup(id: string): Promise<ServerGroupRecord | null> {
+    return this.groups.get(id) ?? null;
+  }
+
+  async listGroups(): Promise<ServerGroupRecord[]> {
+    return [...this.groups.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  }
+
+  async renameGroup(id: string, name: string): Promise<ServerGroupRecord | null> {
+    const group = this.groups.get(id);
+    if (!group) return null;
+    const next = { ...group, name };
+    this.groups.set(id, next);
+    return next;
+  }
+
+  async deleteGroup(id: string): Promise<void> {
+    for (const [key, c] of this.configs) {
+      if (c.groupId === id) this.configs.set(key, { ...c, groupId: null, serviceName: null, startAfter: [] });
+    }
+    this.groups.delete(id);
   }
 }

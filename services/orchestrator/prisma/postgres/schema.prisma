@@ -206,6 +206,32 @@ model ServerConfig {
   type            String       @default("generic")
   createdAt       DateTime     @default(now())
   deployments     Deployment[]
+  // Command, entrypoint, user, working directory and healthcheck, as JSON
+  // (shared runOptions.ts). Empty runs the image as it is.
+  runOptions      String       @default("{}")
+  // The container group it belongs to: it shares the group's network, under
+  // `serviceName`. Ungrouping, never deleting, when the group goes.
+  group           ServerGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  groupId         String?
+  serviceName     String?
+  // Which members start before it, and whether it waits for them to run or to
+  // be healthy, as a JSON list.
+  startAfter      String       @default("[]")
+
+  // A hostname means one member in its group.
+  @@unique([groupId, serviceName])
+}
+
+// Servers that run together on one node: they reach each other by service
+// name, start in order and are stopped together. No permissions of its own —
+// acting on a group needs that permission on every member.
+model ServerGroup {
+  id        String         @id
+  name      String
+  userId    String
+  nodeId    String
+  createdAt DateTime       @default(now())
+  members   ServerConfig[]
 }
 
 // A single placement of a ServerConfig onto a Node. Status transitions:
@@ -225,6 +251,9 @@ model Deployment {
   // next starts; kept with the server so it does not look like any other stop.
   suspendedAt     DateTime?
   suspendedReason String?
+  // What Docker's healthcheck last said ('starting', 'healthy', 'unhealthy');
+  // null with none, or nothing said since it started.
+  health          String?
   events         DeploymentEvent[]
   databases      ServerDatabase[]
   backups        ServerBackup[]

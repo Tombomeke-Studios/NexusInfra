@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
 import { PrismaRepository, useWriteAheadLog } from './db.js';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError } from './types.js';
+import { ProxyDomainTakenError, ServiceNameTakenError } from './types.js';
 
 // The Prisma repository against a real database (#242). The in-memory repository
 // backs every unit test; these are the behaviours only the database can prove —
@@ -198,6 +198,29 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     // TCP and UDP on one number are two routes.
     await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 7777, protocol: 'tcp' });
     expect(await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 7777, protocol: 'udp' })).toMatchObject({ protocol: 'udp' });
+  });
+
+  it('keeps a hostname to one member per group, and ungroups the members when the group goes (container groups)', async () => {
+    const group = await repo.createGroup({ name: 'stack', userId: 'u1', nodeId: 'node-a' });
+    const web = await server('web', { groupId: group.id, serviceName: 'web', startAfter: [{ service: 'db', condition: 'healthy' }], run: { command: ['serve'], healthcheck: { test: ['CMD', 'true'] } } });
+    const db = await server('db', { groupId: group.id, serviceName: 'db' });
+    const other = await repo.createGroup({ name: 'other', userId: 'u1', nodeId: 'node-a' });
+    // The same name in another group is another hostname.
+    await server('db-elsewhere', { groupId: other.id, serviceName: 'db' });
+
+    expect(await repo.getDeployment(web)).toMatchObject({ groupId: group.id, serviceName: 'web', startAfter: [{ service: 'db', condition: 'healthy' }], run: { command: ['serve'], healthcheck: { test: ['CMD', 'true'] } } });
+    await expect(repo.updateDeploymentConfig(web, { serviceName: 'db' })).rejects.toBeInstanceOf(ServiceNameTakenError);
+    await expect(server('db-again', { groupId: group.id, serviceName: 'db' })).rejects.toBeInstanceOf(ServiceNameTakenError);
+
+    await repo.updateDeploymentStatus(db, { health: 'healthy' });
+    expect((await repo.getDeployment(db))?.health).toBe('healthy');
+    expect((await repo.listDeployments()).find((d) => d.id === db)).toMatchObject({ groupId: group.id, serviceName: 'db', health: 'healthy' });
+
+    await repo.deleteGroup(group.id);
+    expect(await repo.getGroup(group.id)).toBeNull();
+    expect(await repo.getDeployment(web)).toMatchObject({ groupId: null, serviceName: null, startAfter: [] });
+    expect(await repo.getDeployment(db)).toMatchObject({ groupId: null, serviceName: null });
+    expect((await repo.listGroups()).map((g) => g.id)).toContain(other.id);
   });
 
   it('deletes a server and every child row in one go', async () => {

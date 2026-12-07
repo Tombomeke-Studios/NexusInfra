@@ -2,14 +2,34 @@
 // Prisma so the logic modules (node selection, registry, lifecycle, API) depend on
 // an interface, not a concrete database — enabling an in-memory fake in tests.
 
-import type { NodeGpu, ResourceLimits } from 'shared';
+import type { HealthStatus, NodeGpu, ResourceLimits, RunOptions } from 'shared';
 import type { BackupRetention } from './retention.js';
 
 // Re-exported so the rest of the Orchestrator imports it from one place; the
 // canonical definition lives in shared (it also rides on the server.start event).
-export type { ResourceLimits };
+export type { HealthStatus, ResourceLimits, RunOptions };
 
 export type DeploymentStatus = 'pending' | 'running' | 'stopped' | 'crashed' | 'failed';
+
+/**
+ * One member a group member starts after (container groups): once that member
+ * runs (`started`), or once its healthcheck says healthy (`healthy`).
+ */
+export interface StartAfterEntry {
+  service: string;
+  condition: 'started' | 'healthy';
+}
+
+/** Servers on one node that run together (container groups). No permissions of its own. */
+export interface ServerGroupRecord {
+  id: string;
+  name: string;
+  /** The owner: every member has this owner. */
+  userId: string;
+  /** Every member runs here. */
+  nodeId: string;
+  createdAt: string;
+}
 
 /** A panel account (#174). `passwordHash` never leaves the service — see `toPublicUser`. */
 export interface UserRecord {
@@ -184,6 +204,13 @@ export interface ServerConfigRecord {
   registryCredentialId: string | null;
   type: string;
   createdAt: string;
+  /** Command, entrypoint, user, working directory, healthcheck; `{}` runs the image as it is. */
+  run: RunOptions;
+  /** The container group it belongs to, and its hostname there; both null outside a group. */
+  groupId: string | null;
+  serviceName: string | null;
+  /** Which members of its group start before it. */
+  startAfter: StartAfterEntry[];
 }
 
 /** One node's resources over one minute (resource history). */
@@ -235,6 +262,8 @@ export interface DeploymentRecord {
    */
   suspendedAt: string | null;
   suspendedReason: string | null;
+  /** What Docker's healthcheck last said; null with none, or nothing said since it started. */
+  health: HealthStatus | null;
 }
 
 /** A deployment joined with its config — what the API/dashboard render in a list. */
@@ -256,6 +285,9 @@ export interface DeploymentView extends DeploymentRecord {
    * asked for.
    */
   autoRestart: boolean;
+  /** Its container group and its hostname there (container groups); null outside one. */
+  groupId: string | null;
+  serviceName: string | null;
 }
 
 export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgres';
@@ -462,6 +494,8 @@ export interface DeploymentDetail extends DeploymentView {
   backupRetention: BackupRetention;
   /** The registry login the image is pulled with (registry logins); null for none. */
   registryCredentialId: string | null;
+  run: RunOptions;
+  startAfter: StartAfterEntry[];
 }
 
 export interface UpsertNodeInput {
@@ -497,6 +531,10 @@ export interface CreateServerConfigInput {
   stopTimeoutSec?: number | null;
   registryCredentialId?: string | null;
   type?: string;
+  run?: RunOptions;
+  groupId?: string | null;
+  serviceName?: string | null;
+  startAfter?: StartAfterEntry[];
 }
 
 export interface DeploymentStatusPatch {
@@ -507,6 +545,7 @@ export interface DeploymentStatusPatch {
   stoppedAt?: string | null;
   suspendedAt?: string | null;
   suspendedReason?: string | null;
+  health?: HealthStatus | null;
 }
 
 /**
@@ -548,6 +587,11 @@ export interface UpdateServerConfigInput {
   backupRetention?: BackupRetention;
   /** Attach a registry login, or with null detach it. */
   registryCredentialId?: string | null;
+  run?: RunOptions;
+  /** Joining, moving within, or leaving (null) a group; leaving clears the service name and start order too. */
+  groupId?: string | null;
+  serviceName?: string | null;
+  startAfter?: StartAfterEntry[];
 }
 
 /** One signed-in session (#227). A token names one; deleting it ends that login. */
@@ -949,6 +993,20 @@ export interface Repository {
   claimSubuserInvites(userId: string, email: string): Promise<number>;
   updateSubuserRole(id: string, role: string): Promise<ServerSubuserRecord | null>;
   deleteSubuser(id: string): Promise<void>;
+  // ── Container groups ─────────────────────────────────────────────────────────
+  createGroup(input: { name: string; userId: string; nodeId: string }): Promise<ServerGroupRecord>;
+  getGroup(id: string): Promise<ServerGroupRecord | null>;
+  listGroups(): Promise<ServerGroupRecord[]>;
+  renameGroup(id: string, name: string): Promise<ServerGroupRecord | null>;
+  /** Delete a group; its remaining members become standalone servers (no group, service name or start order). */
+  deleteGroup(id: string): Promise<void>;
+}
+
+/** A service name is already used in that group: a hostname means one member. */
+export class ServiceNameTakenError extends Error {
+  constructor(serviceName: string) {
+    super(`${serviceName} is already a member's name in this group`);
+  }
 }
 
 /** A route's domain is already routed on that entry port somewhere on this platform. */

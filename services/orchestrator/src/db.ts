@@ -2,10 +2,10 @@ import { randomUUID } from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
-import { assertMigrated, isPostgresUrl, migrationsDirFor, shippedMigrations, type AppliedMigration } from 'shared';
+import { assertMigrated, isPostgresUrl, migrationsDirFor, parseRunOptions, shippedMigrations, type AppliedMigration, type HealthStatus, type RunOptions } from 'shared';
 import { parseRetention, type BackupRetention } from './retention.js';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, ROUTE_PROTOCOLS, type ProxyRouteRecord, type RouteProtocol } from './types.js';
+import { ProxyDomainTakenError, ROUTE_PROTOCOLS, ServiceNameTakenError, type ProxyRouteRecord, type RouteProtocol, type ServerGroupRecord, type StartAfterEntry } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
   CreateCredentialInput,
@@ -321,6 +321,41 @@ function parseStringList(raw: string | null | undefined): string[] {
   }
 }
 
+/** Stored run options, checked as a request is; anything unreadable runs the image as it is. */
+function parseRunColumn(raw: string | null | undefined): RunOptions {
+  try {
+    const parsed = parseRunOptions(JSON.parse(raw ?? '{}'));
+    return parsed.ok ? parsed.value : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A stored start order; entries that are not one are dropped. */
+function parseStartAfter(raw: string | null | undefined): StartAfterEntry[] {
+  try {
+    const value = JSON.parse(raw ?? '[]');
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (e): e is StartAfterEntry => e && typeof e.service === 'string' && (e.condition === 'started' || e.condition === 'healthy')
+    ).map((e) => ({ service: e.service, condition: e.condition }));
+  } catch {
+    return [];
+  }
+}
+
+const HEALTH: HealthStatus[] = ['starting', 'healthy', 'unhealthy'];
+const asHealth = (value: string | null): HealthStatus | null => (HEALTH.includes(value as HealthStatus) ? (value as HealthStatus) : null);
+
+function toGroupRecord(g: { id: string; name: string; userId: string; nodeId: string; createdAt: Date }): ServerGroupRecord {
+  return { id: g.id, name: g.name, userId: g.userId, nodeId: g.nodeId, createdAt: g.createdAt.toISOString() };
+}
+
+/** The unique (group, service name) index refusing a write. */
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string }).code === 'P2002';
+}
+
 /** A stored retention policy; anything unreadable keeps every backup rather than deleting any. */
 function parseRetentionColumn(raw: string | null | undefined): BackupRetention {
   try {
@@ -375,6 +410,10 @@ function toConfigRecord(c: PrismaConfig): ServerConfigRecord {
     registryCredentialId: c.registryCredentialId ?? null,
     type: c.type,
     createdAt: c.createdAt.toISOString(),
+    run: parseRunColumn(c.runOptions),
+    groupId: c.groupId,
+    serviceName: c.groupId ? c.serviceName : null,
+    startAfter: c.groupId ? parseStartAfter(c.startAfter) : [],
   };
 }
 
@@ -448,6 +487,7 @@ function toDeploymentRecord(d: PrismaDeployment): DeploymentRecord {
     createdAt: d.createdAt.toISOString(),
     suspendedAt: iso(d.suspendedAt),
     suspendedReason: d.suspendedReason,
+    health: asHealth(d.health),
   };
 }
 
@@ -1086,7 +1126,14 @@ export class PrismaRepository implements Repository {
         stopTimeoutSec: input.stopTimeoutSec ?? null,
         registryCredentialId: input.registryCredentialId ?? null,
         type: input.type ?? 'generic',
+        runOptions: JSON.stringify(input.run ?? {}),
+        groupId: input.groupId ?? null,
+        serviceName: input.groupId ? input.serviceName ?? null : null,
+        startAfter: JSON.stringify(input.groupId ? input.startAfter ?? [] : []),
       },
+    }).catch((err) => {
+      if (isUniqueViolation(err)) throw new ServiceNameTakenError(input.serviceName ?? '');
+      throw err;
     });
     return toConfigRecord(config);
   }
@@ -1111,6 +1158,7 @@ export class PrismaRepository implements Repository {
         ...(patch.stoppedAt !== undefined ? { stoppedAt: patch.stoppedAt ? new Date(patch.stoppedAt) : null } : {}),
         ...(patch.suspendedAt !== undefined ? { suspendedAt: patch.suspendedAt ? new Date(patch.suspendedAt) : null } : {}),
         ...(patch.suspendedReason !== undefined ? { suspendedReason: patch.suspendedReason } : {}),
+        ...(patch.health !== undefined ? { health: patch.health } : {}),
       },
     });
     return toDeploymentRecord(deployment);
@@ -1136,6 +1184,8 @@ export class PrismaRepository implements Repository {
       type: d.serverConfig.type,
       resourceLimits: parseLimits(d.serverConfig.resourceLimits),
       autoRestart: d.serverConfig.autoRestart,
+      groupId: d.serverConfig.groupId,
+      serviceName: d.serverConfig.groupId ? d.serverConfig.serviceName : null,
     }));
   }
 
@@ -1164,6 +1214,8 @@ export class PrismaRepository implements Repository {
       type: d.serverConfig.type,
       resourceLimits: parseLimits(d.serverConfig.resourceLimits),
       autoRestart: d.serverConfig.autoRestart,
+      groupId: d.serverConfig.groupId,
+      serviceName: d.serverConfig.groupId ? d.serverConfig.serviceName : null,
     }));
   }
 
@@ -1187,7 +1239,15 @@ export class PrismaRepository implements Repository {
         ...(provided(patch.stopTimeoutSec) ? { stopTimeoutSec: patch.stopTimeoutSec } : {}),
         ...(provided(patch.backupRetention) ? { backupRetention: JSON.stringify(patch.backupRetention) } : {}),
         ...(provided(patch.registryCredentialId) ? { registryCredentialId: patch.registryCredentialId } : {}),
+        ...(provided(patch.run) ? { runOptions: JSON.stringify(patch.run) } : {}),
+        ...(provided(patch.serviceName) ? { serviceName: patch.serviceName } : {}),
+        ...(provided(patch.startAfter) ? { startAfter: JSON.stringify(patch.startAfter) } : {}),
+        // Outside a group there is no hostname and no start order.
+        ...(patch.groupId === null ? { groupId: null, serviceName: null, startAfter: '[]' } : provided(patch.groupId) ? { groupId: patch.groupId } : {}),
       },
+    }).catch((err) => {
+      if (isUniqueViolation(err)) throw new ServiceNameTakenError(patch.serviceName ?? '');
+      throw err;
     });
     return toConfigRecord(updated);
   }
@@ -1582,6 +1642,10 @@ export class PrismaRepository implements Repository {
       stopTimeoutSec: config.stopTimeoutSec,
       backupRetention: config.backupRetention,
       registryCredentialId: config.registryCredentialId,
+      run: config.run,
+      groupId: config.groupId,
+      serviceName: config.serviceName,
+      startAfter: config.startAfter,
       events: d.events.map((e) => ({
         id: e.id,
         deploymentId: e.deploymentId,
@@ -1590,5 +1654,34 @@ export class PrismaRepository implements Repository {
         timestamp: e.timestamp.toISOString(),
       })),
     };
+  }
+
+  // ── Container groups ─────────────────────────────────────────────────────────
+
+  async createGroup(input: { name: string; userId: string; nodeId: string }): Promise<ServerGroupRecord> {
+    return toGroupRecord(await this.client.serverGroup.create({ data: { id: randomUUID(), ...input } }));
+  }
+
+  async getGroup(id: string): Promise<ServerGroupRecord | null> {
+    const g = await this.client.serverGroup.findUnique({ where: { id } });
+    return g ? toGroupRecord(g) : null;
+  }
+
+  async listGroups(): Promise<ServerGroupRecord[]> {
+    return (await this.client.serverGroup.findMany({ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).map(toGroupRecord);
+  }
+
+  async renameGroup(id: string, name: string): Promise<ServerGroupRecord | null> {
+    if (!(await this.client.serverGroup.findUnique({ where: { id } }))) return null;
+    return toGroupRecord(await this.client.serverGroup.update({ where: { id }, data: { name } }));
+  }
+
+  async deleteGroup(id: string): Promise<void> {
+    // One transaction: a member left with a group id but no group would read as
+    // ungrouped while still holding the hostname in its row.
+    await this.client.$transaction([
+      this.client.serverConfig.updateMany({ where: { groupId: id }, data: { groupId: null, serviceName: null, startAfter: '[]' } }),
+      this.client.serverGroup.deleteMany({ where: { id } }),
+    ]);
   }
 }
