@@ -73,6 +73,7 @@ above is for.
 | `infra.server.started` / `infra.server.stopped` / `infra.server.crashed` | node-agent | orchestrator **and** billing-bridge (runtime intervals, hosted) |
 | `infra.node.inventory` (#244) | node-agent, once at startup | orchestrator |
 | `infra.server.image-updated` / `infra.server.update-failed` (#239) | node-agent | orchestrator (audit trail) |
+| `infra.server.health` (container groups) | node-agent (Docker's healthcheck said something new) | orchestrator (the server's health; a group's ordered start waits on it) |
 | `infra.deployment.created` | orchestrator | billing-bridge (learns owner + limits for tracking, hosted) |
 | `infra.deployment.updated` | orchestrator | billing-bridge (a resize changes what the server is charged at, #364) |
 | `bank.payment.request` | billing-bridge | FinVault (credit top-up charge) |
@@ -177,6 +178,18 @@ the containers it manages. A container that exits without the agent having asked
 The agent's own work is not mistaken for this: a container it removed (stop, kill, recreate) is
 gone by the time it looks, and its own restarts are marked for their duration. Before this, a
 server that crashed stayed "running" in the panel until the agent itself restarted.
+
+**Run options and health (container groups).** A server may name the command, entrypoint, user and
+working directory its container starts with, and a healthcheck (shared `runOptions.ts`, checked by
+the orchestrator and again by the agent before they reach Docker). The agent follows Docker's
+`health_status` events next to `die`/`start` and passes each on as `server.health`; an agent from
+before this ignores the new start fields and runs the image as it is.
+
+**Container groups.** Servers that belong together share one bridge network on their node,
+`nexusinfra-grp-<groupId>`, labelled with the group, each member under its service name — so `db`
+is a hostname the other members can use. A member joins it on every start (`runtime.start`, like the
+database and proxy networks); the agent's internal `/groups` routes join a container that is already
+running, take one out, and remove the network with its group. A group lives on one node.
 
 **Notifications (#236).** Part of the orchestrator rather than a service of its own: it already holds
 the accounts, who can access which server, and every event worth announcing. A crash report

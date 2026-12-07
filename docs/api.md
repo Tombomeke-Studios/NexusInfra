@@ -1511,7 +1511,8 @@ truth. Summary:
 |---|---|---|
 | `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block every 5 s (CPU, RAM, disk, and `gpus` — each NVIDIA card's name, utilisation, VRAM and temperature — only when the node has any) |
 | `stats.servers` | node-agent → orchestrator | `{ nodeId, minute, servers: [{ deploymentId, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKb, txKb }] }` — one minute of every running server on the node, averaged from a reading every 10 s; non-persistent. Rows for servers not placed on that node are dropped |
-| `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle |
+| `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle. `server.start` may carry `run` (command, entrypoint, user, workingDir, healthcheck) and `group` (`{ id, alias }`: the group network to join and the service name to join it under); an older agent ignores both |
+| `server.health` | node-agent → orchestrator | `{ deploymentId, containerId, health: 'starting'\|'healthy'\|'unhealthy' }` — Docker's healthcheck changed its mind (container groups) |
 | `deployment.created` / `deployment.failed` | orchestrator → bus | audit; `deployment.created` also carries `resourceLimits` for billing tracking |
 | `deployment.updated` | orchestrator → billing-bridge | a server was resized; carries the new `resourceLimits`, which later runtime is charged at (#364) |
 | `payment.request` | billing-bridge → FinVault | credit top-up charge; FinVault's `payment.request` shape plus `customerEmail`, which names the payer (#351) — absent for a scan-only top-up (#445) |
