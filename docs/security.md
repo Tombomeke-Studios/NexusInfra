@@ -27,6 +27,28 @@ Cross-project security design: [`../../CONCEPTS/integration/security.md`](../../
   issues, and in the hosted edition the broker is shared with FinVault. Log any new connection URL
   through it.
 
+### Stored secrets (`SECRETS_KEY`)
+
+Some secrets the panel has to give back later — a private registry's password it pulls an image with,
+and later a Git token — so a digest will not do. They are sealed with AES-256-GCM (`secretBox.ts`)
+under `SECRETS_KEY`, a 32-byte key from the environment (64 hex characters or base64; a passphrase is
+refused rather than stretched). The key never enters the database, so a copied database or backup
+holds no usable secret on its own.
+
+- **Each sealed value names its key** by a short fingerprint, and carries associated data saying which
+  record and what kind of secret it is: a value copied into another row, or used as another kind of
+  secret, does not open.
+- **No key, no feature.** Without a valid `SECRETS_KEY` the features that store secrets are off and the
+  System page says why — never on with a made-up key, which a restart would lose along with every
+  secret sealed with it. The installer writes one for a new installation; the all-in-one image makes
+  one on its first start and keeps it on its data volume.
+- **Write-only.** A stored secret is never returned by the API, to anyone; the panel shows whether one
+  is set. It is opened only at the moment it is used, in memory.
+- **Rotating.** Put the new key in `SECRETS_KEY` and the old one in `SECRETS_KEY_PREVIOUS`, restart the
+  orchestrator: it opens anything sealed with the old key and seals it again with the new one at start.
+  Then remove `SECRETS_KEY_PREVIOUS`. Losing the key loses the secrets, not the rest of the panel: the
+  logins have to be typed again.
+
 ## Authentication (#174)
 
 The panel owns its own identity. Each person has an account; signing in returns a short-lived
