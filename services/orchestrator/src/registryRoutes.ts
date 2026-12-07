@@ -2,8 +2,8 @@ import { randomUUID } from 'crypto';
 import { Router, type Request, type Response } from 'express';
 import { principalOf, requirePlatformPermission } from './auth.js';
 import { holdsPlatformPermission } from './platform.js';
-import { credentialAad, parseCredentialInput, pickableCredential, publicCredential } from './credentials.js';
-import { testRegistryLogin, type LoginTestResult, type RegistryLogin } from './registryAuth.js';
+import { credentialAad, credentialFits, parseCredentialInput, pickableCredential, publicCredential } from './credentials.js';
+import { registryTags, testRegistryLogin, type LoginTestResult, type RegistryLogin, type RegistryTagsAnswer } from './registryAuth.js';
 import { SecretBoxError, type SecretBox } from './secretBox.js';
 import type { CredentialRecord, Repository } from './types.js';
 
@@ -27,6 +27,8 @@ export interface RegistryRouterDeps {
   keyProblem: string | null;
   /** Tests a login against its registry; injected so tests never reach one. */
   testLogin?: (login: RegistryLogin) => Promise<LoginTestResult>;
+  /** Lists an image's tags with a login; injected so tests never reach a registry. */
+  listTags?: (image: string, login: RegistryLogin) => Promise<RegistryTagsAnswer>;
   now?: () => Date;
 }
 
@@ -66,6 +68,7 @@ const UNREADABLE = 'this login was stored with another SECRETS_KEY and cannot be
 export function createRegistryRouter(deps: RegistryRouterDeps): Router {
   const { repo, box, keyProblem } = deps;
   const testLogin = deps.testLogin ?? ((login: RegistryLogin) => testRegistryLogin(login));
+  const listTags = deps.listTags ?? ((image: string, login: RegistryLogin) => registryTags(image, login));
   const now = deps.now ?? (() => new Date());
   const router = Router();
 
@@ -97,7 +100,10 @@ export function createRegistryRouter(deps: RegistryRouterDeps): Router {
     return res.json({
       available: box !== null,
       problem: keyProblem,
-      items: manage ? registries.map((r) => publicCredential(r, names)) : registries.map(pickableCredential),
+      // Managers also see which servers pull with each login, so removing one can say who is affected.
+      items: manage
+        ? await Promise.all(registries.map(async (r) => ({ ...publicCredential(r, names), servers: await repo.listServersUsingCredential(r.id) })))
+        : registries.map(pickableCredential),
     });
   });
 
@@ -167,8 +173,29 @@ export function createRegistryRouter(deps: RegistryRouterDeps): Router {
   router.delete('/registries/:id', requirePlatformPermission('registries.manage'), async (req: Request, res: Response) => {
     const existing = await repo.getCredential(req.params.id);
     if (!existing) return res.status(404).json({ error: 'no such login' });
-    await repo.deleteCredential(existing.id);
+    // The servers keep running; their attachment is cleared, and each says so in its activity.
+    const detached = await repo.deleteCredential(existing.id);
+    for (const deploymentId of detached) {
+      await repo.appendDeploymentEvent(deploymentId, 'registry-login', `login changed: ${existing.label} (${existing.host}) was removed from the panel; this server now pulls without a login`);
+    }
     return res.status(204).end();
+  });
+
+  // An image's tags on a private registry, asked with a login (the wizard's tag list).
+  router.get('/registries/:id/tags', async (req: Request, res: Response) => {
+    const principal = principalOf(req);
+    if (!holdsPlatformPermission(principal, 'registries.use')) {
+      return res.status(403).json({ error: 'your account may not do this', permission: 'registries.use' });
+    }
+    if (!box) return off(res);
+    const existing = await repo.getCredential(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'no such login' });
+    const image = typeof req.query.image === 'string' ? req.query.image.trim() : '';
+    if (!image || image.length > 512) return res.status(400).json({ error: 'image is required' });
+    if (!credentialFits(existing, image)) return res.status(400).json({ error: `this login is for ${existing.host}, not for that image's registry` });
+    const secret = openCredentialSecret(box, existing);
+    if (secret === null) return res.status(409).json({ error: UNREADABLE });
+    return res.json(await listTags(image, { host: existing.host, username: existing.username, password: secret }));
   });
 
   return router;

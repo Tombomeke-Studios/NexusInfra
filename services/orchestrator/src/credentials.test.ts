@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { credentialAad, normalizeRegistryHost, parseCredentialInput, pickableCredential, publicCredential } from './credentials.js';
+import { credentialAad, credentialFits, normalizeRegistryHost, parseCredentialInput, pickableCredential, publicCredential, registryHostOf, registryRepoOf } from './credentials.js';
 import type { CredentialRecord } from './types.js';
 
 const row = (over: Partial<CredentialRecord> = {}): CredentialRecord => ({
@@ -78,5 +78,39 @@ describe('credentialAad', () => {
   it('binds a secret to its row and its kinds, in any order', () => {
     expect(credentialAad('c1', ['registry', 'git'])).toBe(credentialAad('c1', ['git', 'registry']));
     expect(credentialAad('c1', ['registry'])).not.toBe(credentialAad('c2', ['registry']));
+  });
+});
+
+describe('registryHostOf', () => {
+  it('follows Docker: a first part with a dot, a port or localhost is a registry, else Docker Hub', () => {
+    expect(registryHostOf('nginx')).toBe('docker.io');
+    expect(registryHostOf('grafana/grafana:11')).toBe('docker.io');
+    expect(registryHostOf('ghcr.io/me/app:1')).toBe('ghcr.io');
+    expect(registryHostOf('registry.lan:5000/app')).toBe('registry.lan:5000');
+    expect(registryHostOf('localhost/app')).toBe('localhost');
+    expect(registryHostOf('index.docker.io/library/nginx')).toBe('docker.io');
+    expect(registryHostOf('GHCR.io/Me/App@sha256:abc')).toBe('ghcr.io');
+  });
+});
+
+describe('registryRepoOf', () => {
+  it('is the path on the registry, without tag or digest', () => {
+    expect(registryRepoOf('nginx:1.27')).toBe('library/nginx');
+    expect(registryRepoOf('grafana/grafana')).toBe('grafana/grafana');
+    expect(registryRepoOf('ghcr.io/me/app:1')).toBe('me/app');
+    expect(registryRepoOf('registry.lan:5000/team/app:v2')).toBe('team/app');
+    expect(registryRepoOf('ghcr.io/me/app@sha256:abc')).toBe('me/app');
+    expect(registryRepoOf('not an image')).toBeNull();
+    expect(registryRepoOf('')).toBeNull();
+  });
+});
+
+describe('credentialFits', () => {
+  it('fits a registry login to images on its own host only', () => {
+    const ghcr = { kinds: ['registry' as const], host: 'ghcr.io' };
+    expect(credentialFits(ghcr, 'ghcr.io/me/app:1')).toBe(true);
+    expect(credentialFits(ghcr, 'me/app')).toBe(false);
+    expect(credentialFits({ kinds: ['registry' as const], host: 'docker.io' }, 'me/app')).toBe(true);
+    expect(credentialFits({ kinds: ['git' as const], host: 'ghcr.io' }, 'ghcr.io/me/app')).toBe(false);
   });
 });

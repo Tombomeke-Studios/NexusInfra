@@ -422,13 +422,16 @@ mounted in the hosted edition (`404`). Managing needs the `admin` scope on an AP
 
 | Route | Who | What |
 |---|---|---|
-| `GET /registries` | `registries.manage` or `registries.use` | `{ available, problem, items }`. Managers get each login whole (label, host, username, who added/changed it, last test and its result, last use); someone who may only attach logins gets `{ id, label, host }` |
+| `GET /registries` | `registries.manage` or `registries.use` | `{ available, problem, items }`. Managers get each login whole (label, host, username, who added/changed it, last test and its result, last use) and `servers` — `{ deploymentId, name }` of every server that pulls with it; someone who may only attach logins gets `{ id, label, host }` |
 | `POST /registries` | `registries.manage` | `{ label?, host, username, secret }` → `201 { credential, test }`. The login is tested first (Registry v2 handshake from the orchestrator): a clear refusal is `400` and nothing is saved; a registry that cannot be reached is saved, and `test.result` is `unreachable` |
 | `PATCH /registries/:id` | `registries.manage` | Any of `label`, `host`, `username`, `secret` (blank keeps the stored one). A new host, username or secret is tested again, as on add |
 | `POST /registries/:id/test` | `registries.manage` | Tests the stored login and records the answer |
-| `DELETE /registries/:id` | `registries.manage` | `204` |
+| `DELETE /registries/:id` | `registries.manage` | `204`. Servers that pulled with it keep running; their attachment is cleared and each gets an activity line |
+| `GET /registries/:id/tags?image=` | `registries.use` | The image's tags on its registry, asked with this login: `{ reachable, unauthorized, tags, message? }` (`latest` first, at most 100). `400` when the login is for another registry than the image's |
 
 `host` is stored normalized: no scheme or path, lower case, and every Docker Hub name is `docker.io`.
+An image's registry follows Docker's rule: the first part of its name is a registry when it has a dot,
+a port or is `localhost`; otherwise it is Docker Hub. A login fits an image when the two hosts match.
 A login sealed with a key this installation no longer has answers `409` — type its secret again.
 
 ### `GET /eggs`

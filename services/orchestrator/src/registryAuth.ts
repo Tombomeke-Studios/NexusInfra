@@ -1,4 +1,4 @@
-import { DOCKER_HUB } from './credentials.js';
+import { DOCKER_HUB, registryHostOf, registryRepoOf } from './credentials.js';
 
 // Talking to a container registry with a stored login, from the orchestrator:
 // testing a login before it is saved, and listing an image's tags with it.
@@ -29,6 +29,7 @@ export interface RegistryDeps {
 export type LoginTestResult = { result: 'ok' | 'unauthorized' | 'unreachable'; message: string };
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_TAGS = 100;
 
 /** Where a registry's API is: Docker Hub's is not at docker.io. */
 export function registryBaseUrl(host: string): string {
@@ -123,4 +124,54 @@ export async function testRegistryLogin(login: RegistryLogin, deps: RegistryDeps
   if (r.ok) return { result: 'ok', message: 'the registry accepted the login' };
   if (r.status === 401 || r.status === 403) return { result: 'unauthorized', message: 'the registry refused this username and password' };
   return { result: 'unreachable', message: `${login.host} answered ${r.status}` };
+}
+
+/** Newest-looking first: `latest` leads, then the rest in descending natural order. */
+export function orderTags(tags: string[]): string[] {
+  const unique = [...new Set(tags.filter((t) => typeof t === 'string' && /^[\w][\w.-]{0,127}$/.test(t)))];
+  const rest = unique.filter((t) => t !== 'latest').sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  return [...(unique.includes('latest') ? ['latest'] : []), ...rest].slice(0, MAX_TAGS);
+}
+
+export interface RegistryTagsAnswer {
+  reachable: boolean;
+  /** The registry refused the login (or wants one and none was given). */
+  unauthorized: boolean;
+  tags: string[];
+  message?: string;
+}
+
+/**
+ * An image's tags on its registry, asked with `login` (or none). Never throws:
+ * an answer that could not be had says so, rather than "no tags".
+ */
+export async function registryTags(image: string, login: RegistryLogin | null, deps: RegistryDeps = {}): Promise<RegistryTagsAnswer> {
+  const d = { fetch: deps.fetch ?? ((url: string, init?: RequestInit) => fetch(url, init)), timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS };
+  const repo = registryRepoOf(image);
+  if (!repo) return { reachable: true, unauthorized: false, tags: [], message: 'that is not an image name' };
+  const host = registryHostOf(image);
+  const url = `${registryBaseUrl(host)}/v2/${repo}/tags/list?n=1000`;
+  const ask = async (authorization?: string) => d.fetch(url, { headers: authorization ? { authorization } : {}, signal: AbortSignal.timeout(d.timeoutMs) });
+  try {
+    let r = await ask();
+    if (r.status === 401) {
+      const challenge = parseAuthChallenge(r.headers.get('www-authenticate'));
+      if (challenge?.scheme === 'bearer') {
+        const got = await bearerToken(challenge, login, challenge.scope ?? `repository:${repo}:pull`, d);
+        if (!('token' in got)) return { reachable: got.result !== 'unreachable', unauthorized: got.result === 'unauthorized', tags: [], message: got.message };
+        r = await ask(`Bearer ${got.token}`);
+      } else if (challenge?.scheme === 'basic' && login) {
+        r = await ask(basic(login));
+      }
+    }
+    if (r.status === 401 || r.status === 403 || r.status === 404) {
+      // A private repository a login cannot see answers 401 or 404 alike.
+      return { reachable: true, unauthorized: true, tags: [], message: login ? 'the login cannot see this image' : 'this image needs a login' };
+    }
+    if (!r.ok) return { reachable: false, unauthorized: false, tags: [], message: `${host} answered ${r.status}` };
+    const body = (await r.json().catch(() => ({}))) as { tags?: unknown };
+    return { reachable: true, unauthorized: false, tags: orderTags(Array.isArray(body.tags) ? (body.tags as string[]) : []) };
+  } catch (err) {
+    return { reachable: false, unauthorized: false, tags: [], message: `could not reach ${host}: ${reason(err)}` };
+  }
 }

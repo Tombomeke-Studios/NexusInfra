@@ -153,3 +153,49 @@ export function publicCredential(row: CredentialRecord, names: (userId: string |
 export function pickableCredential(row: CredentialRecord): { id: string; label: string; host: string } {
   return { id: row.id, label: row.label, host: row.host };
 }
+
+/**
+ * The registry an image is pulled from, by Docker's own rule: the first part of
+ * the name is a registry when there is more than one part and it has a dot, a
+ * port or is `localhost`; otherwise the image is on Docker Hub. So `nginx` and
+ * `grafana/grafana` are `docker.io`, `ghcr.io/me/app:1` is `ghcr.io`.
+ */
+export function registryHostOf(image: string): string {
+  const name = image.trim().toLowerCase().split('@')[0];
+  const slash = name.indexOf('/');
+  if (slash > 0) {
+    const first = name.slice(0, slash);
+    if (first.includes('.') || first.includes(':') || first === 'localhost') return normalizeRegistryHost(first) ?? first;
+  }
+  return DOCKER_HUB;
+}
+
+/**
+ * The repository path on its registry, without tag or digest: what a token is
+ * asked for and whose tags are listed. A one-part Docker Hub name is under
+ * `library/`, as Docker Hub keeps the official images.
+ */
+export function registryRepoOf(image: string): string | null {
+  const text = image.trim().toLowerCase().split('@')[0];
+  if (!text) return null;
+  const host = registryHostOf(text);
+  let path = text;
+  const slash = text.indexOf('/');
+  if (slash > 0) {
+    const first = text.slice(0, slash);
+    if (first.includes('.') || first.includes(':') || first === 'localhost') path = text.slice(slash + 1);
+  }
+  // A tag follows the last colon after the last slash.
+  const lastSlash = path.lastIndexOf('/');
+  const colon = path.indexOf(':', lastSlash + 1);
+  if (colon >= 0) path = path.slice(0, colon);
+  if (!path || !/^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/.test(path)) return null;
+  if (host === DOCKER_HUB && !path.includes('/')) path = `library/${path}`;
+  return path;
+}
+
+/** Whether a login may be used to pull `image`: it is a registry login for that image's host. */
+export function credentialFits(credential: Pick<CredentialRecord, 'kinds' | 'host'>, image: string): boolean {
+  return credential.kinds.includes('registry') && credential.host === registryHostOf(image);
+}
+

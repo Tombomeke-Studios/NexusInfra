@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseAuthChallenge, registryBaseUrl, testRegistryLogin, type RegistryFetch } from './registryAuth.js';
+import { orderTags, parseAuthChallenge, registryBaseUrl, registryTags, testRegistryLogin, type RegistryFetch } from './registryAuth.js';
 
 // A fake registry: no network. Fake credentials only.
 const LOGIN = { host: 'ghcr.io', username: 'bot', password: 'fake-token' };
@@ -71,5 +71,33 @@ describe('testRegistryLogin', () => {
   it('says so when the address is not a registry, or asks for no login', async () => {
     expect((await testRegistryLogin(LOGIN, { fetch: registry(() => new Response('', { status: 404 })).fetch })).message).toMatch(/is it a container registry/);
     expect((await testRegistryLogin(LOGIN, { fetch: registry(() => new Response('{}')).fetch })).result).toBe('ok');
+  });
+});
+
+describe('orderTags', () => {
+  it('puts latest first, then the newest-looking, and drops what is not a tag', () => {
+    expect(orderTags(['1.9', '1.10', 'latest', '1.2', 'bad tag', '1.10'])).toEqual(['latest', '1.10', '1.9', '1.2']);
+  });
+});
+
+describe('registryTags', () => {
+  it('lists the tags of a private image with the login, through the Bearer realm', async () => {
+    const r = registry((url, auth) => {
+      if (url.pathname === '/token') return auth === GOOD ? Response.json({ token: 't' }) : new Response('', { status: 401 });
+      if (auth === 'Bearer t') return Response.json({ tags: ['1', '2', 'latest'] });
+      return bearer();
+    });
+    expect(await registryTags('ghcr.io/me/app', LOGIN, { fetch: r.fetch })).toEqual({ reachable: true, unauthorized: false, tags: ['latest', '2', '1'] });
+    expect(r.calls[0].url).toBe('https://ghcr.io/v2/me/app/tags/list?n=1000');
+    expect(r.calls[1].url).toContain('scope=repository%3Ax%3Apull');
+  });
+
+  it('says when the login cannot see the image, and when the registry cannot be reached', async () => {
+    const refused = registry((url) => (url.pathname === '/token' ? Response.json({ token: 't' }) : url.pathname.endsWith('/tags/list') ? new Response('', { status: 404 }) : bearer()));
+    expect(await registryTags('ghcr.io/me/app', LOGIN, { fetch: refused.fetch })).toMatchObject({ unauthorized: true, tags: [] });
+    const down: RegistryFetch = async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    };
+    expect(await registryTags('ghcr.io/me/app', LOGIN, { fetch: down })).toMatchObject({ reachable: false, message: 'could not reach ghcr.io: ECONNREFUSED' });
   });
 });

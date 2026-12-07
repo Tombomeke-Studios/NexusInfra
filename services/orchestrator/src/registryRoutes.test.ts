@@ -15,11 +15,13 @@ describe('/registries', () => {
   let box: SecretBox;
   let tested: RegistryLogin[];
   let answer: LoginTestResult;
+  let tagAsks: { image: string; login: RegistryLogin }[];
 
   beforeEach(async () => {
     repo = new InMemoryRepository();
     box = new SecretBox(KEY);
     tested = [];
+    tagAsks = [];
     answer = { result: 'ok', message: 'the registry accepted the login' };
     await repo.createUser({ id: 'admin', email: 'admin@example.com', displayName: 'Admin', passwordHash: '!', platformRole: 'admin' });
   });
@@ -40,6 +42,10 @@ describe('/registries', () => {
         testLogin: async (login) => {
           tested.push(login);
           return answer;
+        },
+        listTags: async (image, login) => {
+          tagAsks.push({ image, login });
+          return { reachable: true, unauthorized: false, tags: ['latest', '1.0'] };
         },
       })
     );
@@ -143,11 +149,30 @@ describe('/registries', () => {
     expect(res.body.error).toMatch(/another SECRETS_KEY/);
   });
 
-  it('removes a login', async () => {
+  it('removes a login after listing who uses it; those servers keep running without it', async () => {
     const { body } = await add(appAs('admin'));
-    expect((await request(appAs('admin')).delete(`/registries/${body.credential.id}`)).status).toBe(204);
+    const id = body.credential.id;
+    const config = await repo.createServerConfig({ userId: 'admin', name: 'web', dockerImage: 'ghcr.io/me/app', registryCredentialId: id });
+    const d = await repo.createDeployment(config.id, null);
+    const list = await request(appAs('admin')).get('/registries');
+    expect(list.body.items[0].servers).toEqual([{ deploymentId: d.id, name: 'web' }]);
+
+    expect((await request(appAs('admin')).delete(`/registries/${id}`)).status).toBe(204);
     expect(await repo.listCredentials()).toEqual([]);
-    expect((await request(appAs('admin')).delete(`/registries/${body.credential.id}`)).status).toBe(404);
+    expect((await request(appAs('admin')).delete(`/registries/${id}`)).status).toBe(404);
+    expect((await repo.getDeployment(d.id))?.registryCredentialId).toBeNull();
+    expect((await repo.getDeployment(d.id))!.events.map((e) => e.message).join('\n')).toMatch(/login changed: GHCR \(ghcr.io\) was removed/);
+  });
+
+  it('lists an image\'s tags with a login that fits it, for holders of registries.use', async () => {
+    const { body } = await add(appAs('admin'));
+    const id = body.credential.id;
+    const res = await request(appAs('admin')).get(`/registries/${id}/tags`).query({ image: 'ghcr.io/me/app' });
+    expect(res.status).toBe(200);
+    expect(res.body.tags).toEqual(['latest', '1.0']);
+    expect(tagAsks).toEqual([{ image: 'ghcr.io/me/app', login: { host: 'ghcr.io', username: 'bot', password: 'fake-token' } }]);
+    expect((await request(appAs('admin')).get(`/registries/${id}/tags`).query({ image: 'nginx' })).status).toBe(400);
+    expect((await request(appAs('user')).get(`/registries/${id}/tags`).query({ image: 'ghcr.io/me/app' })).status).toBe(403);
   });
 });
 
