@@ -22,6 +22,7 @@ import { createImportRouter, importRoot } from './imports.js';
 import { createDataRouter } from './volumes.js';
 import { createDiskUsageCache, createDiskUsageRouter } from './diskUsage.js';
 import { createImageRouter } from './images.js';
+import { createPullRouter } from './pullRoutes.js';
 import { createMigrationRouter } from './migrateRoutes.js';
 import { createQueryRouter, resolveQueryHost } from './queryRoutes.js';
 import { attachTerminal, type TerminalSocket } from './terminal.js';
@@ -218,6 +219,8 @@ app.use(createDiskUsageRouter(createDiskUsageCache(() => runtime.systemDf())));
 
 // ── HTTP: is there a newer image for a server's tag (#239) ────────────────────
 app.use(createImageRouter(runtime));
+// Pulls with a registry login (private registries): the login in memory for one pull, never on disk or the broker.
+app.use(createPullRouter(runtime));
 
 // ── HTTP: moving a server between nodes (#234) — its volumes and backups ─────
 app.use(createMigrationRouter(runtime));

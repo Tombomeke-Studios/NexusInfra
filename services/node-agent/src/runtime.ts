@@ -93,6 +93,13 @@ export interface StartSpec {
  * interface so its command-handling logic is unit-testable with a fake, while
  * production uses DockerodeRuntime against the real Docker daemon.
  */
+/** A registry login for one pull, as Docker takes it (`X-Registry-Auth`). */
+export interface RegistryAuth {
+  username: string;
+  password: string;
+  serveraddress: string;
+}
+
 export interface ContainerRuntime {
   start(spec: StartSpec): Promise<string>; // resolves to the container id
   stop(containerId: string): Promise<void>;
@@ -131,10 +138,14 @@ export interface ContainerRuntime {
   watchContainers(onEvent: (event: ContainerEvent) => void): () => void;
   /** A container's state, or null when it no longer exists. */
   inspectContainer(containerId: string): Promise<{ running: boolean; exitCode: number; oomKilled: boolean } | null>;
-  /** Pull an image even when a copy exists — how a tag picks up a new version (#239). */
-  pullImage(image: string): Promise<{ imageId: string; digest: string | null }>;
-  /** What the registry, this node and a container each say an image is (#239). */
-  imageFacts(image: string, containerId?: string): Promise<ImageFacts>;
+  /**
+   * Pull an image even when a copy exists — how a tag picks up a new version (#239).
+   * `auth` is a registry login for this one pull (pullRoutes.ts): handed to Docker
+   * in memory, never written down or logged.
+   */
+  pullImage(image: string, auth?: RegistryAuth): Promise<{ imageId: string; digest: string | null }>;
+  /** What the registry, this node and a container each say an image is (#239); `auth` asks a private registry. */
+  imageFacts(image: string, containerId?: string, auth?: RegistryAuth): Promise<ImageFacts>;
   collectResources(): Promise<NodeResources>;
   /** Follow a container's logs, invoking `onLine` per line. Returns an unsubscribe. */
   logs(containerId: string, onLine: (line: string) => void): () => void;
@@ -1220,9 +1231,9 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
   // Pull the image if it isn't present locally, so start() doesn't fail on a
   // fresh host. No-op when the image already exists.
-  async pullImage(image: string): Promise<{ imageId: string; digest: string | null }> {
+  async pullImage(image: string, auth?: RegistryAuth): Promise<{ imageId: string; digest: string | null }> {
     await new Promise<void>((resolve, reject) => {
-      this.docker.pull(image, (err: unknown, stream: NodeJS.ReadableStream) => {
+      this.docker.pull(image, auth ? { authconfig: auth } : {}, (err: unknown, stream: NodeJS.ReadableStream) => {
         if (err) return reject(err as Error);
         this.docker.modem.followProgress(stream, (doneErr: unknown) => (doneErr ? reject(doneErr as Error) : resolve()));
       });
@@ -1231,7 +1242,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     return { imageId: info.Id, digest: (info.RepoDigests ?? []).map(digestOf).find(Boolean) ?? null };
   }
 
-  async imageFacts(image: string, containerId?: string): Promise<ImageFacts> {
+  async imageFacts(image: string, containerId?: string, auth?: RegistryAuth): Promise<ImageFacts> {
     let localImageId: string | null = null;
     let localRepoDigests: string[] = [];
     try {
@@ -1244,7 +1255,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
     let remoteDigest: string | null = null;
     try {
-      const dist = (await this.docker.getImage(image).distribution()) as { Descriptor?: { digest?: string } };
+      const dist = (await this.docker.getImage(image).distribution(auth ? { authconfig: auth } : {})) as { Descriptor?: { digest?: string } };
       remoteDigest = dist.Descriptor?.digest ?? null;
     } catch {
       // Registry unreachable, rate limited, or a private image without credentials:
