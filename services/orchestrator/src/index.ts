@@ -44,6 +44,8 @@ import { backfillPortAllocations } from './portAllocation.js';
 import { BackupPathMissingError, sweepRetention, takeBackup, type BackupDeps, type Snapshot } from './backups.js';
 import { fetchEntitlements } from './entitlements.js';
 import { createReconcileHandler } from './reconcile.js';
+import { secretsKeyProblem, secretsKeyState } from './secretBox.js';
+import { createRegistryRouter, rewrapCredentials } from './registryRoutes.js';
 
 // ── Orchestrator ────────────────────────────────────────────────────────────
 // Turns deployment requests into running containers. It keeps a node registry
@@ -120,6 +122,24 @@ async function agentUrlFor(nodeId: string | null): Promise<string> {
   if (!nodeId) return resolveAgentUrl(null, NODE_AGENT_URL);
   const node = (await repo.listNodes()).find((n) => n.id === nodeId);
   return resolveAgentUrl(node, NODE_AGENT_URL);
+}
+
+// Secrets the panel gives back later (secretBox.ts): registry logins, community
+// only. Without a valid SECRETS_KEY the feature is off and the System page says
+// why. After a rotation, logins still under SECRETS_KEY_PREVIOUS move to the new key.
+const registriesOn = !isHosted();
+const secrets = secretsKeyState(process.env);
+const secretBox = registriesOn && secrets.state === 'ok' ? secrets.box : null;
+if (registriesOn && secrets.state !== 'ok') console.warn(`[Orchestrator] ${secretsKeyProblem(secrets)}`);
+if (secrets.state === 'ok' && secrets.previousInvalid) console.warn('[Orchestrator] SECRETS_KEY_PREVIOUS is not a 32-byte key and is ignored');
+if (secretBox?.rotating) {
+  await rewrapCredentials(repo, secretBox).then(
+    ({ moved, unreadable }) => {
+      if (moved) console.log(`[Orchestrator] ${moved} registry login(s) sealed again with the new SECRETS_KEY; SECRETS_KEY_PREVIOUS can be removed`);
+      if (unreadable) console.warn(`[Orchestrator] ${unreadable} registry login(s) open with neither key and must be typed again`);
+    },
+    (err: unknown) => console.error('[Orchestrator] could not move registry logins to the new SECRETS_KEY:', err instanceof Error ? err.message : err)
+  );
 }
 
 const users = createUserService({ repo });
@@ -278,6 +298,8 @@ app.use(catchAsync(createTeamRouter({ repo })));
 app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
 // After the deployment router: its access guard answers for /deployments/:id first.
 if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync, hostPortsInUse: async (nodeId) => defaultHostPortsInUse(await agentUrlFor(nodeId)) })));
+// Private registry logins (registryRoutes.ts), community only.
+if (registriesOn) app.use(catchAsync(createRegistryRouter({ repo, box: secretBox, keyProblem: secrets.state === 'ok' ? null : secretsKeyProblem(secrets) })));
 // Authenticated billing proxy → Billing Bridge (hosted edition; injects the JWT user id).
 app.use(
   catchAsync(

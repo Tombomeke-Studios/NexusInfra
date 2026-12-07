@@ -413,6 +413,24 @@ else, and for an API token without the `admin` scope.
   the built-in `INTERNAL_API_TOKEN`, plaintext FinVault events) or a feature on that should not be
   (billing test tools). `variables` are **names**; no value is ever returned.
 
+### Private registry logins  *(`registries.manage` · community edition)*
+
+Panel-wide logins for private container registries, kept by administrators. **The password or token
+is write-only**: no answer ever contains it, only `hasSecret: true`. Off without a valid `SECRETS_KEY`
+(adding answers `503` with `code: "secrets_key_missing"`; the list says `available: false` and why). Not
+mounted in the hosted edition (`404`). Managing needs the `admin` scope on an API token.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /registries` | `registries.manage` or `registries.use` | `{ available, problem, items }`. Managers get each login whole (label, host, username, who added/changed it, last test and its result, last use); someone who may only attach logins gets `{ id, label, host }` |
+| `POST /registries` | `registries.manage` | `{ label?, host, username, secret }` → `201 { credential, test }`. The login is tested first (Registry v2 handshake from the orchestrator): a clear refusal is `400` and nothing is saved; a registry that cannot be reached is saved, and `test.result` is `unreachable` |
+| `PATCH /registries/:id` | `registries.manage` | Any of `label`, `host`, `username`, `secret` (blank keeps the stored one). A new host, username or secret is tested again, as on add |
+| `POST /registries/:id/test` | `registries.manage` | Tests the stored login and records the answer |
+| `DELETE /registries/:id` | `registries.manage` | `204` |
+
+`host` is stored normalized: no scheme or path, lower case, and every Docker Hub name is `docker.io`.
+A login sealed with a key this installation no longer has answers `409` — type its secret again.
+
 ### `GET /eggs`
 
 The catalogue the panel builds its form from: for each egg, the image, ports, data path and the

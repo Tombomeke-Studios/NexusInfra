@@ -4,6 +4,7 @@ import { requirePlatformPermission } from './auth.js';
 import { finvaultFromEnv } from './config.js';
 import { parseSftpPort } from './sftp.js';
 import { rememberDaysProblem, rememberDeviceDays } from './rememberDevice.js';
+import { secretsKeyProblem, secretsKeyState, SECRETS_KEY_PREVIOUS_VAR, SECRETS_KEY_VAR } from './secretBox.js';
 import type { NodeRecord } from './types.js';
 
 // The System page (#447): what each part of this installation runs, and which
@@ -51,6 +52,23 @@ const set = (env: Env, name: string) => Boolean(env[name]?.trim());
  * Warnings are features that are on in a way that is unsafe, or settings left
  * at an insecure default.
  */
+/**
+ * Private registry logins (community only): on with a usable SECRETS_KEY, a
+ * warning without one — the panel cannot store a login, so a private image
+ * cannot be pulled — and a warning mid-rotation, so the old key is not
+ * forgotten in the environment.
+ */
+export function registriesItem(env: Env): FeatureReport {
+  const state = secretsKeyState(env);
+  const base = { id: 'registries', label: 'Private registry logins', variables: [SECRETS_KEY_VAR, SECRETS_KEY_PREVIOUS_VAR] };
+  if (state.state !== 'ok') return { ...base, state: 'warning', summary: `Off: ${secretsKeyProblem(state)}` };
+  if (state.previousInvalid) return { ...base, state: 'warning', summary: 'On, but SECRETS_KEY_PREVIOUS is not a 32-byte key and is ignored; logins sealed with the old key cannot be opened.' };
+  if (state.box.rotating) {
+    return { ...base, state: 'warning', summary: 'On, mid-rotation: logins under the previous key are sealed again with SECRETS_KEY at start. Remove SECRETS_KEY_PREVIOUS once the orchestrator has restarted.' };
+  }
+  return { ...base, state: 'on', summary: 'Administrators can store registry logins (encrypted with SECRETS_KEY) and servers can pull private images with them.' };
+}
+
 export function featureChecklist(env: Env, hosted: boolean): FeatureReport[] {
   const mail = set(env, 'SMTP_URL');
   const panelUrl = set(env, 'PANEL_URL');
@@ -121,7 +139,10 @@ export function featureChecklist(env: Env, hosted: boolean): FeatureReport[] {
       variables: ['METRICS_TOKEN'],
     },
   ];
-  if (!hosted) return items;
+  if (!hosted) {
+    items.push(registriesItem(env));
+    return items;
+  }
 
   const finvault = finvaultFromEnv(env);
   const testTools = env.BILLING_TEST_TOOLS === 'true';

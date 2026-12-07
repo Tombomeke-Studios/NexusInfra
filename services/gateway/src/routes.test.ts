@@ -24,6 +24,7 @@ describe('matchRoute', () => {
     expect(matchRoute('/auth/login', routes)?.public).toBe(true);
     expect(matchRoute('/config', routes)?.public).toBe(true);
     // The agent link carries its own credential, checked by the orchestrator (#416).
+    expect(matchRoute('/registries/r1/test', routes)).toEqual({ target: 'http://orchestrator:9200', public: false, prefix: '/registries' });
     expect(matchRoute('/agent-link', routes)).toEqual({ target: 'http://orchestrator:9200', public: true, prefix: '/agent-link' });
   });
 

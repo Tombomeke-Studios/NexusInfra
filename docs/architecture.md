@@ -192,6 +192,13 @@ agent's import (a created-never-started container of the server's own image carr
 no helper image is needed), then the backup tars, then switches the record, then cleans the source.
 Start never moves a server by itself (#329) — it starts on the node that has the data.
 
+**Stored logins.** Logins the panel keeps for something outside it live in one store in the
+orchestrator's database — private container registries today; Git hosts and a DNS provider later share
+it, and one token may serve several purposes. They are panel-wide and kept by administrators; the
+password or token is sealed with `SECRETS_KEY` (see [security.md](security.md#stored-secrets-secrets_key))
+and never returned by the API. Each add or change is tested against the registry from the orchestrator
+first. The hosted edition does not offer them.
+
 **Game status (#382).** A running container says nothing about whether anybody can join, so the panel
 asks the game itself, in the game's own protocol: Minecraft Java's Server List Ping (TCP), Bedrock's
 RakNet unconnected ping (UDP) and Steam's A2S_INFO (UDP, answering the challenge Valve added in 2020).
