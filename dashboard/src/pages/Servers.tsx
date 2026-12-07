@@ -3,6 +3,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   getCurrentUser,
   listDeployments,
+  listGroups,
+  listNodes,
+  createGroup,
   stopDeployment,
   restartDeployment,
   startDeployment,
@@ -11,7 +14,11 @@ import {
   type BulkResult,
   type CurrentUser,
   type DeploymentView,
+  type NodeView,
+  type ServerGroup,
 } from '../api';
+import { ServerGroups } from '../components/ServerGroups';
+import { hasPermission } from '../platformAccess';
 import { StatusBadge } from '../components/StatusBadge';
 import { PlayerCount } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
@@ -62,6 +69,12 @@ export function Servers() {
   const offset = Number(params.get('offset') ?? 0) || 0;
 
   const [deployments, setDeployments] = useState<DeploymentView[] | null>(null);
+  // Container groups show as their own folded lines, and their servers inside
+  // them rather than in the tables — except while searching, which finds
+  // every server wherever it is.
+  const [groups, setGroups] = useState<ServerGroup[]>([]);
+  const [nodes, setNodes] = useState<NodeView[]>([]);
+  const [newGroup, setNewGroup] = useState<{ name: string; nodeId: string } | null>(null);
   const [total, setTotal] = useState(0);
   const [me, setMe] = useState<CurrentUser | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -78,9 +91,15 @@ export function Servers() {
     try {
       // A zero offset is the default; sending it would put `offset=0` on every
       // request and make "am I on the first page" a thing to parse rather than see.
-      const page = await listDeployments({ q, status, limit: PAGE_SIZE, offset: offset || undefined });
+      const searching = Boolean(q || status);
+      const [page, found] = await Promise.all([
+        listDeployments({ q, status, grouped: searching ? undefined : false, limit: PAGE_SIZE, offset: offset || undefined }),
+        // An orchestrator without groups answers 404: no groups, the list as before.
+        searching ? Promise.resolve([]) : listGroups().catch(() => []),
+      ]);
       setDeployments(page.items);
       setTotal(page.total);
+      setGroups(Array.isArray(found) ? found : []);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load deployments');
@@ -90,6 +109,9 @@ export function Servers() {
   useEffect(() => {
     void getCurrentUser()
       .then(setMe)
+      .catch(() => undefined);
+    void listNodes()
+      .then((n) => setNodes(Array.isArray(n) ? n : []))
       .catch(() => undefined);
     void load();
     const handle = setInterval(() => void load(), POLL_MS);
@@ -169,6 +191,8 @@ export function Servers() {
   };
 
   const filtering = Boolean(q || status);
+  // The tables leave out grouped servers when not searching; the count does not.
+  const serverCount = filtering ? total : total + groups.reduce((n, g) => n + g.members.length, 0);
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
 
@@ -198,6 +222,20 @@ export function Servers() {
   // misleading.
   const owned = useMemo(() => deployments?.filter((d) => !me || !d.userId || d.userId === me.id) ?? [], [deployments, me]);
   const shared = useMemo(() => deployments?.filter((d) => me && d.userId && d.userId !== me.id) ?? [], [deployments, me]);
+
+  const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name ?? id;
+
+  const submitGroup = async () => {
+    if (!newGroup) return;
+    try {
+      const made = await createGroup({ name: newGroup.name.trim(), nodeId: newGroup.nodeId });
+      toast(`Group ${made.name} created`, 'success');
+      setNewGroup(null);
+      navigate(`/groups/${made.id}`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not create the group', 'error');
+    }
+  };
 
   return (
     <div className="page page--full">
@@ -236,12 +274,47 @@ export function Servers() {
             Clear
           </button>
         )}
+        {hasPermission(me, 'servers.create') && !newGroup && (
+          <button className="btn btn--ghost btn--sm" data-ripple onClick={() => setNewGroup({ name: '', nodeId: nodes[0]?.id ?? '' })}>
+            New group
+          </button>
+        )}
         {deployments && (
           <span className="subtle" style={{ fontSize: '.82rem', marginLeft: 'auto' }}>
-            {total === 0 ? 'No matches' : `${total} server${total === 1 ? '' : 's'}${filtering ? ' matching' : ''}`}
+            {serverCount === 0 ? 'No matches' : `${serverCount} server${serverCount === 1 ? '' : 's'}${filtering ? ' matching' : ''}`}
           </span>
         )}
       </div>
+
+      {newGroup && (
+        <div
+          role="form"
+          aria-label="New group"
+          className="card inline-form"
+          style={{ padding: '10px 14px', marginBottom: 'var(--space-4)' }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && newGroup.name.trim() && newGroup.nodeId) void submitGroup();
+          }}
+        >
+          <input className="input" autoFocus aria-label="Group name" placeholder="Group name" value={newGroup.name} onChange={(e) => setNewGroup({ ...newGroup, name: e.target.value })} />
+          <select className="select" aria-label="Node" value={newGroup.nodeId} onChange={(e) => setNewGroup({ ...newGroup, nodeId: e.target.value })}>
+            {nodes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.name}
+              </option>
+            ))}
+          </select>
+          <span className="subtle" style={{ fontSize: '.82rem' }}>Every server in it runs on this node.</span>
+          <button className="btn btn--primary btn--sm" data-ripple disabled={!newGroup.name.trim() || !newGroup.nodeId} onClick={() => void submitGroup()}>
+            Create
+          </button>
+          <button className="btn btn--ghost btn--sm" onClick={() => setNewGroup(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {!filtering && <ServerGroups groups={groups} nodeName={nodeName} reload={() => void load()} />}
 
       {selected.size > 0 && (
         <div
@@ -300,7 +373,7 @@ export function Servers() {
         <div className="table-wrap">
           <Loading />
         </div>
-      ) : deployments.length === 0 ? (
+      ) : deployments.length === 0 && !filtering && groups.length > 0 ? null : deployments.length === 0 ? (
         <div className="table-wrap">
           <div className="empty">
             {filtering ? (

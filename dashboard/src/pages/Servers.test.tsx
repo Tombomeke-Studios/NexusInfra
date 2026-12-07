@@ -240,7 +240,8 @@ describe('Servers list at scale', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const lastQuery = () => new URLSearchParams(String(fetchMock.mock.calls.at(-1)?.[0]).split('?')[1] ?? '');
+  const lastQuery = () =>
+    new URLSearchParams(String(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/deployments')).at(-1)).split('?')[1] ?? '');
 
   it('renders one page, and says how many there are in total', async () => {
     render(<Servers />, { wrapper: MemoryRouter });
@@ -293,5 +294,86 @@ describe('Servers list at scale', () => {
 
     expect(await screen.findByText(/no servers match that search/i)).toBeInTheDocument();
     expect(screen.queryByText(/no deployments yet/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('Servers list with container groups', () => {
+  const fetchMock = vi.fn();
+  const member = (id: string, serviceName: string, status: string, extra = {}) => ({
+    id, name: `${serviceName}-server`, serviceName, startAfter: [], status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1', ...extra,
+  });
+  const group = {
+    id: 'g1', name: 'Fluxer', userId: 'u1', nodeId: 'n1', createdAt: '', status: 'partial', run: null,
+    allowed: { start: true, stop: true, restart: true, edit: true, delete: true },
+    members: [
+      member('m1', 'web', 'stopped', { startAfter: [{ service: 'db', condition: 'healthy' }], ports: { '8080': '80' } }),
+      member('m2', 'db', 'running', { health: 'healthy', hasHealthcheck: true }),
+    ],
+  };
+  const calls: string[] = [];
+
+  beforeEach(() => {
+    calls.length = 0;
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      calls.push(`${options?.method ?? 'GET'} ${url}`);
+      const body = url.includes('/me')
+        ? { ...ME, permissions: ['servers.create'] }
+        : url.includes('/nodes')
+          ? [{ id: 'n1', name: 'home-server' }]
+          : url.endsWith('/groups')
+            ? [group]
+            : url.includes('/groups/g1/')
+              ? { status: 'starting', groupId: 'g1' }
+              : { items: [deployments[1]], total: 1, limit: 25, offset: 0 };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('shows a group as one line, its servers inside it in start order, and the rest in the table', async () => {
+    renderServers();
+    expect(await screen.findByText('Fluxer')).toBeInTheDocument();
+    expect(screen.getByText('1/2 running')).toBeInTheDocument();
+    expect(await screen.findByText('home-server')).toBeInTheDocument();
+    expect(screen.getByText('3 servers')).toBeInTheDocument();
+    expect(calls.some((c) => c.includes('/deployments?') && c.includes('grouped=false'))).toBe(true);
+
+    const hosts = screen.getAllByTitle('Its hostname in the group').map((el) => el.textContent);
+    expect(hosts).toEqual(['db', 'web']);
+    expect(screen.getByText('8080→80')).toBeInTheDocument();
+    expect(screen.getByText('healthy')).toBeInTheDocument();
+    expect(screen.getByText('idle')).toBeInTheDocument();
+  });
+
+  it('starts and stops the whole group from its line', async () => {
+    renderServers();
+    await userEvent.click(await screen.findByRole('button', { name: 'Start group Fluxer' }));
+    expect(calls).toContain('POST /api/groups/g1/start');
+    await userEvent.click(screen.getByRole('button', { name: 'Stop group Fluxer' }));
+    expect(calls).toContain('POST /api/groups/g1/stop');
+  });
+
+  it('offers only what every member allows', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      const body = url.endsWith('/groups')
+        ? [{ ...group, allowed: { start: false, stop: false, restart: false, edit: false, delete: false } }]
+        : url.includes('/me') ? ME : url.includes('/nodes') ? [] : { items: [], total: 0, limit: 25, offset: 0 };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    renderServers();
+    await screen.findByText('Fluxer');
+    expect(screen.queryByRole('button', { name: /group Fluxer/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New group' })).not.toBeInTheDocument();
+  });
+
+  it('creates a group on a node', async () => {
+    renderServers();
+    await userEvent.click(await screen.findByRole('button', { name: 'New group' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Group name' }), 'Stack');
+    await screen.findByRole('option', { name: 'home-server' });
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    const post = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/groups') && (o as RequestInit | undefined)?.method === 'POST');
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ name: 'Stack', nodeId: 'n1' });
   });
 });
