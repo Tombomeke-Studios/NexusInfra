@@ -88,11 +88,6 @@ export interface StartSpec {
   stopTimeoutSec?: number;
 }
 
-/**
- * The container runtime the Node Agent drives. The agent depends only on this
- * interface so its command-handling logic is unit-testable with a fake, while
- * production uses DockerodeRuntime against the real Docker daemon.
- */
 /** A registry login for one pull, as Docker takes it (`X-Registry-Auth`). */
 export interface RegistryAuth {
   username: string;
@@ -100,6 +95,11 @@ export interface RegistryAuth {
   serveraddress: string;
 }
 
+/**
+ * The container runtime the Node Agent drives. The agent depends only on this
+ * interface so its command-handling logic is unit-testable with a fake, while
+ * production uses DockerodeRuntime against the real Docker daemon.
+ */
 export interface ContainerRuntime {
   start(spec: StartSpec): Promise<string>; // resolves to the container id
   stop(containerId: string): Promise<void>;
@@ -1233,8 +1233,8 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
   // fresh host. No-op when the image already exists.
   async pullImage(image: string, auth?: RegistryAuth): Promise<{ imageId: string; digest: string | null }> {
     await new Promise<void>((resolve, reject) => {
-      this.docker.pull(image, auth ? { authconfig: auth } : {}, (err: unknown, stream: NodeJS.ReadableStream) => {
-        if (err) return reject(err as Error);
+      this.docker.pull(image, auth ? { authconfig: auth } : {}, (err: unknown, stream?: NodeJS.ReadableStream) => {
+        if (err || !stream) return reject((err as Error) ?? new Error('the pull gave no progress stream'));
         this.docker.modem.followProgress(stream, (doneErr: unknown) => (doneErr ? reject(doneErr as Error) : resolve()));
       });
     });
