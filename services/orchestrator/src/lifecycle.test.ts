@@ -21,6 +21,29 @@ describe('createLifecycle', () => {
     lifecycle = createLifecycle(repo);
   });
 
+  it("records what the healthcheck says of the server's current container only, and forgets it when the container goes (container groups)", async () => {
+    const d = await seedDeployment(repo);
+    await lifecycle.handleReport(report({ type: 'server.started', payload: { deploymentId: d.id, containerId: 'c1', nodeId: 'node-local' } }));
+    await lifecycle.handleReport(report({ type: 'server.health', payload: { deploymentId: d.id, containerId: 'c1', health: 'healthy' } }));
+    expect((await repo.getDeployment(d.id))?.health).toBe('healthy');
+
+    // About an older container: history, not news.
+    await lifecycle.handleReport(report({ type: 'server.health', payload: { deploymentId: d.id, containerId: 'c0', health: 'unhealthy' } }));
+    expect((await repo.getDeployment(d.id))?.health).toBe('healthy');
+
+    await lifecycle.handleReport(report({ type: 'server.health', payload: { deploymentId: d.id, containerId: 'c1', health: 'unhealthy' } }));
+    const detail = await repo.getDeployment(d.id);
+    expect(detail?.health).toBe('unhealthy');
+    expect(detail?.events.at(-1)).toMatchObject({ event: 'health', message: 'healthcheck: unhealthy' });
+
+    // A new container has said nothing yet.
+    await lifecycle.handleReport(report({ type: 'server.started', payload: { deploymentId: d.id, containerId: 'c2', nodeId: 'node-local' } }));
+    expect((await repo.getDeployment(d.id))?.health).toBeNull();
+    await lifecycle.handleReport(report({ type: 'server.health', payload: { deploymentId: d.id, containerId: 'c2', health: 'healthy' } }));
+    await lifecycle.handleReport(report({ type: 'server.stopped', payload: { deploymentId: d.id, containerId: 'c2' } }));
+    expect((await repo.getDeployment(d.id))?.health).toBeNull();
+  });
+
   it('marks a deployment running on server.started', async () => {
     const d = await seedDeployment(repo);
     await lifecycle.handleReport(

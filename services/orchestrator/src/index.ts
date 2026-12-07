@@ -517,6 +517,7 @@ async function start() {
         'infra.server.started',
         'infra.server.stopped',
         'infra.server.crashed',
+        'infra.server.health',
         // Image updates (#239): what was pulled, or why it could not be.
         'infra.server.image-updated',
         'infra.server.update-failed',

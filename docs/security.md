@@ -480,6 +480,23 @@ nothing over the team itself. Two consequences fall out of the same distinction:
   installation means reaching the hosts, and there is no operation on a team that an admin cannot
   already perform on the servers it holds. A team is a private grouping of people, not infrastructure.
 
+### Container groups
+
+A group is a way to run servers together, not a way to share them, so it carries **no permissions of
+its own**. Acting on a group needs that server permission on **every** member — resolved per member by
+the guard's own `resolveAccess`, as the bulk route does — and seeing it needs `server.view` on every
+member; anything less answers **404**, so a group cannot be used to learn about a server you cannot
+see. Every member has the group's owner as its owner and only the owner adds new servers to it, so a
+group can never pull somebody else's server onto a network with yours. Sharing a whole group waits
+for teams v2.
+
+A member's **run options** (command, entrypoint, user, working directory, healthcheck) are a
+`server.edit` change. They grant nothing beyond the image itself — no privileges, capabilities,
+mounts or host networking — and they are checked twice, by the orchestrator and again by the agent
+before Docker sees them (shared `runOptions.ts`), since they arrive at the agent over the broker.
+The group network is a plain bridge per group, labelled with its group; the agent removes only a
+network that carries that label.
+
 ## Service-to-service auth (#169)
 
 The Node Agent's HTTP/WS surface drives Docker directly — `POST /exec/:id`, file writes, and a

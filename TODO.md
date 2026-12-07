@@ -501,11 +501,11 @@ Build in order: the scaffold and the client come first, everything else sits on 
 Shared group volumes and config files, and creating a group from a compose file, are later branches. Sharing a group waits for teams v2.
 
 - [x] Run options per server — command, entrypoint, user, working directory, healthcheck — checked by the orchestrator and again by the agent; the agent passes Docker's health events on as `server.health`
-- [ ] A group's members share one network on its node, each reachable by its service name; a running server joins it live
-- [ ] Groups in the API: create (`servers.create`), rename, add a new or existing server (same node, same owner), change a member's service name and start order, take one out — every group action needs that permission on every member; migration `20261208110000_add_container_groups`
-- [ ] A group lives on one node: moving one member is refused
-- [ ] Start a group in order (after its dependencies run, or are healthy; a cycle refused), stop it in reverse, restart = stop then start; a failed step stops the sequence and the group shows *partial*
-- [ ] Delete a group with its servers, or ungroup them (their group hostnames stop working)
+- [x] A group's members share one network on its node, each reachable by its service name; a running server joins it live
+- [x] Groups in the API: create (`servers.create`), rename, add a new or existing server (same node, same owner), change a member's service name and start order, take one out — every group action needs that permission on every member; migration `20261208110000_add_container_groups`
+- [x] A group lives on one node: moving one member is refused
+- [x] Start a group in order (after its dependencies run, or are healthy; a cycle refused), stop it in reverse, restart = stop then start; a failed step stops the sequence and the group shows *partial*
+- [x] Delete a group with its servers, or ungroup them (their group hostnames stop working)
 - [ ] The System page warns when a node's group, database and proxy networks near Docker's default address pools
 - [ ] Servers list: a group is one folded line with its running count and Start/Stop; open, one line per member (hostname, status, health, ports)
 - [ ] Group page: members and start order, delete or ungroup in a danger zone; a member's page says which group it is in

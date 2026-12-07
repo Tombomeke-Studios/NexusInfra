@@ -129,6 +129,13 @@ describe('moving a server between nodes (#234)', () => {
     expect(isMigrating(id)).toBe(false);
   });
 
+  it('refuses one member of a container group — a group lives on one node (container groups)', async () => {
+    const group = await repo.createGroup({ name: 'stack', userId: 'u', nodeId: 'node-a' });
+    await repo.updateDeploymentConfig(id, { groupId: group.id, serviceName: 'world' });
+    expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/container group/) });
+    expect(log).toEqual([]);
+  });
+
   it('refuses while the source node is offline — the data cannot be read from it', async () => {
     await repo.upsertNode({ id: 'node-a', lastHeartbeat: new Date(Date.now() - 60_000).toISOString() });
     expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/node-a is offline/) });

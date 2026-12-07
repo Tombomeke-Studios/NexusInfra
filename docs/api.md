@@ -752,6 +752,17 @@ image update's recreate, a move) and applies from the server's **next start**, l
 configuration. A server that writes data on the way out (a database, a game world, Fluxer at 130 s)
 can be killed mid-write by the default. `400` for anything else.
 
+`run` (create and edit): how the container runs beyond its image — `{ command?, entrypoint?, user?,
+workingDir?, healthcheck? }`. `command` and `entrypoint` are argument lists (at most 64, no NUL);
+`user` is a name or id, optionally with a group (`app`, `1000:1000`); `workingDir` an absolute
+directory; `healthcheck` is Docker's — `{ test: ["CMD", …] | ["CMD-SHELL", "<line>"] | ["NONE"],
+intervalSec?, timeoutSec?, retries?, startPeriodSec? }`. An empty or absent field leaves the image's
+own; an edit replaces `run` whole and applies from the next start. The agent checks it again before
+Docker sees it. A group member others wait on to be healthy keeps a healthcheck (`409`). The detail
+answers `run`, `health` (`starting`/`healthy`/`unhealthy`, or `null` with no healthcheck or nothing
+said since it started), `groupId`, `serviceName` and `startAfter`; the list carries `health`,
+`groupId` and `serviceName`.
+
 For a server built from an egg with a heap (#308), the heap is **re-derived from the memory limit on
 every write unless the request names one**. So raising the memory limit raises the heap with it,
 rather than being refused for a heap the person never chose — and an override has to be re-sent to
@@ -868,7 +879,8 @@ server untouched on its node (`migration-failed`). The target refuses to import 
 backup it already has, so two agents sharing one Docker daemon cannot lose the source.
 
 `400` unknown / same node or no `nodeId`; `409` running, already moving, target unhealthy or in
-maintenance, source node offline, or an imported directory (#268), which exists only on its node.
+maintenance, source node offline, an imported directory (#268), which exists only on its node, or a
+member of a container group — a group lives on one node; moving a whole group comes later.
 
 ### `GET /deployments/:id/logs`
 
@@ -1233,6 +1245,45 @@ The owning node is asked to remove the server's containers and **data volumes** 
 so an unreachable node does not strand the record. Each of its **backup archives** is removed from the
 node and the off-site store the same way (#390). An imported host directory (#268) is never removed.
 `204` on success, `404` if unknown.
+
+### Container groups
+
+Servers on one node that belong together: each member is reachable by the others under its
+**service name** (a DNS label, unique in the group) on the group's own network, the group starts in
+order and stops in reverse. A group has **no permissions of its own**: acting on it needs that server
+permission on **every** member (resolved per member, as `POST /deployments/bulk`); seeing it needs
+`server.view` on every member — otherwise it answers `404`, like a missing one. An empty group is seen
+and acted on by its owner and server administrators only. Every member has the group's owner as its
+owner and runs on the group's node. Sharing a group is not there yet.
+
+| Route | What | Needs |
+|---|---|---|
+| `GET /groups` · `GET /groups/:id` | `{ id, name, userId, nodeId, createdAt, status: 'empty'\|'running'\|'partial'\|'stopped', run, members: [{ id, name, serviceName, startAfter, status, health, hasHealthcheck, ports, nodeId }] }` — `run` is the group's current or last start/stop (`{ action, state: 'running'\|'done'\|'failed', step, error, startedAt, finishedAt }`, `null` since the orchestrator started) | `server.view` on every member |
+| `POST /groups` | `{ name, nodeId }` → `201`; the caller owns it | `servers.create` |
+| `PATCH /groups/:id` | `{ name }` | `server.edit` on every member |
+| `POST /groups/:id/members` | An existing server joins: `{ deploymentId, serviceName, startAfter? }` → `201`. Same owner and same node, or `409`; a running server joins the network at once (`note` says when its node could not be told — it joins on its next start) | `server.edit` on every member and on the server |
+| `PATCH /groups/:id/members/:deploymentId` | `{ serviceName?, startAfter? }` — a running member is renamed on the network at once; renaming one others wait for by name is `409` | `server.edit` on that member |
+| `DELETE /groups/:id/members/:deploymentId` | The member leaves and is a standalone server; its group hostname stops working | `server.edit` on that member |
+| `POST /groups/:id/start` · `/stop` · `/restart` | `202`; runs in the background (below) | `control.start` · `control.stop` · `control.restart` on every member |
+| `DELETE /groups/:id?servers=delete` | Delete every member as `DELETE /deployments/:id` does, then the group and its network; a member that cannot be deleted stops it there (`409` and its reason; the group keeps the rest) | `server.delete` on every member |
+| `DELETE /groups/:id?servers=ungroup` | The members become standalone servers, still running; the group and its network go | `server.edit` on every member |
+
+A new server goes straight into a group with `POST /deployments` and `{ groupId, serviceName,
+startAfter? }`: only the group's owner adds one, and it is placed on the group's node (`400` for
+another `nodeId`). It starts at once, like any new server.
+
+`startAfter` lists the members it starts after, by service name: `"db"` waits until `db` runs,
+`{ "service": "db", "condition": "healthy" }` until its healthcheck says healthy (`400` when `db` has
+none). A name no member has, itself, or a cycle is `400`.
+
+**Start** goes member by member in that order through the member's own start — credit, ports and home
+node are checked exactly as for its own button — and waits for each to run, or to be healthy where a
+later member asks for that, up to **120 s per step**. A member that fails to start, crashes, or is not
+ready in time **ends the sequence**: what started keeps running, the group reads `partial`, `run`
+says where and why, and that member's audit trail says `group-stopped`. **Stop** goes in reverse,
+each member given its own stop timeout; **restart** is a stop, then a start. One run per group at a
+time (`409`; deleting the group or taking a member out waits for it too). A member's own controls are
+untouched, and nothing one member does is passed on to the others.
 
 ### `GET /nodes`
 

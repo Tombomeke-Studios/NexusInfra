@@ -65,6 +65,11 @@ export async function planMigration(deps: MigrationDeps, deploymentId: string, t
   if (config.dataPath) {
     return { ok: false, status: 409, error: `this server runs on an imported directory (${config.dataPath}) that exists only on its node, and cannot be moved` };
   }
+  // A container group lives on one node (Liam, G1): one member alone on another
+  // node would lose its group's hostnames. Moving a whole group comes later.
+  if (config.groupId) {
+    return { ok: false, status: 409, error: "this server is in a container group, whose servers all run on one node — take it out of the group to move it" };
+  }
   // Its databases stay on its node and are reachable only on that node's network
   // (#490), so a moved server would start without them.
   if ((await repo.listDatabases(deploymentId)).length) {
