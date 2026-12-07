@@ -17,6 +17,9 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   RegisterNodeInput,
   SessionRecord,
   ApiTokenRecord,
+  CredentialRecord,
+  CreateCredentialInput,
+  UpdateCredentialInput,
   CreateApiTokenInput,
   CreateRememberedDeviceInput,
   RememberedDeviceRecord,
@@ -489,6 +492,59 @@ export class InMemoryRepository implements Repository {
   async touchApiToken(id: string, at: string): Promise<void> {
     const token = this.apiTokens.get(id);
     if (token) this.apiTokens.set(id, { ...token, lastUsedAt: at });
+  }
+
+  // ── Stored logins (credentials.ts) ────────────────────────────────────────
+  private credentials = new Map<string, CredentialRecord>();
+
+  async createCredential(input: CreateCredentialInput): Promise<CredentialRecord> {
+    const now = new Date().toISOString();
+    const row: CredentialRecord = {
+      ...input,
+      kinds: [...input.kinds],
+      updatedBy: null,
+      createdAt: now,
+      updatedAt: now,
+      lastTestedAt: null,
+      lastTestResult: null,
+      lastTestMessage: null,
+      lastUsedAt: null,
+    };
+    this.credentials.set(row.id, row);
+    return { ...row };
+  }
+
+  async listCredentials(): Promise<CredentialRecord[]> {
+    return [...this.credentials.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((c) => ({ ...c }));
+  }
+
+  async getCredential(id: string): Promise<CredentialRecord | null> {
+    const row = this.credentials.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null> {
+    const row = this.credentials.get(id);
+    if (!row) return null;
+    const { lastTest, ...fields } = patch;
+    const changed = Object.values(fields).some((v) => v !== undefined);
+    const next: CredentialRecord = {
+      ...row,
+      ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
+      ...(changed ? { updatedAt: new Date().toISOString() } : {}),
+      ...(lastTest ? { lastTestedAt: lastTest.at, lastTestResult: lastTest.result, lastTestMessage: lastTest.message } : {}),
+    };
+    this.credentials.set(id, next);
+    return { ...next };
+  }
+
+  async deleteCredential(id: string): Promise<void> {
+    this.credentials.delete(id);
+  }
+
+  async touchCredential(id: string, at: string): Promise<void> {
+    const row = this.credentials.get(id);
+    if (row) this.credentials.set(id, { ...row, lastUsedAt: at });
   }
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────

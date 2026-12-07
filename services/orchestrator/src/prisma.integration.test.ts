@@ -245,6 +245,22 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.listNotificationChannels([user.id]))[0].allowPrivate).toBe(false);
   });
 
+  it('keeps a stored login, its test result and use, and forgets it on delete', async () => {
+    const row = await repo.createCredential({ id: 'cred-1', label: 'GHCR', kinds: ['registry', 'git'], host: 'ghcr.io', username: 'bot', secret: 'sealed-fake', createdBy: 'u1' });
+    expect(row).toMatchObject({ kinds: ['registry', 'git'], updatedBy: null, lastTestResult: null, lastUsedAt: null });
+    const at = new Date().toISOString();
+    const tested = await repo.updateCredential('cred-1', { lastTest: { at, result: 'unauthorized', message: 'refused' } });
+    expect(tested).toMatchObject({ lastTestedAt: at, lastTestResult: 'unauthorized', lastTestMessage: 'refused', updatedAt: row.updatedAt });
+    const changed = await repo.updateCredential('cred-1', { label: 'GitHub', updatedBy: 'u2' });
+    expect(changed).toMatchObject({ label: 'GitHub', updatedBy: 'u2', host: 'ghcr.io' });
+    await repo.touchCredential('cred-1', at);
+    expect((await repo.getCredential('cred-1'))?.lastUsedAt).toBe(at);
+    expect((await repo.listCredentials()).map((c) => c.id)).toContain('cred-1');
+    expect(await repo.updateCredential('nope', { label: 'x' })).toBeNull();
+    await repo.deleteCredential('cred-1');
+    expect(await repo.getCredential('cred-1')).toBeNull();
+  });
+
   it('disables an account and enables it again', async () => {
     await repo.createUser({ id: 'u-off', email: 'off@example.com', displayName: 'off', passwordHash: '!', platformRole: 'user' });
     const at = new Date().toISOString();

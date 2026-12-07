@@ -8,6 +8,11 @@ import { PortConflictError } from './portPool.js';
 import { ProxyDomainTakenError, ROUTE_PROTOCOLS, type ProxyRouteRecord, type RouteProtocol } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
+  CreateCredentialInput,
+  CredentialKind,
+  CredentialRecord,
+  CredentialTestResult,
+  UpdateCredentialInput,
   DeploymentDetail,
   DeploymentRecord,
   DeploymentStatus,
@@ -213,6 +218,25 @@ function toRememberedDeviceRecord(d: {
     createdAt: d.createdAt.toISOString(),
     expiresAt: d.expiresAt.toISOString(),
     lastUsedAt: iso(d.lastUsedAt),
+  };
+}
+
+const CREDENTIAL_KINDS_STORED: readonly CredentialKind[] = ['registry', 'git', 'dns'];
+const TEST_RESULTS: readonly CredentialTestResult[] = ['ok', 'unauthorized', 'unreachable'];
+
+function toCredentialRecord(c: {
+  id: string; label: string; kinds: string; host: string; username: string; secret: string;
+  createdBy: string; updatedBy: string | null; createdAt: Date; updatedAt: Date;
+  lastTestedAt: Date | null; lastTestResult: string | null; lastTestMessage: string | null; lastUsedAt: Date | null;
+}): CredentialRecord {
+  return {
+    ...c,
+    kinds: c.kinds.split(',').filter((k): k is CredentialKind => (CREDENTIAL_KINDS_STORED as readonly string[]).includes(k)),
+    createdAt: c.createdAt.toISOString(),
+    updatedAt: c.updatedAt.toISOString(),
+    lastTestedAt: iso(c.lastTestedAt),
+    lastTestResult: (TEST_RESULTS as readonly string[]).includes(c.lastTestResult ?? '') ? (c.lastTestResult as CredentialTestResult) : null,
+    lastUsedAt: iso(c.lastUsedAt),
   };
 }
 
@@ -862,6 +886,42 @@ export class PrismaRepository implements Repository {
 
   async touchApiToken(id: string, at: string): Promise<void> {
     await this.client.apiToken.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
+  }
+
+  // ── Stored logins (credentials.ts) ────────────────────────────────────────
+  async createCredential(input: CreateCredentialInput): Promise<CredentialRecord> {
+    const row = await this.client.credential.create({
+      data: { ...input, kinds: input.kinds.join(',') },
+    });
+    return toCredentialRecord(row);
+  }
+
+  async listCredentials(): Promise<CredentialRecord[]> {
+    const rows = await this.client.credential.findMany({ orderBy: { createdAt: 'asc' } });
+    return rows.map(toCredentialRecord);
+  }
+
+  async getCredential(id: string): Promise<CredentialRecord | null> {
+    const row = await this.client.credential.findUnique({ where: { id } });
+    return row ? toCredentialRecord(row) : null;
+  }
+
+  async updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null> {
+    const { lastTest, kinds, ...fields } = patch;
+    const data: Record<string, unknown> = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    if (kinds !== undefined) data.kinds = kinds.join(',');
+    if (Object.keys(data).length) data.updatedAt = new Date();
+    if (lastTest) Object.assign(data, { lastTestedAt: new Date(lastTest.at), lastTestResult: lastTest.result, lastTestMessage: lastTest.message });
+    const { count } = await this.client.credential.updateMany({ where: { id }, data });
+    return count ? this.getCredential(id) : null;
+  }
+
+  async deleteCredential(id: string): Promise<void> {
+    await this.client.credential.deleteMany({ where: { id } });
+  }
+
+  async touchCredential(id: string, at: string): Promise<void> {
+    await this.client.credential.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
   }
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────

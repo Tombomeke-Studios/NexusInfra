@@ -13,6 +13,18 @@ describe('InMemoryRepository', () => {
     repo = new InMemoryRepository();
   });
 
+  it('keeps a stored login, moves updatedAt for changes but not for a test result', async () => {
+    const row = await repo.createCredential({ id: 'c1', label: 'GHCR', kinds: ['registry'], host: 'ghcr.io', username: 'bot', secret: 'sealed-fake', createdBy: 'u1' });
+    const tested = await repo.updateCredential('c1', { lastTest: { at: '2026-12-08T10:00:00.000Z', result: 'ok', message: null } });
+    expect(tested).toMatchObject({ lastTestResult: 'ok', lastTestedAt: '2026-12-08T10:00:00.000Z', updatedAt: row.updatedAt });
+    const changed = await repo.updateCredential('c1', { username: 'robot', updatedBy: 'u2' });
+    expect(changed).toMatchObject({ username: 'robot', updatedBy: 'u2', label: 'GHCR' });
+    await repo.touchCredential('c1', '2026-12-08T11:00:00.000Z');
+    expect((await repo.getCredential('c1'))?.lastUsedAt).toBe('2026-12-08T11:00:00.000Z');
+    await repo.deleteCredential('c1');
+    expect(await repo.listCredentials()).toEqual([]);
+  });
+
   it('upserts a node, preserving prior fields when omitted', async () => {
     await repo.upsertNode({
       id: 'node-1',

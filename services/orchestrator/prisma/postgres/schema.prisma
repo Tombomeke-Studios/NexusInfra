@@ -352,6 +352,33 @@ model ApiToken {
   @@index([userId])
 }
 
+// A login the panel holds for something outside it — today a private container
+// registry it pulls images from, later a Git host or a DNS provider. Panel-wide
+// and kept by administrators. `kinds` is a set (comma-separated) so one token
+// may serve several purposes. `secret` is sealed with SECRETS_KEY (secretBox.ts)
+// and is never returned by the API; who added and changed it, and when it was
+// last tested and used, are kept beside it.
+model Credential {
+  id              String    @id
+  label           String
+  kinds           String    @default("registry")
+  // The registry's host (and port), normalized: Docker Hub is always docker.io.
+  host            String
+  username        String
+  secret          String
+  createdBy       String
+  updatedBy       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now())
+  lastTestedAt    DateTime?
+  // ok, unauthorized or unreachable — what the last test said.
+  lastTestResult  String?
+  lastTestMessage String?
+  lastUsedAt      DateTime?
+
+  @@index([host])
+}
+
 // A browser that may skip the two-factor code for a while ("Remember this
 // device"). The browser keeps the secret; only its digest is stored. Ends at
 // expiresAt, fixed when it was ticked, and is forgotten by anything that says

@@ -598,6 +598,56 @@ export interface CreateRememberedDeviceInput {
   expiresAt: string;
 }
 
+/** What a stored login is for (credentials.ts). A set: one token may serve several. */
+export type CredentialKind = 'registry' | 'git' | 'dns';
+
+/** How the last test of a login went (registryAuth.ts). */
+export type CredentialTestResult = 'ok' | 'unauthorized' | 'unreachable';
+
+/**
+ * A login the panel holds for something outside it — a private registry today.
+ * `secret` is sealed (secretBox.ts) and never leaves the orchestrator: every
+ * answer goes through `publicCredential`.
+ */
+export interface CredentialRecord {
+  id: string;
+  label: string;
+  kinds: CredentialKind[];
+  /** Normalized registry host (and port); Docker Hub is `docker.io`. */
+  host: string;
+  username: string;
+  secret: string;
+  createdBy: string;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastTestedAt: string | null;
+  lastTestResult: CredentialTestResult | null;
+  lastTestMessage: string | null;
+  lastUsedAt: string | null;
+}
+
+export interface CreateCredentialInput {
+  /** Chosen by the caller: the sealed secret is bound to it. */
+  id: string;
+  label: string;
+  kinds: CredentialKind[];
+  host: string;
+  username: string;
+  secret: string;
+  createdBy: string;
+}
+
+export interface UpdateCredentialInput {
+  label?: string;
+  kinds?: CredentialKind[];
+  host?: string;
+  username?: string;
+  secret?: string;
+  updatedBy?: string;
+  lastTest?: { at: string; result: CredentialTestResult; message: string | null };
+}
+
 export interface CreateApiTokenInput {
   userId: string;
   name: string;
@@ -746,6 +796,17 @@ export interface Repository {
   /** Forget every device of an account — the code is asked again everywhere. */
   deleteRememberedDevicesForUser(userId: string): Promise<void>;
   touchRememberedDevice(id: string, at: string): Promise<void>;
+
+  // ── Stored logins (credentials.ts) — panel-wide, kept by administrators ────
+  createCredential(input: CreateCredentialInput): Promise<CredentialRecord>;
+  /** Every login, oldest first. */
+  listCredentials(): Promise<CredentialRecord[]>;
+  getCredential(id: string): Promise<CredentialRecord | null>;
+  /** Changes what is given; `updatedAt` moves on every change except a test result alone. */
+  updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null>;
+  deleteCredential(id: string): Promise<void>;
+  /** Record that a login was just used to pull. */
+  touchCredential(id: string, at: string): Promise<void>;
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
   /** Store (or clear) a TOTP secret and whether it has been confirmed. */
