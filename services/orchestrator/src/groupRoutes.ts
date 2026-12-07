@@ -65,8 +65,17 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     });
   const router = Router();
 
-  const view = (group: ServerGroupRecord, members: DeploymentDetail[]) => ({
+  /** What the caller may do to the group, so the panel offers only what will succeed. */
+  const allowedOn = async (principal: Principal, group: ServerGroupRecord, members: DeploymentDetail[]) => {
+    const roles = await Promise.all(members.map(async (m) => (await resolveAccess(repo, principal, m.id))?.role ?? null));
+    const all = (permission: Permission) =>
+      members.length ? roles.every((role) => can(role, permission)) : group.userId === principal.id || canOnPlatform(principal.platformRole, 'servers.all.manage');
+    return { start: all('control.start'), stop: all('control.stop'), restart: all('control.restart'), edit: all('server.edit'), delete: all('server.delete') };
+  };
+
+  const view = async (req: Request, group: ServerGroupRecord, members: DeploymentDetail[]) => ({
     ...group,
+    allowed: await allowedOn(principalOf(req), group, members),
     status: groupStatus(members),
     run: runner.stateOf(group.id),
     members: members
@@ -111,7 +120,7 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     const out = [];
     for (const group of await repo.listGroups()) {
       const members = await membersOf(repo, group.id);
-      if (await mayOnGroup(repo, principal, group, members, 'server.view')) out.push(view(group, members));
+      if (await mayOnGroup(repo, principal, group, members, 'server.view')) out.push(await view(req, group, members));
     }
     return res.json(out);
   });
@@ -122,13 +131,13 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     const nodeId = req.body?.nodeId;
     if (typeof nodeId !== 'string' || !(await repo.listNodes()).some((n) => n.id === nodeId)) return res.status(400).json({ error: 'nodeId must name a node' });
     const group = await repo.createGroup({ name: name.name, userId: principalOf(req).id, nodeId });
-    return res.status(201).json(view(group, []));
+    return res.status(201).json(await view(req, group, []));
   });
 
   router.get('/groups/:id', async (req: Request, res: Response) => {
     const found = await load(req);
     if (!found) return res.status(404).json({ error: 'group not found' });
-    return res.json(view(found.group, found.members));
+    return res.json(await view(req, found.group, found.members));
   });
 
   router.patch('/groups/:id', async (req: Request, res: Response) => {
@@ -138,7 +147,7 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     const name = parseGroupName(req.body?.name);
     if ('error' in name) return res.status(400).json({ error: name.error });
     const group = await repo.renameGroup(found.group.id, name.name);
-    return res.json(view(group ?? found.group, found.members));
+    return res.json(await view(req, group ?? found.group, found.members));
   });
 
   // An existing server joins (Liam, G7): same node and same owner, and it joins
@@ -172,7 +181,7 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     }
     await repo.appendDeploymentEvent(server.id, 'group', `joined group ${found.group.name} as ${service.serviceName}`);
     const note = await joinLive(server, found.group.id, service.serviceName);
-    return res.status(201).json({ ...view(found.group, await membersOf(repo, found.group.id)), ...(note ? { note } : {}) });
+    return res.status(201).json({ ...(await view(req, found.group, await membersOf(repo, found.group.id))), ...(note ? { note } : {}) });
   });
 
   // A member's own hostname and start order: that member's configuration.
@@ -212,7 +221,7 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     }
     const note = serviceName !== member.serviceName ? await joinLive(member, found.group.id, serviceName) : null;
     if (serviceName !== member.serviceName) await repo.appendDeploymentEvent(member.id, 'group', `now ${serviceName} in group ${found.group.name}`);
-    return res.json({ ...view(found.group, await membersOf(repo, found.group.id)), ...(note ? { note } : {}) });
+    return res.json({ ...(await view(req, found.group, await membersOf(repo, found.group.id))), ...(note ? { note } : {}) });
   });
 
   // One member leaves and becomes a standalone server; its group hostname stops working.
@@ -229,7 +238,7 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     if (member.status === 'running' && member.containerId) {
       await network.leave(await agentUrlFor(member.nodeId), found.group.id, member.containerId).catch(() => undefined);
     }
-    return res.json(view(found.group, await membersOf(repo, found.group.id)));
+    return res.json(await view(req, found.group, await membersOf(repo, found.group.id)));
   });
 
   for (const action of GROUP_ACTIONS) {

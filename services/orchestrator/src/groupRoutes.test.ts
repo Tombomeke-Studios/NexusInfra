@@ -177,6 +177,8 @@ describe('who sees and acts on a group', () => {
     await request(app(OPERATOR)).patch(`/groups/${groupId}`).send({ name: 'mine' }).expect(403);
     await request(app(OPERATOR)).delete(`/groups/${groupId}`).expect(403);
     await request(app(OBSERVER)).post(`/groups/${groupId}/start`).expect(403);
+    expect((await request(app(OPERATOR)).get(`/groups/${groupId}`)).body.allowed).toEqual({ start: true, stop: true, restart: true, edit: false, delete: false });
+    expect((await request(app()).get(`/groups/${groupId}`)).body.allowed).toEqual({ start: true, stop: true, restart: true, edit: true, delete: true });
     expect((await request(app()).patch(`/groups/${groupId}`).send({ name: 'renamed' }).expect(200)).body.name).toBe('renamed');
   });
 });
