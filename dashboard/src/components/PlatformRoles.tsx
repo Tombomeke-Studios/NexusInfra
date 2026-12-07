@@ -5,7 +5,7 @@ import { useToast } from './Toast';
 import { useDialog } from './Dialog';
 import { InfoHint } from './InfoHint';
 import { DangerZone } from './DangerZone';
-import { USER_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices } from '../rolesView';
+import { USER_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices, selectAllToggle } from '../rolesView';
 
 // The Roles list on the Accounts page: one line per platform role — name, how
 // many permissions, how many accounts — folded open to its permissions,
@@ -227,23 +227,41 @@ function PermissionPicker({
   idPrefix: string;
 }) {
   const toggle = (p: PlatformPermission, on: boolean) => onChange(on ? catalog.map((c) => c.id).filter((id) => id === p || picked.includes(id)) : picked.filter((x) => x !== p));
+  // A small text button: tick every box it may, or clear them — the greyed ones stay as they are.
+  const allButton = (within: PermissionInfo[], what: string) => {
+    const all = selectAllToggle(catalog, within, picked, lockOf);
+    return (
+      all && (
+        <button type="button" className="link-button role-perms__all" aria-label={`${all.label}: ${what}`} onClick={() => onChange(all.next)}>
+          {all.label}
+        </button>
+      )
+    );
+  };
+  const everything = allButton(catalog, 'every permission');
   return (
-    <div className="role-perms">
-      {groupPermissions(catalog).map((g) => (
-        <fieldset key={g.group} className="role-perms__group">
-          <legend>{g.label}</legend>
-          {g.permissions.map((p) => {
-            const lock = lockOf(p.id);
-            const id = `${idPrefix}-${p.id}`;
-            return (
-              <label key={p.id} htmlFor={id} className={`role-perm${lock ? ' role-perm--locked' : ''}`} title={lock ?? p.id}>
-                <input id={id} type="checkbox" checked={picked.includes(p.id)} disabled={Boolean(lock)} onChange={(e) => toggle(p.id, e.target.checked)} />
-                {p.label}
-              </label>
-            );
-          })}
-        </fieldset>
-      ))}
-    </div>
+    <>
+      {everything && <div className="role-perms__all-line">{everything}</div>}
+      <div className="role-perms">
+        {groupPermissions(catalog).map((g) => (
+          <fieldset key={g.group} className="role-perms__group">
+            <legend>
+              {g.label}
+              {allButton(g.permissions, g.label)}
+            </legend>
+            {g.permissions.map((p) => {
+              const lock = lockOf(p.id);
+              const id = `${idPrefix}-${p.id}`;
+              return (
+                <label key={p.id} htmlFor={id} className={`role-perm${lock ? ' role-perm--locked' : ''}`} title={lock ?? p.id}>
+                  <input id={id} type="checkbox" checked={picked.includes(p.id)} disabled={Boolean(lock)} onChange={(e) => toggle(p.id, e.target.checked)} />
+                  {p.label}
+                </label>
+              );
+            })}
+          </fieldset>
+        ))}
+      </div>
+    </>
   );
 }

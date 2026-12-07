@@ -456,6 +456,7 @@ Platform roles only; team roles come with teams v2. Server roles stay fixed, and
 - [x] One table for every platform role (slug, name, permissions; the four built-ins seeded), read into the process's role table at start, after every change and once a minute (`loadRoleTable`) — migration `20261207150000_add_platform_roles`
 - [x] Create, edit and delete roles (`/roles`): owner and admin locked, observer and user editable but never deleted, only permissions you hold, on hosted the user role never gets `accounts.*`, `roles.manage` or `billing.admin`; deleting a role in use moves its accounts to a role you pick (user by default) — `orchestrator/src/platformRoles.ts`, `roleRoutes.ts`
 - [x] Accounts page: a Roles list, one line per role (name, permissions, accounts), edited in a fold with the permissions grouped and the ones you do not hold greyed out, a warning when editing User, delete in a danger zone with the replacement picker; the account role dropdown lists custom roles — `dashboard/src/components/PlatformRoles.tsx`, `rolesView.ts`, `pages/Users.tsx`
+- [x] Role editor: *Select all* / *Clear all* for the whole list and per permission group, ticking only what the editor may give (never a greyed-out box: one you do not hold, or one the role can never get) — `dashboard/src/rolesView.ts` (`selectAllToggle`), `components/PlatformRoles.tsx`
 
 ## Done
 

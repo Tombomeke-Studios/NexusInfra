@@ -2132,6 +2132,22 @@ summary.domain-group__head::before {
   opacity: 0.55;
   cursor: default;
 }
+/* Select all / Clear all: small text buttons, one for the whole list above
+   it and one on each group's heading line. */
+.role-perms__all-line {
+  margin-bottom: 4px;
+  font-size: 0.8rem;
+}
+.role-perms__all {
+  margin-left: 8px;
+  font-size: 0.78rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.role-perms__all-line .role-perms__all {
+  margin-left: 0;
+}
 
 /* Proxy tab nodes (Proxy.tsx ProxyNode): one line per node — name, role,
    address, status — in the domain groups' look; open, its settings. */

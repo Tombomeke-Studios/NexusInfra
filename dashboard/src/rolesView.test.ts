@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { PermissionInfo, PlatformRoleInfo } from './api';
-import { accountCount, canOwnServers, groupPermissions, permissionCount, permissionLock, replacementChoices, roleName } from './rolesView';
+import type { PlatformPermission } from './platformAccess';
+import { accountCount, canOwnServers, groupPermissions, permissionCount, permissionLock, replacementChoices, roleName, selectAllToggle } from './rolesView';
 
 const role = (slug: string, permissions: PlatformRoleInfo['permissions'], extra: Partial<PlatformRoleInfo> = {}): PlatformRoleInfo => ({
   slug,
@@ -63,6 +64,28 @@ describe('rolesView', () => {
     expect(permissionLock(role('user', [], { forbidden: ['billing.admin'] }), 'billing.admin', ['billing.admin'])).toMatch(/Every new account/);
     expect(permissionLock(null, 'nodes.manage', ['nodes.view'])).toMatch(/hold yourself/);
     expect(permissionLock(null, 'nodes.view', ['nodes.view'])).toBeNull();
+  });
+
+  it('selects all, or clears all, of only the boxes that may be ticked', () => {
+    const catalog: PermissionInfo[] = [
+      { id: 'servers.create', group: 'servers', label: 'Create servers' },
+      { id: 'nodes.view', group: 'nodes', label: 'See nodes' },
+      { id: 'nodes.manage', group: 'nodes', label: 'Manage nodes' },
+      { id: 'billing.admin', group: 'other', label: 'Billing' },
+    ];
+    // You hold everything but nodes.manage; the role can never get billing.admin.
+    const user = role('user', [], { forbidden: ['billing.admin'] });
+    const lockOf = (p: PlatformPermission) => permissionLock(user, p, ['servers.create', 'nodes.view', 'billing.admin']);
+    expect(selectAllToggle(catalog, catalog, ['nodes.view'], lockOf)).toEqual({ label: 'Select all', next: ['servers.create', 'nodes.view'] });
+    expect(selectAllToggle(catalog, catalog, ['servers.create', 'nodes.view'], lockOf)).toEqual({ label: 'Clear all', next: [] });
+    // A greyed box that is ticked stays ticked: it is not yours to take away.
+    expect(selectAllToggle(catalog, catalog, ['servers.create', 'nodes.view', 'nodes.manage'], lockOf)).toEqual({ label: 'Clear all', next: ['nodes.manage'] });
+    // One group: only its own boxes change, in the catalogue's order.
+    const nodes = catalog.filter((p) => p.group === 'nodes');
+    expect(selectAllToggle(catalog, nodes, ['servers.create'], lockOf)).toEqual({ label: 'Select all', next: ['servers.create', 'nodes.view'] });
+    // Nothing it may tick: no button.
+    expect(selectAllToggle(catalog, catalog.slice(3), [], lockOf)).toBeNull();
+    expect(selectAllToggle(catalog, catalog, [], (p) => permissionLock(role('x', [], { editable: false }), p, ['nodes.view']))).toBeNull();
   });
 
   it('offers as replacements only other roles below admin that you hold all of', () => {

@@ -330,6 +330,23 @@ describe('Users — roles', () => {
     expect(within(screen.getByTestId('role-user')).getByLabelText('Billing administration')).toBeDisabled();
   });
 
+  it('selects all the boxes it may tick, skipping greyed ones, and clears a group', async () => {
+    answer(ADMIN, { ...ROLES, roles: ROLES.roles.map((r) => (r.slug === 'user' ? { ...r, forbidden: ['billing.admin'] } : r)) });
+    renderUsers();
+    const user = within(await screen.findByTestId('role-user'));
+    await userEvent.click(user.getByRole('button', { name: 'Select all: every permission' }));
+    expect(user.getByLabelText('See nodes whole')).toBeChecked();
+    expect(user.getByLabelText('Billing administration')).not.toBeChecked();
+    expect(user.getByRole('button', { name: 'Clear all: every permission' })).toBeInTheDocument();
+    await userEvent.click(user.getByRole('button', { name: 'Clear all: Servers' }));
+    expect(user.getByLabelText('Create servers of their own')).not.toBeChecked();
+    // The Other group's only box can never be ticked here: no button for it.
+    expect(user.queryByRole('button', { name: /: Other$/ })).not.toBeInTheDocument();
+    await userEvent.click(user.getByRole('button', { name: 'Save' }));
+    const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles/user') && o?.method === 'PATCH');
+    expect(JSON.parse(call![1].body as string)).toEqual({ permissions: ['nodes.view', 'accounts.view'] });
+  });
+
   it('creates a role from a name and the permissions ticked', async () => {
     renderUsers();
     await screen.findByTestId('role-support');

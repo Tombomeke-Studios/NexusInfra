@@ -55,6 +55,26 @@ export function permissionLock(role: Pick<PlatformRoleInfo, 'editable' | 'forbid
   return null;
 }
 
+/**
+ * "Select all" / "Clear all" over some of the permissions — the whole list or
+ * one group (Liam: tick everything, then untick what the role should not get).
+ * It only touches the boxes that may be ticked: one greyed out (not yours to
+ * give, or never for this role) stays as it is. Clears when every box it may
+ * tick is ticked, else ticks them all. Null when there is nothing it may tick.
+ * `next` keeps the catalogue's order.
+ */
+export function selectAllToggle(
+  catalog: readonly PermissionInfo[],
+  within: readonly PermissionInfo[],
+  picked: readonly PlatformPermission[],
+  lockOf: (p: PlatformPermission) => string | null
+): { label: 'Select all' | 'Clear all'; next: PlatformPermission[] } | null {
+  const free = within.map((p) => p.id).filter((p) => !lockOf(p));
+  if (!free.length) return null;
+  if (free.every((p) => picked.includes(p))) return { label: 'Clear all', next: picked.filter((p) => !free.includes(p)) };
+  return { label: 'Select all', next: catalog.map((c) => c.id).filter((p) => picked.includes(p) || free.includes(p)) };
+}
+
 /** The roles a deleted role's accounts may move to: another one below admin that you hold all of. */
 export function replacementChoices(roles: readonly PlatformRoleInfo[], slug: string, mine: readonly PlatformPermission[]): PlatformRoleInfo[] {
   return roles.filter((r) => r.slug !== slug && !r.locked && r.permissions.every((p) => mine.includes(p)));
