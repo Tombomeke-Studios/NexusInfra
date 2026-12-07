@@ -1,0 +1,183 @@
+import type { GroupMember, GroupRunState, HealthStatus, Healthcheck, RunOptions, ServerGroup, StartAfterEntry } from './api';
+
+// Container groups' wording and small forms, pure (components/ServerGroups.tsx,
+// pages/GroupDetail.tsx, the run options card on a server's Settings).
+
+/** "3/4 running" — pending counts as not yet. */
+export function runningCount(group: Pick<ServerGroup, 'members'>): string {
+  const up = group.members.filter((m) => m.status === 'running').length;
+  return `${up}/${group.members.length} running`;
+}
+
+/** The members in the order a group start takes them: after what they wait for, the rest by name. */
+export function inStartOrder(members: GroupMember[]): GroupMember[] {
+  const byName = new Map(members.filter((m) => m.serviceName).map((m) => [m.serviceName as string, m.id]));
+  const label = (m: GroupMember) => m.serviceName ?? m.name;
+  const rest = [...members].sort((a, b) => label(a).localeCompare(label(b)));
+  const done = new Set<string>();
+  const out: GroupMember[] = [];
+  while (rest.length) {
+    const i = rest.findIndex((m) => m.startAfter.every((e) => { const id = byName.get(e.service); return !id || id === m.id || done.has(id); }));
+    // A cycle (the API refuses to start one): the rest by name, so the list still shows everyone.
+    const [next] = rest.splice(i === -1 ? 0 : i, 1);
+    done.add(next.id);
+    out.push(next);
+  }
+  return out;
+}
+
+/** `db:healthy, cache` — how a start order is shown and typed. */
+export function formatStartAfter(entries: StartAfterEntry[]): string {
+  return entries.map((e) => (e.condition === 'healthy' ? `${e.service}:healthy` : e.service)).join(', ');
+}
+
+/** Reads `db:healthy, cache` back; the API checks the names. */
+export function parseStartAfterText(text: string): { entries: StartAfterEntry[] } | { error: string } {
+  const entries: StartAfterEntry[] = [];
+  for (const part of text.split(/[,\s]+/).filter(Boolean)) {
+    const [service, condition = 'started', extra] = part.split(':');
+    if (extra !== undefined || !service || (condition !== 'started' && condition !== 'healthy')) {
+      return { error: `"${part}" is not a service name, or a name followed by :healthy` };
+    }
+    if (!entries.some((e) => e.service === service)) entries.push({ service, condition });
+  }
+  return { entries };
+}
+
+/** Host → container ports, compact: `8080→80, 25565→25565/udp`. */
+export function portsLabel(ports: Record<string, string> | undefined): string {
+  const entries = Object.entries(ports ?? {});
+  return entries.length ? entries.map(([host, container]) => (host === container ? host : `${host}→${container}`)).join(', ') : '';
+}
+
+export function healthLabel(health: HealthStatus | null | undefined): string {
+  return health ?? '';
+}
+
+/** What the last group run did, in one line; null when there is nothing to say. */
+export function runLine(run: GroupRunState | null): string | null {
+  if (!run) return null;
+  const verb = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' }[run.action];
+  if (run.state === 'running') return run.step ? `${verb}: ${run.step}…` : `${verb}…`;
+  if (run.state === 'failed') return `${verb.replace(/ing$/, '')} stopped: ${run.error ?? 'failed'}`;
+  return null;
+}
+
+/** A member's hostname rule, as the API has it. */
+export const SERVICE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** A suggested hostname from a server's name: `My Postgres DB` → `my-postgres-db`. */
+export function suggestServiceName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63)
+    .replace(/-+$/, '');
+}
+
+/**
+ * Split a command line into arguments: spaces separate, quotes keep together,
+ * a backslash escapes the next character.
+ */
+export function splitArgs(text: string): string[] | { error: string } {
+  const out: string[] = [];
+  let current = '';
+  let has = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (c === '\\' && quote === '"' && i + 1 < text.length) current += text[++i];
+      else current += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      has = true;
+    } else if (c === '\\' && i + 1 < text.length) {
+      current += text[++i];
+      has = true;
+    } else if (/\s/.test(c)) {
+      if (has) out.push(current);
+      current = '';
+      has = false;
+    } else {
+      current += c;
+      has = true;
+    }
+  }
+  if (quote) return { error: 'a quote is not closed' };
+  if (has) out.push(current);
+  return out;
+}
+
+/** The other way round, quoting what needs it. */
+export function joinArgs(args: string[] | undefined): string {
+  return (args ?? []).map((a) => (a === '' || /[\s"'\\]/.test(a) ? `'${a.replace(/'/g, `'"'"'`)}'` : a)).join(' ');
+}
+
+/** The run options card's fields, as text. */
+export interface RunForm {
+  command: string;
+  entrypoint: string;
+  user: string;
+  workingDir: string;
+  /** The healthcheck command, run by a shell in the container; empty for none. */
+  health: string;
+  intervalSec: string;
+  timeoutSec: string;
+  retries: string;
+  startPeriodSec: string;
+}
+
+/** How a healthcheck test is shown: a shell command, or the CMD form's arguments. */
+export function healthText(check: Healthcheck | undefined): string {
+  if (!check || check.test[0] === 'NONE') return '';
+  return check.test[0] === 'CMD-SHELL' ? check.test.slice(1).join(' ') : joinArgs(check.test.slice(1));
+}
+
+export function runFormOf(run: RunOptions | undefined): RunForm {
+  const h = run?.healthcheck;
+  const n = (v: number | undefined) => (v === undefined ? '' : String(v));
+  return {
+    command: joinArgs(run?.command),
+    entrypoint: joinArgs(run?.entrypoint),
+    user: run?.user ?? '',
+    workingDir: run?.workingDir ?? '',
+    health: healthText(h),
+    intervalSec: n(h?.intervalSec),
+    timeoutSec: n(h?.timeoutSec),
+    retries: n(h?.retries),
+    startPeriodSec: n(h?.startPeriodSec),
+  };
+}
+
+/**
+ * The form back into run options. An unchanged healthcheck command keeps its
+ * stored form; a typed one runs through the container's shell (`CMD-SHELL`).
+ * Numbers and the rest are checked by the API.
+ */
+export function runOptionsOf(form: RunForm, before: RunOptions | undefined): RunOptions | { error: string } {
+  const out: RunOptions = {};
+  for (const key of ['command', 'entrypoint'] as const) {
+    if (!form[key].trim()) continue;
+    const args = splitArgs(form[key]);
+    if (!Array.isArray(args)) return { error: `${key}: ${args.error}` };
+    out[key] = args;
+  }
+  if (form.user.trim()) out.user = form.user.trim();
+  if (form.workingDir.trim()) out.workingDir = form.workingDir.trim();
+  if (form.health.trim()) {
+    const kept = before?.healthcheck && healthText(before.healthcheck) === form.health ? before.healthcheck.test : null;
+    const check: Healthcheck = { test: kept ?? ['CMD-SHELL', form.health.trim()] };
+    for (const key of ['intervalSec', 'timeoutSec', 'retries', 'startPeriodSec'] as const) {
+      const raw = form[key].trim();
+      if (!raw) continue;
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < 0) return { error: `${key} must be a whole number` };
+      check[key] = value;
+    }
+    out.healthcheck = check;
+  }
+  return out;
+}

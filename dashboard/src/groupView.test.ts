@@ -1,0 +1,66 @@
+import { describe, it, expect } from 'vitest';
+import type { GroupMember } from './api';
+import { formatStartAfter, inStartOrder, joinArgs, parseStartAfterText, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
+
+const member = (id: string, serviceName: string, startAfter: GroupMember['startAfter'] = [], status: GroupMember['status'] = 'stopped'): GroupMember => ({
+  id, name: id, serviceName, startAfter, status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1',
+});
+
+describe('group wording', () => {
+  it('counts what runs', () => {
+    expect(runningCount({ members: [member('a', 'a', [], 'running'), member('b', 'b', [], 'pending'), member('c', 'c')] })).toBe('1/3 running');
+  });
+
+  it('lists members in start order, the rest by name, and survives a cycle', () => {
+    const ordered = inStartOrder([member('w', 'web', [{ service: 'db', condition: 'healthy' }]), member('d', 'db'), member('c', 'cache')]);
+    expect(ordered.map((m) => m.serviceName)).toEqual(['cache', 'db', 'web']);
+    const cycle = inStartOrder([member('a', 'a', [{ service: 'b', condition: 'started' }]), member('b', 'b', [{ service: 'a', condition: 'started' }])]);
+    expect(cycle).toHaveLength(2);
+  });
+
+  it('shows and reads a start order as text', () => {
+    expect(formatStartAfter([{ service: 'db', condition: 'healthy' }, { service: 'cache', condition: 'started' }])).toBe('db:healthy, cache');
+    expect(parseStartAfterText(' db:healthy, cache  cache')).toEqual({ entries: [{ service: 'db', condition: 'healthy' }, { service: 'cache', condition: 'started' }] });
+    expect(parseStartAfterText('db:ready')).toHaveProperty('error');
+    expect(parseStartAfterText('')).toEqual({ entries: [] });
+  });
+
+  it('writes ports compactly', () => {
+    expect(portsLabel({ '8080': '80', '25565': '25565' })).toBe('8080→80, 25565');
+    expect(portsLabel(undefined)).toBe('');
+  });
+
+  it('says what a run is doing, or why it stopped', () => {
+    const base = { startedAt: '', finishedAt: null, error: null, step: null };
+    expect(runLine(null)).toBeNull();
+    expect(runLine({ ...base, action: 'start', state: 'running', step: 'db' })).toBe('Starting: db…');
+    expect(runLine({ ...base, action: 'start', state: 'failed', error: 'db was not healthy within 120 s' })).toBe('Start stopped: db was not healthy within 120 s');
+    expect(runLine({ ...base, action: 'stop', state: 'done' })).toBeNull();
+  });
+
+  it('suggests a hostname from a name', () => {
+    expect(suggestServiceName('My Postgres DB!')).toBe('my-postgres-db');
+    expect(suggestServiceName('--x--')).toBe('x');
+  });
+});
+
+describe('run options form', () => {
+  it('splits and joins arguments with quotes', () => {
+    expect(splitArgs(`node server.js --name "my app" 'a b' x\\ y ""`)).toEqual(['node', 'server.js', '--name', 'my app', 'a b', 'x y', '']);
+    expect(splitArgs('"open')).toHaveProperty('error');
+    const args = ['sh', '-c', "echo 'hi' there", ''];
+    expect(splitArgs(joinArgs(args))).toEqual(args);
+  });
+
+  it('round-trips run options, keeping an unchanged healthcheck as stored', () => {
+    const run = { command: ['--port', '80'], user: '1000:1000', workingDir: '/app', healthcheck: { test: ['CMD', 'pg_isready', '-U', 'app'], intervalSec: 5, retries: 3 } };
+    expect(runOptionsOf(runFormOf(run), run)).toEqual(run);
+  });
+
+  it('runs a typed healthcheck through the shell, and refuses a bad number', () => {
+    const form = { ...runFormOf(undefined), health: 'curl -f http://localhost/', intervalSec: '10' };
+    expect(runOptionsOf(form, undefined)).toEqual({ healthcheck: { test: ['CMD-SHELL', 'curl -f http://localhost/'], intervalSec: 10 } });
+    expect(runOptionsOf({ ...form, retries: 'two' }, undefined)).toHaveProperty('error');
+    expect(runOptionsOf(runFormOf(undefined), undefined)).toEqual({});
+  });
+});
