@@ -66,9 +66,12 @@ export function RegistriesCard() {
   };
 
   const onRemove = async (login: RegistryLogin) => {
+    const users = login.servers ?? [];
     const ok = await confirm({
       title: `Remove the login for ${login.host}?`,
-      message: 'Servers that pull with it keep running, but their next pull from this registry fails until another login is attached.',
+      message: users.length
+        ? `${users.length === 1 ? '1 server pulls' : `${users.length} servers pull`} with it: ${users.map((u) => u.name).join(', ')}. They keep running, but the login is taken off them, so their next pull from ${login.host} is without a login.`
+        : 'No server pulls with it.',
       confirmLabel: 'Remove',
       danger: true,
     });
@@ -128,6 +131,7 @@ export function RegistriesCard() {
                   <span className="account-line__meta">
                     <span className={`badge ${badge.className}`} title={badge.title}>{badge.label}</span>
                     <span className="subtle domain-group__count" title={login.lastUsedAt ? `Last pulled with ${new Date(login.lastUsedAt).toLocaleString()}` : 'Not used yet'}>
+                      {login.servers?.length ? `${login.servers.length} server${login.servers.length === 1 ? '' : 's'} · ` : ''}
                       {login.lastUsedAt ? `used ${formatRelative(login.lastUsedAt)}` : 'unused'}
                     </span>
                     <button className="btn btn--ghost btn--sm" disabled={busy !== null || !list.available} onClick={() => void onTest(login)}>

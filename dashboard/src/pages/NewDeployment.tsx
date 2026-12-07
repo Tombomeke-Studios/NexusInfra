@@ -118,6 +118,8 @@ export function NewDeployment() {
   const [siteId, setSiteId] = useState('php-site');
   const [pickedAppId, setPickedAppId] = useState<string | null>(null);
   const [customImage, setCustomImage] = useState('');
+  // The private registry login an image from "Add another image" is pulled with.
+  const [customLoginId, setCustomLoginId] = useState<string | null>(null);
   // An image found on Docker Hub: its name and, once asked, the tags to offer
   // (null while asking; empty when Docker Hub did not answer, so it is typed).
   const [hubImage, setHubImage] = useState<{ name: string; tags: string[] | null } | null>(null);
@@ -268,7 +270,15 @@ export function NewDeployment() {
           ...(usesDatabase ? { database: { engine: chosenEngine } } : {}),
         };
       } else {
-        source = { name, dockerImage: customImage, ports: rowsToRecord(ports), ...rowsToEnv(envRows), type: 'app', persistPaths: parsePathList(persist) };
+        source = {
+          name,
+          dockerImage: customImage,
+          ports: rowsToRecord(ports),
+          ...rowsToEnv(envRows),
+          type: 'app',
+          persistPaths: parsePathList(persist),
+          ...(customLoginId && !hubImage ? { registryCredentialId: customLoginId } : {}),
+        };
       }
       const created = await createDeployment({
         ...source,
@@ -999,9 +1009,10 @@ export function NewDeployment() {
                 setStepError(null);
                 setPickerOpen(false);
               }}
-              onPickImage={(image) => {
+              onPickImage={(image, loginId) => {
                 setPickedAppId(null);
                 setCustomImage(image);
+                setCustomLoginId(loginId ?? null);
                 setHubImage(null);
                 setStepError(null);
                 setPickerOpen(false);

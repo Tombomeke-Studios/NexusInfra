@@ -74,6 +74,16 @@ describe('RegistriesCard', () => {
     expect(await screen.findByText(/Not saved: the registry refused/)).toBeInTheDocument();
   });
 
+  it('names the servers that use a login before removing it', async () => {
+    const fetchMock = renderCard({ available: true, problem: null, items: [{ ...LOGIN, servers: [{ deploymentId: 'd1', name: 'web' }] }] }, () => ({ status: 204, body: {} }));
+    const line = await screen.findByTestId('registry-ghcr.io');
+    expect(within(line).getByText(/1 server/)).toBeInTheDocument();
+    await userEvent.click(within(line).getByRole('button', { name: 'Remove the login for ghcr.io' }));
+    expect(await screen.findByText(/1 server pulls with it: web\. They keep running/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, o]) => String(u).endsWith('/registries/r1') && o?.method === 'DELETE')).toBe(true));
+  });
+
   it('says why nothing can be added without SECRETS_KEY', async () => {
     renderCard({ available: false, problem: 'SECRETS_KEY is not set, so the panel cannot store registry logins.', items: [] });
     expect(await screen.findByText(/SECRETS_KEY is not set/)).toBeInTheDocument();

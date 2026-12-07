@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { searchImages, type AppEntry, type HubImage } from '../../api';
+import { registryTags, searchImages, type AppEntry, type HubImage } from '../../api';
 import { LOGOS } from '../../logos';
 import { filterApps, imageReference, looksLikeImage, PICKER_FILTERS, REGISTRIES, shortImageName, SOURCE_LABELS, splitImageReference, type PickerFilter } from '../../wizard';
 import { AppLogo } from './AppLogo';
+import { RegistryLoginSelect, useRegistryLogins } from '../RegistryLoginSelect';
+import { imageWithoutTag } from '../../registryLogins';
 
 /** Docker's own and vouched-for images read as safe; anybody's as a caution. */
 const SOURCE_TONE: Record<HubImage['source'], string> = { official: 'info', verified: 'success', 'open-source': 'success', community: 'warning' };
@@ -36,7 +38,8 @@ export function ImagePicker({
   mode?: 'browse' | 'other';
   apps: AppEntry[];
   onPickApp: (app: AppEntry) => void;
-  onPickImage: (image: string) => void;
+  /** An image typed or put together; `loginId` is the private registry login chosen for it, if any. */
+  onPickImage: (image: string, loginId?: string | null) => void;
   /** A Docker Hub image by its name (`nginx`, `grafana/grafana`); the tag is chosen after. */
   onPickHub: (name: string) => void;
   onClose: () => void;
@@ -252,21 +255,43 @@ function HubResults({
   );
 }
 
-function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; onCancel: () => void }) {
+function OtherImageForm({ onUse, onCancel }: { onUse: (image: string, loginId: string | null) => void; onCancel: () => void }) {
   const [registry, setRegistry] = useState('ghcr');
   const [host, setHost] = useState('');
   const [name, setName] = useState('');
   const [tag, setTag] = useState('');
   const [tried, setTried] = useState(false);
+  const [loginId, setLoginId] = useState<string | null>(null);
+  const [tags, setTags] = useState<string[]>([]);
+  const logins = useRegistryLogins();
   const first = useRef<HTMLSelectElement>(null);
   useEffect(() => first.current?.focus(), []);
 
   const chosen = REGISTRIES.find((r) => r.id === registry)!;
   const { ref, problem } = imageReference({ registry, host, name, tag });
+  // The image as far as it is typed, without a tag: which logins fit, and whose tags to list.
+  const untagged = imageReference({ registry, host, name, tag: '' }).ref;
+  const repo = untagged ? imageWithoutTag(untagged) : '';
   const use = () => {
     setTried(true);
-    if (ref) onUse(ref);
+    if (ref) onUse(ref, loginId);
   };
+
+  // With a login, the private image's tags are offered for the Tag field (R4).
+  useEffect(() => {
+    setTags([]);
+    if (!loginId || !repo) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      registryTags(loginId, repo)
+        .then((answer) => live && setTags(answer.tags))
+        .catch(() => undefined);
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [loginId, repo]);
   // A whole reference pasted (or typed, then left) into Image fills every field.
   const fill = (text: string): boolean => {
     const split = splitImageReference(text);
@@ -342,9 +367,17 @@ function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; o
           </label>
           <label className="field" style={{ flex: 1 }}>
             <span className="field__label">Tag</span>
-            <input className="input mono" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="latest" autoComplete="off" spellCheck={false} />
+            <input className="input mono" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="latest" autoComplete="off" spellCheck={false} list={tags.length ? 'wz-other-tags' : undefined} />
+            {tags.length > 0 && (
+              <datalist id="wz-other-tags" data-testid="registry-tags">
+                {tags.map((t) => (
+                  <option key={t} value={t} />
+                ))}
+              </datalist>
+            )}
           </label>
         </div>
+        <RegistryLoginSelect logins={logins} image={repo} value={loginId} onChange={setLoginId} autoPick id="wz-other-login" />
         <p className="field__hint" aria-live="polite">
           {ref ? (
             <>
@@ -353,7 +386,7 @@ function OtherImageForm({ onUse, onCancel }: { onUse: (image: string) => void; o
           ) : tried || name || host ? (
             <span className="wz-other__error">{problem}</span>
           ) : (
-            'The image must be public: a registry that needs a login is not supported yet.'
+            'A registry that needs a login: an administrator adds the login on the System page.'
           )}
         </p>
         <div className="wz-other__actions">

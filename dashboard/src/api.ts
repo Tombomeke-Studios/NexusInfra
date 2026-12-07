@@ -116,6 +116,8 @@ export interface DeploymentDetail extends DeploymentView {
    * server** (`server.edit`); everyone else gets `envKeys` alone.
    */
   env?: Record<string, string>;
+  /** The private registry login the image is pulled with (`GET /registries`), or none. */
+  registryCredentialId?: string | null;
   /** The variables' names, for everyone who can see the server. Absent on older responses. */
   envKeys?: string[];
   /** Names whose values the panel masks. */
@@ -280,7 +282,13 @@ export type CreateDeploymentInput = CreateDeploymentBase &
     dockerImage?: never;
     /** Import an existing directory on the node as this server's data (#268). */
     dataPath?: string;
-  } | { dockerImage: string; eggId?: never; appId?: never }
+  } | {
+    dockerImage: string;
+    /** A private registry's login to pull it with (`registries.use`). */
+    registryCredentialId?: string | null;
+    eggId?: never;
+    appId?: never;
+  }
   | {
     /** From the app catalogue: the entry decides image, port and data directories. */
     appId: string;
@@ -852,6 +860,8 @@ export interface RegistryLogin {
   lastTestResult?: RegistryTestResult | null;
   lastTestMessage?: string | null;
   lastUsedAt?: string | null;
+  /** Managers only: the servers that pull with it. */
+  servers?: { deploymentId: string; name: string }[];
 }
 
 export interface RegistryList {
@@ -880,6 +890,18 @@ export function testRegistry(id: string): Promise<{ credential: RegistryLogin; t
 
 export function removeRegistry(id: string): Promise<void> {
   return request(`/registries/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export interface RegistryTags {
+  reachable: boolean;
+  unauthorized: boolean;
+  tags: string[];
+  message?: string;
+}
+
+/** An image's tags on its private registry, asked with a login (`registries.use`). */
+export function registryTags(id: string, image: string): Promise<RegistryTags> {
+  return request(`/registries/${encodeURIComponent(id)}/tags?image=${encodeURIComponent(image)}`);
 }
 
 // ── Billing (hosted edition; proxied through the orchestrator, #149) ───────────
@@ -1241,6 +1263,8 @@ export interface UpdateDeploymentInput {
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];
+  /** Attach, change (`registries.use`) or drop (`null`) the registry login the image is pulled with. */
+  registryCredentialId?: string | null;
 }
 
 /**
