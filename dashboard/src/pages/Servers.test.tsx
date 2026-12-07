@@ -38,7 +38,7 @@ describe('Servers', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('shows each server its own limits and kind rather than a fixed line (#318)', async () => {
+  it('shows each server its own kind, and no limits column (#318)', async () => {
     const own = [
       { ...deployments[0], type: 'valheim', resourceLimits: { cpuPercent: 40, ramMb: 4096 } },
       { ...deployments[1], type: 'app', resourceLimits: {} },
@@ -53,8 +53,9 @@ describe('Servers', () => {
     renderServers();
     await screen.findByText('my-nginx');
 
-    expect(screen.getByText('cpu 40% · ram 4096 MB')).toBeInTheDocument();
-    expect(screen.queryByText('cpu 50% · ram 50%')).not.toBeInTheDocument();
+    // The caps are on the server's own page; the list has no room for them.
+    expect(screen.queryByText(/cpu 40%/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Limits' })).not.toBeInTheDocument();
     expect(screen.getByText('game')).toBeInTheDocument();
     expect(screen.getByText('app')).toBeInTheDocument();
     // Name and kind sit together, so a phone can drop the kind without the name moving.

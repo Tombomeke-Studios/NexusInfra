@@ -465,6 +465,10 @@ Platform roles only; team roles come with teams v2. Server roles stay fixed, and
 - [x] Role writes one at a time: create, edit, delete and a new default queue in the process and re-read the role table before checking, so on hosted two overlapping changes cannot leave the default role holding account administration — `orchestrator/src/roleRoutes.ts` (`oneRoleWriteAtATime`) (#554)
 - [x] Moving to PostgreSQL accepts a freshly migrated target again: the built-in roles and the default-role row its migrations seed are replaced by the source's; any other table with rows is still refused — `shared/src/copyDatabase.ts` (`MIGRATION_SEEDED_MODELS`), `scripts/sqlite-to-postgres.mjs` (#555)
 
+### `fix/LS/servers-limits-column` — the Servers list scrolled sideways
+
+- [x] Drop the Limits column from the Servers list: at 1440 px and wider it pushed the table 69 px past its card, so the list scrolled sideways; a server's caps stay on its own page — `dashboard/src/pages/Servers.tsx` (and the now unused `formatLimits`) (#557)
+
 ## Done
 
 ### `feature/LS/platform-roles` — platform roles, part 1 of 2 merged in #550

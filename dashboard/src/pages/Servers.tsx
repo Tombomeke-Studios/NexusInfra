@@ -17,7 +17,7 @@ import { PlayerCount } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
 import { IconStop, IconRestart, IconPlay } from '../components/Icons';
 import { useToast } from '../components/Toast';
-import { formatLimits, formatRelative, isGameServer, serverKind, shortId } from '../format';
+import { formatRelative, isGameServer, serverKind, shortId } from '../format';
 import { can, ROLE_LABELS, type ServerRole } from '../permissions';
 import { Loading } from '../components/Loading';
 
@@ -409,7 +409,6 @@ function ServerTable({
             <th>Status</th>
             {showRole && <th className="wide-only">Your role</th>}
             <th className="wide-only xwide-only">Container</th>
-            <th className="wide-only lg-only">Limits</th>
             <th className="wide-only lg-only">Created</th>
             <th>
               <span className="sr-only">Actions</span>
@@ -449,9 +448,6 @@ function ServerTable({
                 </td>
                 {showRole && <td className="subtle wide-only">{role ? ROLE_LABELS[role] : '—'}</td>}
                 <td className="mono subtle wide-only xwide-only">{shortId(d.containerId)}</td>
-                <td className="mono subtle wide-only lg-only" style={{ fontSize: '.82rem', whiteSpace: 'nowrap' }}>
-                  {formatLimits(d.resourceLimits)}
-                </td>
                 <td className="subtle tnum wide-only lg-only">{formatRelative(d.createdAt)}</td>
                 <td>
                   <span className="actions server-actions">
