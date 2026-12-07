@@ -98,18 +98,26 @@ dozen places, which is a dozen places to update for every new role and one place
 |---|---|
 | **user** | `servers.create` — servers of their own, and whatever is shared with them |
 | **observer** | `servers.all.view`, `nodes.view`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
-| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
+| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, platform roles (`roles.manage`), the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
 
 An API token may use the permissions that administer the installation (`nodes.*`, `proxy.*`,
-`accounts.*`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin` scope (#228).
-A scope never adds what the account's role lacks.
+`accounts.*`, `roles.manage`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin`
+scope (#228). A scope never adds what the account's role lacks.
+
+An account's role is kept as stored. A role that does not exist holds nothing — it is never read as
+`user`.
 
 **Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
 accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
 who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages
 accounts. Only an owner makes someone an admin or an owner, and nobody disables or deletes their own
 account. Without this, any administrator an owner appointed could lock that owner out and take the
-installation. A consequence worth knowing: an owner who forgets their password is let back in only by
+installation. Custom roles rank with user and observer, below admin.
+
+**The subset rule.** You give a role, or touch an account that has one, only when you hold every
+permission of that role yourself. A custom role that manages accounts therefore never reaches an account
+stronger than its own, and never hands out a role that is. Owner and admin hold everything, so for them
+only rank applies. A consequence worth knowing: an owner who forgets their password is let back in only by
 the mailed reset (#344) — another owner cannot do it for them.
 
 **Disabling an account** locks it out without deleting anything: its sessions end at once, and every way

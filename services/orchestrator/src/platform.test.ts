@@ -5,10 +5,17 @@ import {
   accountAllowances,
   createAccountProblem,
   type AccountAction,
+  BUILT_IN_ROLE_TABLE,
   canOnPlatform,
+  holdsEveryPermissionOf,
   holdsPlatformPermission,
+  isBuiltInRole,
+  isLockedRole,
   needsAdminScope,
   platformPermissionsOf,
+  rankOf,
+  roleTable,
+  setActiveRoleTable,
 } from './platform.js';
 
 describe('platform permissions', () => {
@@ -58,7 +65,7 @@ describe('platform permissions', () => {
 
   it('gates every node, proxy, account, system and billing permission behind the admin scope', () => {
     for (const p of PLATFORM_PERMISSIONS) {
-      const panel = /^(nodes|proxy|accounts|system|billing)\./.test(p) || p === 'databases.expose';
+      const panel = /^(nodes|proxy|accounts|roles|system|billing)\./.test(p) || p === 'databases.expose';
       expect(needsAdminScope(p)).toBe(panel);
     }
   });
@@ -135,5 +142,89 @@ describe('account allowances', () => {
 
   it('offers nothing on another owner', () => {
     expect(accountAllowances({ id: 'o', platformRole: 'owner' }, { id: 'o2', platformRole: 'owner' }, 2, roles)).toEqual({ actions: [], roles: [] });
+  });
+});
+
+describe('the role table (custom roles)', () => {
+  const table = roleTable([
+    { slug: 'owner', name: 'Owner', permissions: [] },
+    { slug: 'observer', name: 'Observer', permissions: ['nodes.view', 'not.a.permission'] },
+    { slug: 'support', name: 'Support', permissions: ['accounts.view', 'accounts.manage', 'accounts.roles', 'servers.create'] },
+    { slug: 'viewer', name: 'Viewer', permissions: ['servers.all.view'] },
+  ]);
+
+  it('gives owner and admin everything whatever is stored, and keeps a missing built-in as it started', () => {
+    expect(platformPermissionsOf('owner', table)).toEqual([...PLATFORM_PERMISSIONS]);
+    expect(platformPermissionsOf('admin', table)).toEqual([...PLATFORM_PERMISSIONS]);
+    expect(platformPermissionsOf('user', table)).toEqual(['servers.create']);
+  });
+
+  it('reads an edited built-in and a custom role, dropping permissions it does not know', () => {
+    expect(platformPermissionsOf('observer', table)).toEqual(['nodes.view']);
+    expect(canOnPlatform('support', 'accounts.manage', table)).toBe(true);
+    expect(canOnPlatform('support', 'nodes.view', table)).toBe(false);
+    expect([...table.keys()]).toEqual(['owner', 'admin', 'observer', 'user', 'support', 'viewer']);
+  });
+
+  it('gives roles.manage to owner and admin only, behind the admin scope', () => {
+    expect(canOnPlatform('admin', 'roles.manage')).toBe(true);
+    expect(canOnPlatform('observer', 'roles.manage')).toBe(false);
+    expect(needsAdminScope('roles.manage')).toBe(true);
+  });
+
+  it('answers from the table the process holds when none is passed', () => {
+    setActiveRoleTable(table);
+    try {
+      expect(canOnPlatform('support', 'accounts.manage')).toBe(true);
+    } finally {
+      setActiveRoleTable(BUILT_IN_ROLE_TABLE);
+    }
+    expect(canOnPlatform('support', 'accounts.manage')).toBe(false);
+  });
+
+  it('knows which roles are built in and which are locked', () => {
+    expect(isBuiltInRole('observer')).toBe(true);
+    expect(isBuiltInRole('support')).toBe(false);
+    expect(isLockedRole('admin')).toBe(true);
+    expect(isLockedRole('user')).toBe(false);
+  });
+
+  describe('the subset rule', () => {
+    const support = { id: 's', platformRole: 'support' };
+    const problem = (target: { id: string; platformRole: string }, action: AccountAction, newRole?: string) =>
+      accountActionProblem({ actor: support, target, action, newRole, ownerCount: 1, roles: table });
+
+    it('lets a custom role manage an account whose role it covers', () => {
+      expect(holdsEveryPermissionOf('support', 'user', table)).toBe(true);
+      expect(problem({ id: 'u', platformRole: 'user' }, 'password')).toBeNull();
+    });
+
+    it('keeps it off an account whose role holds more than it does', () => {
+      expect(problem({ id: 'v', platformRole: 'viewer' }, 'edit')).toMatch(/whose role's permissions you all hold/);
+      expect(problem({ id: 'o', platformRole: 'observer' }, 'disable')).toMatch(/whose role's permissions you all hold/);
+    });
+
+    it('lets it give only a role it covers', () => {
+      expect(problem({ id: 'u', platformRole: 'user' }, 'role', 'viewer')).toMatch(/give a role/);
+      expect(problem({ id: 'u', platformRole: 'user' }, 'role', 'support')).toBeNull();
+      expect(createAccountProblem(support, 'viewer', table)).toMatch(/give a role/);
+      expect(createAccountProblem(support, 'user', table)).toBeNull();
+    });
+
+    it('ranks every custom role below admin', () => {
+      expect(problem({ id: 'a', platformRole: 'admin' }, 'edit')).toMatch(/only an owner/);
+      expect(rankOf('support')).toBeLessThan(rankOf('admin'));
+    });
+
+    it('offers only the roles it covers', () => {
+      const a = accountAllowances(support, { id: 'u', platformRole: 'user' }, 1, [...table.keys()], table);
+      expect(a.roles).toEqual(['support']);
+      expect(accountAllowances(support, { id: 'v', platformRole: 'viewer' }, 1, [...table.keys()], table)).toEqual({ actions: [], roles: [] });
+    });
+
+    it('lets an admin give any custom role', () => {
+      const admin = { id: 'a', platformRole: 'admin' };
+      expect(accountActionProblem({ actor: admin, target: { id: 'u', platformRole: 'user' }, action: 'role', newRole: 'viewer', ownerCount: 1, roles: table })).toBeNull();
+    });
   });
 });

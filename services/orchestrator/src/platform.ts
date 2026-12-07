@@ -11,7 +11,6 @@
 // to one server.
 
 import { scopeAllowsAdmin, type ApiScope } from './apiTokens.js';
-import type { PlatformRole } from './users.js';
 
 export type PlatformPermission =
   /** Create servers of your own. */
@@ -36,6 +35,8 @@ export type PlatformPermission =
   | 'accounts.manage'
   /** Change an account's platform role — within the rank rules. */
   | 'accounts.roles'
+  /** Create, edit and delete platform roles — only with permissions you hold yourself. */
+  | 'roles.manage'
   /** The System page: versions and the feature checklist. */
   | 'system.view'
   /** Give a server host ports outside its node's range (#520). */
@@ -61,6 +62,7 @@ export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'accounts.view',
   'accounts.manage',
   'accounts.roles',
+  'roles.manage',
   'system.view',
   'ports.outsideRange',
   'databases.expose',
@@ -68,6 +70,25 @@ export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'notify.privateWebhooks',
   'billing.admin',
 ];
+
+/** The roles every installation has. Owner and admin are locked; observer and user can be edited, never deleted. */
+export type BuiltInRole = 'owner' | 'admin' | 'observer' | 'user';
+
+/** Most to least. */
+export const BUILT_IN_ROLES: readonly BuiltInRole[] = ['owner', 'admin', 'observer', 'user'];
+
+export function isBuiltInRole(slug: string): slug is BuiltInRole {
+  return (BUILT_IN_ROLES as readonly string[]).includes(slug);
+}
+
+/**
+ * Owner and admin hold every permission, always — including one added in a
+ * later release — so their rows cannot be edited and what is stored for them
+ * is never read.
+ */
+export function isLockedRole(slug: string): boolean {
+  return slug === 'owner' || slug === 'admin';
+}
 
 const USER: readonly PlatformPermission[] = ['servers.create'];
 
@@ -86,22 +107,90 @@ const OBSERVER: readonly PlatformPermission[] = ['servers.all.view', 'nodes.view
  */
 const ADMIN: readonly PlatformPermission[] = PLATFORM_PERMISSIONS;
 
-export const PLATFORM_ROLE_PERMISSIONS: Record<PlatformRole, readonly PlatformPermission[]> = {
+/**
+ * The built-in roles as they start. Observer and user are rows an administrator
+ * may edit since custom roles; these are what the migration seeded and what
+ * stands in if a row is ever missing.
+ */
+export const PLATFORM_ROLE_PERMISSIONS: Record<BuiltInRole, readonly PlatformPermission[]> = {
   owner: ADMIN,
   admin: ADMIN,
   observer: OBSERVER,
   user: USER,
 };
 
-/** Whether `role` holds `permission`. An unknown role holds nothing. */
-export function canOnPlatform(role: PlatformRole | string | null | undefined, permission: PlatformPermission): boolean {
-  if (!role) return false;
-  return (PLATFORM_ROLE_PERMISSIONS as Record<string, readonly PlatformPermission[] | undefined>)[role]?.includes(permission) ?? false;
+const BUILT_IN_NAMES: Record<BuiltInRole, string> = { owner: 'Owner', admin: 'Admin', observer: 'Observer', user: 'User' };
+
+export function isPlatformPermission(value: unknown): value is PlatformPermission {
+  return typeof value === 'string' && (PLATFORM_PERMISSIONS as readonly string[]).includes(value);
 }
 
-/** Everything `role` holds — what `/me` tells the panel, so it never mirrors this table. */
-export function platformPermissionsOf(role: PlatformRole | string | null | undefined): PlatformPermission[] {
-  return PLATFORM_PERMISSIONS.filter((p) => canOnPlatform(role, p));
+/** One platform role: what accounts point at (`slug`), what people read (`name`), what it holds. */
+export interface PlatformRoleDefinition {
+  slug: string;
+  name: string;
+  permissions: readonly PlatformPermission[];
+}
+
+/** Every role there is, by slug. A role not in it holds nothing. */
+export type RoleTable = ReadonlyMap<string, PlatformRoleDefinition>;
+
+/**
+ * The role table from stored rows (`repo.listPlatformRoles()`). A permission
+ * this release does not know is dropped; owner and admin get every permission
+ * whatever is stored; a built-in row that is missing stands in as it started.
+ * Built-ins first, then the rest in the order given.
+ */
+export function roleTable(rows: readonly { slug: string; name: string; permissions: readonly string[] }[]): RoleTable {
+  const table = new Map<string, PlatformRoleDefinition>();
+  for (const slug of BUILT_IN_ROLES) {
+    const row = rows.find((r) => r.slug === slug);
+    const permissions = isLockedRole(slug) || !row ? PLATFORM_ROLE_PERMISSIONS[slug] : PLATFORM_PERMISSIONS.filter((p) => row.permissions.includes(p));
+    table.set(slug, { slug, name: BUILT_IN_NAMES[slug], permissions });
+  }
+  for (const row of rows) {
+    if (table.has(row.slug)) continue;
+    table.set(row.slug, { slug: row.slug, name: row.name, permissions: PLATFORM_PERMISSIONS.filter((p) => row.permissions.includes(p)) });
+  }
+  return table;
+}
+
+/** The built-in roles alone, as they start — what holds until the stored table is loaded. */
+export const BUILT_IN_ROLE_TABLE: RoleTable = roleTable([]);
+
+// The process's current table: loaded from the database at start and again
+// after every role change (`roleRoutes.ts`), so a change applies on the next
+// request. Everything below takes a table and defaults to this one, so the
+// rules stay pure and a test passes its own.
+let active: RoleTable = BUILT_IN_ROLE_TABLE;
+
+export function activeRoleTable(): RoleTable {
+  return active;
+}
+
+export function setActiveRoleTable(table: RoleTable): void {
+  active = table;
+}
+
+/** Whether `role` holds `permission`. An unknown role holds nothing. */
+export function canOnPlatform(role: string | null | undefined, permission: PlatformPermission, roles: RoleTable = active): boolean {
+  if (!role) return false;
+  return roles.get(role)?.permissions.includes(permission) ?? false;
+}
+
+/** Everything `role` holds — what `/me` tells the panel, so it never mirrors the table. */
+export function platformPermissionsOf(role: string | null | undefined, roles: RoleTable = active): PlatformPermission[] {
+  return PLATFORM_PERMISSIONS.filter((p) => canOnPlatform(role, p, roles));
+}
+
+/**
+ * Whether `holder` holds every permission of `role` — the subset rule (Liam,
+ * 2026-12-07): you give a role, or touch an account that has one, only when
+ * none of its permissions is beyond your own. An unknown role holds nothing,
+ * so anyone may.
+ */
+export function holdsEveryPermissionOf(holder: string, role: string, roles: RoleTable = active): boolean {
+  return platformPermissionsOf(role, roles).every((p) => canOnPlatform(holder, p, roles));
 }
 
 /**
@@ -119,6 +208,7 @@ const ADMIN_SCOPED: ReadonlySet<PlatformPermission> = new Set<PlatformPermission
   'accounts.view',
   'accounts.manage',
   'accounts.roles',
+  'roles.manage',
   'system.view',
   'databases.expose',
   'billing.admin',
@@ -133,10 +223,11 @@ export function needsAdminScope(permission: PlatformPermission): boolean {
  * token also holds the `admin` scope where the permission needs one.
  */
 export function holdsPlatformPermission(
-  caller: { platformRole: PlatformRole | string; scopes?: readonly ApiScope[] },
-  permission: PlatformPermission
+  caller: { platformRole: string; scopes?: readonly ApiScope[] },
+  permission: PlatformPermission,
+  roles: RoleTable = active
 ): boolean {
-  if (!canOnPlatform(caller.platformRole, permission)) return false;
+  if (!canOnPlatform(caller.platformRole, permission, roles)) return false;
   if (caller.scopes && needsAdminScope(permission)) return scopeAllowsAdmin(caller.scopes);
   return true;
 }
@@ -149,12 +240,15 @@ export function holdsPlatformPermission(
 // (they may step down, never as the last one); an admin's only by an owner;
 // everyone else's by anyone holding `accounts.manage`. Without this, any
 // administrator an owner appointed could lock that owner out and take the
-// installation.
+// installation. Custom roles rank with user and observer, below admin; the
+// subset rule (`holdsEveryPermissionOf`) keeps a custom role that manages
+// accounts from reaching an account, or giving a role, stronger than its own.
 
 /** What can be done to an account from the Accounts page. */
 export type AccountAction = 'password' | 'edit' | 'role' | 'disable' | 'delete';
 
-// An observer ranks with a user: any account manager may manage one.
+// An observer ranks with a user: any account manager may manage one. So does
+// every custom role, which always sits below admin.
 const RANK: Record<string, number> = { user: 1, observer: 1, admin: 2, owner: 3 };
 
 /** An unknown role ranks as the least. */
@@ -170,7 +264,12 @@ export interface AccountActionInput {
   newRole?: string;
   /** How many owner accounts exist now. */
   ownerCount: number;
+  /** The roles to judge by; the process's current table when absent. */
+  roles?: RoleTable;
 }
+
+const SUBSET_TARGET = "you can only change an account whose role's permissions you all hold";
+const SUBSET_ROLE = 'you can only give a role whose permissions you all hold';
 
 /**
  * Why `actor` may not do `action` to `target`, or null when they may. Whether
@@ -178,8 +277,9 @@ export interface AccountActionInput {
  * the rank on top of it.
  */
 export function accountActionProblem(input: AccountActionInput): string | null {
-  const { actor, target, action, newRole, ownerCount } = input;
+  const { actor, target, action, newRole, ownerCount, roles = active } = input;
   const self = actor.id === target.id;
+  const givesTooMuch = action === 'role' && newRole !== undefined && !holdsEveryPermissionOf(actor.platformRole, newRole, roles);
 
   if (self) {
     if (action === 'disable') return 'you cannot disable your own account';
@@ -191,6 +291,7 @@ export function accountActionProblem(input: AccountActionInput): string | null {
       if (target.platformRole === 'owner' && ownerCount <= 1) {
         return 'you are the last owner; make someone else an owner first';
       }
+      if (givesTooMuch) return SUBSET_ROLE;
     }
     return null;
   }
@@ -200,14 +301,17 @@ export function accountActionProblem(input: AccountActionInput): string | null {
   if (action === 'role' && newRole !== undefined && rankOf(newRole) >= rankOf('admin') && actor.platformRole !== 'owner') {
     return 'only an owner can make someone an administrator or an owner';
   }
+  if (!holdsEveryPermissionOf(actor.platformRole, target.platformRole, roles)) return SUBSET_TARGET;
+  if (givesTooMuch) return SUBSET_ROLE;
   return null;
 }
 
 /** Why `actor` may not create an account with `role`, or null. */
-export function createAccountProblem(actor: { platformRole: string }, role: string): string | null {
+export function createAccountProblem(actor: { platformRole: string }, role: string, roles: RoleTable = active): string | null {
   if (rankOf(role) >= rankOf('admin') && actor.platformRole !== 'owner') {
     return 'only an owner can create an administrator or an owner';
   }
+  if (!holdsEveryPermissionOf(actor.platformRole, role, roles)) return SUBSET_ROLE;
   return null;
 }
 
@@ -222,9 +326,10 @@ export function accountAllowances(
   actor: { id: string; platformRole: string },
   target: { id: string; platformRole: string },
   ownerCount: number,
-  roles: readonly string[]
+  roles: readonly string[],
+  table: RoleTable = active
 ): { actions: AccountAction[]; roles: string[] } {
-  const actions = ACCOUNT_ACTIONS.filter((action) => action === 'role' || !accountActionProblem({ actor, target, action, ownerCount }));
-  const assignable = roles.filter((r) => r !== target.platformRole && !accountActionProblem({ actor, target, action: 'role', newRole: r, ownerCount }));
+  const actions = ACCOUNT_ACTIONS.filter((action) => action === 'role' || !accountActionProblem({ actor, target, action, ownerCount, roles: table }));
+  const assignable = roles.filter((r) => r !== target.platformRole && !accountActionProblem({ actor, target, action: 'role', newRole: r, ownerCount, roles: table }));
   return { actions: assignable.length ? actions : actions.filter((a) => a !== 'role'), roles: assignable };
 }

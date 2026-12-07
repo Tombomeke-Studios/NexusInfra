@@ -6,7 +6,7 @@ import { resolveAccess } from './accessGuard.js';
 import { authenticateApiToken } from './auth.js';
 import { isApiTokenSecret, scopeAllowsMethod } from './apiTokens.js';
 import { loginKeys, type LoginLimiter } from './loginLimiter.js';
-import { isPlatformRole, type UserService } from './users.js';
+import type { UserService } from './users.js';
 import { parseSftpUsername, SftpError, type SftpEntry, type SftpFiles, type SftpIdentity } from './sftp.js';
 import type { DeploymentView, Repository } from './types.js';
 
@@ -75,7 +75,7 @@ export function createSftpAuthenticator(deps: SftpAuthDeps) {
     const deploymentId = who ? findServer(await repo.listDeployments(), parsed.server) : null;
     const access =
       who && deploymentId
-        ? await resolveAccess(repo, { id: who.id, platformRole: isPlatformRole(who.platformRole) ? who.platformRole : 'user' }, deploymentId)
+        ? await resolveAccess(repo, { id: who.id, platformRole: who.platformRole }, deploymentId)
         : null;
     if (!who || !deploymentId || !access || !can(access.role, 'file.read')) {
       limiter.fail(keys);
@@ -109,7 +109,7 @@ export function createAgentSftpFiles(deps: SftpFilesDeps, identity: SftpIdentity
     const user = await repo.getUser(identity.userId);
     // Checked on every operation, so disabling an account ends an open session too.
     const access = user && !user.disabledAt
-      ? await resolveAccess(repo, { id: user.id, platformRole: isPlatformRole(user.platformRole) ? user.platformRole : 'user' }, identity.deploymentId)
+      ? await resolveAccess(repo, { id: user.id, platformRole: user.platformRole }, identity.deploymentId)
       : null;
     if (!access || !can(access.role, 'file.read')) throw new SftpError('PERMISSION_DENIED', 'you no longer have access to this server');
     if (permission === 'file.write' && (!can(access.role, 'file.write') || !identity.credentialAllowsWrite)) {

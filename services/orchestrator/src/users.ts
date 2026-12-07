@@ -13,15 +13,14 @@ import bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
 import { isHosted, type Edition } from 'shared';
 import type { CreateUserInput, Repository, UserRecord } from './types.js';
-
-/** Panel-wide standing, distinct from the per-server role a user holds (#175). */
-export type PlatformRole = 'owner' | 'admin' | 'observer' | 'user';
+import { activeRoleTable } from './platform.js';
 
 /**
- * Most to least. `observer` sees the whole panel and changes nothing; it is not
- * above `user` — it cannot even own a server — only beside it.
+ * Panel-wide standing, distinct from the per-server role a user holds (#175):
+ * the slug of a platform role — a built-in (`BUILT_IN_ROLES` in platform.ts)
+ * or one an administrator made. What it may do is in the role table.
  */
-export const PLATFORM_ROLES: readonly PlatformRole[] = ['owner', 'admin', 'observer', 'user'];
+export type PlatformRole = string;
 
 /**
  * Marks an account that exists to own things but cannot sign in. It is not a
@@ -83,8 +82,9 @@ export function canSelfRegister(edition?: Edition): boolean {
   return isHosted(edition);
 }
 
+/** Whether `value` names a role that exists now (the process's role table). */
 export function isPlatformRole(value: unknown): value is PlatformRole {
-  return typeof value === 'string' && (PLATFORM_ROLES as readonly string[]).includes(value);
+  return typeof value === 'string' && activeRoleTable().has(value);
 }
 
 /** What a user looks like over the wire — never includes the password hash. */
@@ -107,7 +107,8 @@ export function toPublicUser(user: UserRecord): PublicUser {
     id: user.id,
     email: user.email,
     displayName: user.displayName,
-    platformRole: isPlatformRole(user.platformRole) ? user.platformRole : 'user',
+    // As stored: a role that no longer exists holds nothing, and says so.
+    platformRole: user.platformRole,
     createdAt: user.createdAt,
     // An allowlist, deliberately: totpSecret and passwordHash are on the record
     // this is built from, and both are credentials.
