@@ -20,7 +20,16 @@ export interface TableDelegate {
   count(): Promise<number>;
   findMany(args?: { skip?: number; take?: number; orderBy?: unknown }): Promise<unknown[]>;
   createMany(args: { data: unknown[] }): Promise<{ count: number }>;
+  /** Only called on a seeded model (`seeded` below), to clear the migration's rows. */
+  deleteMany?(): Promise<{ count: number }>;
 }
+
+/**
+ * Models whose rows a migration inserts, so a freshly migrated database is not
+ * empty there: the orchestrator's built-in platform roles and the row naming
+ * the default role. A model a service does not have is ignored.
+ */
+export const MIGRATION_SEEDED_MODELS: readonly string[] = ['PlatformRole', 'PlatformRoleDefault'];
 
 /** Read Prisma's DMMF into the shape above. */
 export function modelsFromDmmf(dmmf: {
@@ -75,23 +84,40 @@ export interface CopyResult {
  * Copy every row of every model, in dependency order, then check the counts.
  * Refuses a target that already has rows: merging two installations' data is
  * not a migration, and a half-finished earlier attempt should be cleared first.
+ * The one exception is `seeded` — models the migrations themselves fill: when
+ * every other table is empty, their rows are deleted (children first) and
+ * replaced by the source's, which carry the installation's own edits.
  */
 export async function copyDatabase(opts: {
   models: ModelInfo[];
   from: (model: string) => TableDelegate;
   to: (model: string) => TableDelegate;
+  /** Models a freshly migrated target already has rows in (`MIGRATION_SEEDED_MODELS`). */
+  seeded?: readonly string[];
   batchSize?: number;
   log?: (line: string) => void;
 }): Promise<CopyResult[]> {
   const { models, from, to } = opts;
+  const seeded = new Set(opts.seeded ?? []);
   const batchSize = opts.batchSize ?? 500;
   const log = opts.log ?? (() => undefined);
   const order = copyOrder(models);
 
   const occupied: string[] = [];
-  for (const model of order) if ((await to(model).count()) > 0) occupied.push(model);
+  const seededRows: string[] = [];
+  for (const model of order) {
+    if ((await to(model).count()) === 0) continue;
+    (seeded.has(model) ? seededRows : occupied).push(model);
+  }
   if (occupied.length) {
     throw new Error(`the target database already has rows in ${occupied.join(', ')} — copy into a freshly migrated, empty database`);
+  }
+  // Only the migrations' own rows are there: replace them, rows that point at others first.
+  for (const model of [...seededRows].reverse()) {
+    const table = to(model);
+    if (!table.deleteMany) throw new Error(`${model}: cannot clear the rows its migration seeded`);
+    const { count } = await table.deleteMany();
+    log(`${model}: ${count} seeded row${count === 1 ? '' : 's'} replaced`);
   }
 
   const results: CopyResult[] = [];

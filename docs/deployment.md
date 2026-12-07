@@ -341,9 +341,11 @@ with the profile on they wait for PostgreSQL to report healthy first.
 
 ### Moving an existing installation
 
-The migrations create empty tables; the data is copied by `scripts/sqlite-to-postgres.mjs`, which
-copies every table in dependency order, checks the row counts, and refuses a target that already has
-data. With the bundle:
+The migrations create the tables, empty but for the built-in platform roles and the default role they
+seed; the data is copied by `scripts/sqlite-to-postgres.mjs`, which copies every table in dependency
+order, checks the row counts, and refuses a target that already has data. Those seeded rows are the
+one exception: when every other table is empty they are replaced by the installation's own roles, edits
+included. With the bundle:
 
 ```sh
 docker compose stop orchestrator billing-bridge            # nothing may write during the copy

@@ -6,7 +6,8 @@
 //
 // Stop the service first: the copy checks row counts at the end and refuses to
 // call a moving source a success. The target is migrated here (idempotent) and
-// must be empty — see shared/src/copyDatabase.ts for the rules, and
+// must be empty apart from the rows its migrations seed (the built-in platform
+// roles), which the source's replace — see shared/src/copyDatabase.ts for the rules, and
 // docs/deployment.md#postgresql for the whole procedure.
 
 import { createRequire } from 'node:module';
@@ -38,7 +39,7 @@ if (!/^postgres(ql)?:\/\//i.test(to)) {
   process.exit(2);
 }
 
-const { copyDatabase, delegateName, modelsFromDmmf } = await import(join(here, '..', 'shared', 'dist', 'index.js'));
+const { MIGRATION_SEEDED_MODELS, copyDatabase, delegateName, modelsFromDmmf } = await import(join(here, '..', 'shared', 'dist', 'index.js'));
 const require = createRequire(join(service, 'package.json'));
 // The SQLite client is wherever the service generates it: its own directory
 // (billing-bridge) or the hoisted default (orchestrator).
@@ -62,6 +63,7 @@ try {
     models,
     from: (m) => source[delegateName(m)],
     to: (m) => target[delegateName(m)],
+    seeded: MIGRATION_SEEDED_MODELS,
     log: (line) => console.log(`[copy] ${line}`),
   });
   const total = results.reduce((n, r) => n + r.rows, 0);

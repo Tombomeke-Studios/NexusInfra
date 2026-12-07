@@ -463,6 +463,7 @@ Platform roles only; team roles come with teams v2. Server roles stay fixed, and
 - [x] Choose the default role (`PUT /roles/default`, `roles.manage`): never owner or admin, only a role whose permissions you all hold; `GET /roles` says `isDefault`/`canMakeDefault`; on hosted the account/role/billing rule follows the default — the default role never gets those permissions and a role holding them cannot be made the default — `orchestrator/src/platformRoles.ts` (`defaultRoleProblem`), `roleRoutes.ts`
 - [x] Accounts page: a *Default* badge on the default role's line, *Make default for new accounts* in a role's fold (disabled with a hint when not allowed, hidden without `roles.manage`), the "every new account gets this role" warning on the default role, the new-account form and a deleted role's replacement starting on the default — `dashboard/src/components/PlatformRoles.tsx`, `rolesView.ts`, `pages/Users.tsx`
 - [x] Role writes one at a time: create, edit, delete and a new default queue in the process and re-read the role table before checking, so on hosted two overlapping changes cannot leave the default role holding account administration — `orchestrator/src/roleRoutes.ts` (`oneRoleWriteAtATime`)
+- [x] Moving to PostgreSQL accepts a freshly migrated target again: the built-in roles and the default-role row its migrations seed are replaced by the source's; any other table with rows is still refused — `shared/src/copyDatabase.ts` (`MIGRATION_SEEDED_MODELS`), `scripts/sqlite-to-postgres.mjs`
 
 ## Done
 
