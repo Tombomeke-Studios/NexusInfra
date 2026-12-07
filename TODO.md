@@ -448,7 +448,9 @@ Build in order: the scaffold and the client come first, everything else sits on 
 
 ---
 
-### `feature/LS/platform-roles` — platform roles, part 1 of 2 (PR open)
+## Done
+
+### `feature/LS/platform-roles` — platform roles, part 1 of 2 merged in #550
 
 Part 2 — roles an owner defines from the same permissions — is its own branch later.
 
@@ -460,8 +462,6 @@ Part 2 — roles an owner defines from the same permissions — is its own branc
 - [x] Delete an account, its servers and teams handed to an owner picked first (`DELETE /users/:id`, 409 says what it holds) (#547)
 - [x] Observer role: sees nodes, accounts and every server's status, stats, logs and settings — never env values, files, console or terminal; creates and owns nothing (#548)
 - [x] Accounts page: one line per account (name, address, badges), folded settings — name, address, role, reset password, disable, delete with handover in a danger zone; *New account* behind a button (#549) — `dashboard/src/pages/Users.tsx`
-
-## Done
 
 ### `feature/LS/remember-device` — fewer 2FA prompts, a longer sign-in, and an expired session that goes to the login page merged in #544
 
