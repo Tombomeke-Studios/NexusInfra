@@ -98,10 +98,10 @@ dozen places, which is a dozen places to update for every new role and one place
 |---|---|
 | **user** | `servers.create` — servers of their own, and whatever is shared with them |
 | **observer** | `servers.all.view`, `nodes.view`, `nodes.stats`, `nodes.network`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
-| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, platform roles (`roles.manage`), the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
+| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, platform roles (`roles.manage`), the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, private registry logins (`registries.manage` to keep them, `registries.use` to attach one to a server), and (hosted) the provider's billing pages |
 
 An API token may use the permissions that administer the installation (`nodes.*`, `proxy.*`,
-`accounts.*`, `roles.manage`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin`
+`accounts.*`, `roles.manage`, `system.view`, `databases.expose`, `billing.admin`, `registries.manage`) only with the `admin`
 scope (#228). A scope never adds what the account's role lacks.
 
 **Node visibility is three permissions.** `nodes.view` opens the node pages (and who holds which port on a

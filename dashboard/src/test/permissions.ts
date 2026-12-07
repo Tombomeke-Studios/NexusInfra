@@ -23,6 +23,8 @@ const ALL: PlatformPermission[] = [
   'notify.nodeEvents',
   'notify.privateWebhooks',
   'billing.admin',
+  'registries.manage',
+  'registries.use',
 ];
 
 export function permissionsFor(role: string): PlatformPermission[] {

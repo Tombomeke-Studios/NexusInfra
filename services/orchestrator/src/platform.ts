@@ -56,7 +56,11 @@ export type PlatformPermission =
   /** Send webhooks to private addresses (the LAN, the panel's own network). */
   | 'notify.privateWebhooks'
   /** The provider's billing pages: plans, every account's credit (hosted). */
-  | 'billing.admin';
+  | 'billing.admin'
+  /** Add, test, change and remove the panel's private registry logins. */
+  | 'registries.manage'
+  /** Attach one of the panel's registry logins to a server, so its image is pulled with it. */
+  | 'registries.use';
 
 export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'servers.create',
@@ -79,6 +83,8 @@ export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'notify.nodeEvents',
   'notify.privateWebhooks',
   'billing.admin',
+  'registries.manage',
+  'registries.use',
 ];
 
 /** How the Roles editor groups the permissions. */
@@ -303,6 +309,7 @@ const ADMIN_SCOPED: ReadonlySet<PlatformPermission> = new Set<PlatformPermission
   'system.view',
   'databases.expose',
   'billing.admin',
+  'registries.manage',
 ]);
 
 export function needsAdminScope(permission: PlatformPermission): boolean {
