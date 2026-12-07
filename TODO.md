@@ -453,7 +453,7 @@ Build in order: the scaffold and the client come first, everything else sits on 
 Platform roles only; team roles come with teams v2. Server roles stay fixed, and caps wait for allocations.
 
 - [x] Permissions come from a role table that code passes in or the process holds (`roleTable`, `canOnPlatform(role, p, table)`); new `roles.manage` (owner + admin, admin scope for tokens); the subset rule — you give a role, or touch an account that has one, only when you hold all its permissions; custom roles rank below admin; an unknown role holds nothing — `orchestrator/src/platform.ts`
-- [ ] One table for every platform role (slug, name, permissions; the four built-ins seeded), read into the process's role table at start and again after every change
+- [x] One table for every platform role (slug, name, permissions; the four built-ins seeded), read into the process's role table at start, after every change and once a minute (`loadRoleTable`) — migration `20261207150000_add_platform_roles`
 - [ ] Create, edit and delete roles (`/roles`): owner and admin locked, observer and user editable but never deleted, only permissions you hold, on hosted the user role never gets `accounts.*`, `roles.manage` or `billing.admin`; deleting a role in use moves its accounts to a role you pick (user by default)
 - [ ] Accounts page: a Roles list, one line per role (name, permissions, accounts), edited in a fold with the permissions grouped and the ones you do not hold greyed out, a warning when editing User, delete in a danger zone with the replacement picker; the account role dropdown lists custom roles
 

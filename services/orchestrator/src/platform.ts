@@ -172,6 +172,21 @@ export function setActiveRoleTable(table: RoleTable): void {
   active = table;
 }
 
+let loads = 0;
+
+/**
+ * Read the stored roles into the process's table — at start, after every role
+ * change and now and then (`index.ts`). When two reads overlap, only the one
+ * started last is kept, so a slow older read never puts back a role just
+ * changed. A read that fails throws and leaves the table as it was.
+ */
+export async function loadRoleTable(source: { listPlatformRoles(): Promise<{ slug: string; name: string; permissions: string[] }[]> }): Promise<RoleTable> {
+  const mine = ++loads;
+  const table = roleTable(await source.listPlatformRoles());
+  if (mine === loads) active = table;
+  return active;
+}
+
 /** Whether `role` holds `permission`. An unknown role holds nothing. */
 export function canOnPlatform(role: string | null | undefined, permission: PlatformPermission, roles: RoleTable = active): boolean {
   if (!role) return false;

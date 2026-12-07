@@ -272,4 +272,25 @@ describe('InMemoryRepository', () => {
     await repo.deleteSchedule(s.id);
     expect(await repo.getSchedule(s.id)).toBeNull();
   });
+
+  it('starts with the four built-in roles, as their migration seeds them', async () => {
+    const roles = await repo.listPlatformRoles();
+    expect(roles.map((r) => [r.slug, r.name])).toEqual([['owner', 'Owner'], ['admin', 'Admin'], ['observer', 'Observer'], ['user', 'User']]);
+    expect(roles.find((r) => r.slug === 'user')?.permissions).toEqual(['servers.create']);
+  });
+
+  it('creates, edits and deletes a platform role, moving its accounts to the replacement', async () => {
+    await repo.createPlatformRole({ slug: 'support', name: 'Support', permissions: ['accounts.view'] });
+    await expect(repo.createPlatformRole({ slug: 'support', name: 'Again', permissions: [] })).rejects.toThrow();
+    expect(await repo.updatePlatformRole('support', { permissions: ['accounts.view', 'accounts.manage'] })).toMatchObject({ name: 'Support', permissions: ['accounts.view', 'accounts.manage'] });
+    expect(await repo.updatePlatformRole('nope', { name: 'x' })).toBeNull();
+
+    await repo.createUser({ id: 'u1', email: 'a@example.com', displayName: 'a', passwordHash: '!', platformRole: 'support' });
+    await repo.createUser({ id: 'u2', email: 'b@example.com', displayName: 'b', passwordHash: '!', platformRole: 'user' });
+    expect(await repo.deletePlatformRole('support', 'observer')).toEqual({ accountIds: ['u1'] });
+    expect((await repo.getUser('u1'))?.platformRole).toBe('observer');
+    expect((await repo.getUser('u2'))?.platformRole).toBe('user');
+    expect((await repo.listPlatformRoles()).map((r) => r.slug)).not.toContain('support');
+    expect(await repo.deletePlatformRole('support', 'user')).toBeNull();
+  });
 });

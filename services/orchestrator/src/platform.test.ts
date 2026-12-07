@@ -11,6 +11,7 @@ import {
   holdsPlatformPermission,
   isBuiltInRole,
   isLockedRole,
+  loadRoleTable,
   needsAdminScope,
   platformPermissionsOf,
   rankOf,
@@ -180,6 +181,22 @@ describe('the role table (custom roles)', () => {
       setActiveRoleTable(BUILT_IN_ROLE_TABLE);
     }
     expect(canOnPlatform('support', 'accounts.manage')).toBe(false);
+  });
+
+  it('loads the stored roles, keeps the newest of two overlapping reads, and keeps the table when a read fails', async () => {
+    let release: (rows: { slug: string; name: string; permissions: string[] }[]) => void = () => {};
+    const slow = loadRoleTable({ listPlatformRoles: () => new Promise((resolve) => (release = resolve)) });
+    await loadRoleTable({ listPlatformRoles: async () => [{ slug: 'new', name: 'New', permissions: ['nodes.view'] }] });
+    release([{ slug: 'old', name: 'Old', permissions: ['nodes.view'] }]);
+    await slow;
+    try {
+      expect(canOnPlatform('new', 'nodes.view')).toBe(true);
+      expect(canOnPlatform('old', 'nodes.view')).toBe(false);
+      await expect(loadRoleTable({ listPlatformRoles: async () => Promise.reject(new Error('down')) })).rejects.toThrow('down');
+      expect(canOnPlatform('new', 'nodes.view')).toBe(true);
+    } finally {
+      setActiveRoleTable(BUILT_IN_ROLE_TABLE);
+    }
   });
 
   it('knows which roles are built in and which are locked', () => {

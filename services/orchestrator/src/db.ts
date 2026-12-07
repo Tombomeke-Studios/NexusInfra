@@ -45,6 +45,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   NodeSampleRecord,
   ServerSampleRecord,
   UpdateUserInput,
+  PlatformRoleRecord,
 } from './types.js';
 
 // Prisma-backed Repository (SQLite). The mapping helpers below convert between
@@ -159,6 +160,10 @@ function toUserRecord(u: PrismaUser): UserRecord {
     emailVerifiedAt: iso(u.emailVerifiedAt),
     disabledAt: iso(u.disabledAt),
   };
+}
+
+function toPlatformRoleRecord(r: { slug: string; name: string; permissions: string; createdAt: Date }): PlatformRoleRecord {
+  return { slug: r.slug, name: r.name, permissions: r.permissions.split(/\s+/).filter(Boolean), createdAt: r.createdAt.toISOString() };
 }
 
 function toSessionRecord(s: {
@@ -517,6 +522,36 @@ export class PrismaRepository implements Repository {
 
   async restrictUserWebhooks(userId: string): Promise<void> {
     await this.client.notificationChannel.updateMany({ where: { userId }, data: { allowPrivate: false } });
+  }
+
+  // ── Platform roles ──────────────────────────────────────────────────────────
+  async listPlatformRoles(): Promise<PlatformRoleRecord[]> {
+    return (await this.client.platformRole.findMany({ orderBy: [{ createdAt: 'asc' }, { slug: 'asc' }] })).map(toPlatformRoleRecord);
+  }
+
+  async createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord> {
+    return toPlatformRoleRecord(await this.client.platformRole.create({ data: { ...input, permissions: input.permissions.join(' ') } }));
+  }
+
+  async updatePlatformRole(slug: string, patch: { name?: string; permissions?: string[] }): Promise<PlatformRoleRecord | null> {
+    const data: { name?: string; permissions?: string } = {};
+    if (patch.name !== undefined) data.name = patch.name;
+    if (patch.permissions !== undefined) data.permissions = patch.permissions.join(' ');
+    try {
+      return toPlatformRoleRecord(await this.client.platformRole.update({ where: { slug }, data }));
+    } catch {
+      return null; // no such role
+    }
+  }
+
+  async deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null> {
+    return this.client.$transaction(async (tx) => {
+      if (!(await tx.platformRole.findUnique({ where: { slug } }))) return null;
+      const accountIds = (await tx.user.findMany({ where: { platformRole: slug }, select: { id: true } })).map((u) => u.id);
+      await tx.user.updateMany({ where: { platformRole: slug }, data: { platformRole: replacement } });
+      await tx.platformRole.delete({ where: { slug } });
+      return { accountIds };
+    });
   }
 
   // ── Teams (#177) ────────────────────────────────────────────────────────────

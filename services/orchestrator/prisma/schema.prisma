@@ -41,6 +41,17 @@ model User {
   disabledAt DateTime?
 }
 
+// A platform role: what an account's `platformRole` points at. The four
+// built-ins are seeded by their migration; owner and admin always hold every
+// permission whatever is stored (platform.ts). Accounts point at the slug.
+model PlatformRole {
+  slug        String   @id
+  name        String
+  // Space-separated platform permissions; one this release does not know is ignored.
+  permissions String   @default("")
+  createdAt   DateTime @default(now())
+}
+
 // One unused recovery code (#229) — the answer to a lost phone. Stored as a
 // digest, deleted as it is used, so a code works exactly once.
 model RecoveryCode {

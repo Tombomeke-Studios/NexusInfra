@@ -107,6 +107,12 @@ scope (#228). A scope never adds what the account's role lacks.
 An account's role is kept as stored. A role that does not exist holds nothing — it is never read as
 `user`.
 
+Roles are rows of one table — the four built-ins, seeded by their migration, and any an administrator
+makes. The orchestrator holds the table in memory and reads it again after every role change (and once
+a minute, in case another process changed it), so a change applies on the next request. Owner and admin
+hold every permission whatever their rows say, including permissions added by a later release; until
+the table has been read, only the built-ins exist, so a custom role holds nothing rather than too much.
+
 **Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
 accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
 who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages

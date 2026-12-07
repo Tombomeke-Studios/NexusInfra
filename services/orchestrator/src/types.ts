@@ -29,6 +29,16 @@ export interface UserRecord {
   disabledAt?: string | null;
 }
 
+/** A platform role as stored: built-in or made by an administrator. `platform.ts` turns these into the role table. */
+export interface PlatformRoleRecord {
+  /** What an account's `platformRole` names. Never changes. */
+  slug: string;
+  name: string;
+  /** Platform permissions; one this release does not know is ignored when read. */
+  permissions: string[];
+  createdAt: string;
+}
+
 export interface CreateUserInput {
   id: string;
   email: string;
@@ -645,6 +655,19 @@ export interface Repository {
    * when it owns nothing. Null when there is no such account.
    */
   deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null>;
+
+  // Platform roles (custom roles).
+  /** Every platform role, the built-ins included, oldest first. */
+  listPlatformRoles(): Promise<PlatformRoleRecord[]>;
+  createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord>;
+  /** Rename a role or replace its permissions; null when there is no such role. */
+  updatePlatformRole(slug: string, patch: { name?: string; permissions?: string[] }): Promise<PlatformRoleRecord | null>;
+  /**
+   * Delete a role and move every account that has it to `replacement`, in one
+   * transaction — an account never points at a role that is gone. Answers the
+   * ids of the accounts moved, or null when there is no such role.
+   */
+  deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null>;
 
   // Teams (#177).
   createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord>;
