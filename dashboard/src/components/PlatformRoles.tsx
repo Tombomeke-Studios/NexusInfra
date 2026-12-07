@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { createRole, deleteRole, updateRole, type PermissionInfo, type PlatformRoleInfo, type RolesAnswer } from '../api';
+import { createRole, deleteRole, setDefaultRole, updateRole, type PermissionInfo, type PlatformRoleInfo, type RolesAnswer } from '../api';
 import type { PlatformPermission } from '../platformAccess';
 import { useToast } from './Toast';
 import { useDialog } from './Dialog';
 import { InfoHint } from './InfoHint';
 import { DangerZone } from './DangerZone';
-import { USER_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices, selectAllToggle, withBases } from '../rolesView';
+import { CANNOT_MAKE_DEFAULT, DEFAULT_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices, selectAllToggle, startingChoice, withBases } from '../rolesView';
 
 // The Roles list on the Accounts page: one line per platform role — name, how
 // many permissions, how many accounts — folded open to its permissions,
@@ -50,6 +50,7 @@ function RoleLine({ role, answer, mine, onChanged }: { role: PlatformRoleInfo; a
           <span className="domain-group__name">{role.name}</span>
         </span>
         <span className="account-line__meta">
+          {role.isDefault && <span className="badge badge--info" title="Every new account gets this role">Default</span>}
           {role.builtIn && <span className="badge">Built-in</span>}
           <span className="subtle domain-group__count">{permissionCount(role)}</span>
           <span className="subtle domain-group__count">{accountCount(role.accounts)}</span>
@@ -68,7 +69,7 @@ function RoleEditor({ role, answer, mine, onChanged }: { role: PlatformRoleInfo;
   const [name, setName] = useState(role.name);
   const [picked, setPicked] = useState<PlatformPermission[]>(role.permissions);
   const choices = replacementChoices(answer.roles, role.slug, mine);
-  const [replacement, setReplacement] = useState(choices.some((r) => r.slug === 'user') ? 'user' : (choices[0]?.slug ?? ''));
+  const [replacement, setReplacement] = useState(startingChoice(choices.map((r) => r.slug), answer.defaultRole));
   const [busy, setBusy] = useState(false);
 
   if (role.locked) {
@@ -76,6 +77,7 @@ function RoleEditor({ role, answer, mine, onChanged }: { role: PlatformRoleInfo;
       <p className="subtle" style={{ margin: 0, fontSize: '.88rem' }}>
         {role.name} always holds every permission, including ones added later, and cannot be changed.
         {role.slug === 'owner' ? ' Only an owner may change an admin or make someone an owner.' : ' Admins cannot change owners or other admins.'}
+        {' '}It is never the role new accounts get.
       </p>
     );
   }
@@ -99,6 +101,13 @@ function RoleEditor({ role, answer, mine, onChanged }: { role: PlatformRoleInfo;
       toast(`${name.trim()} is changed`, 'success', 'Roles');
       await onChanged();
     }, 'Could not change that role');
+
+  const makeDefault = () =>
+    run(async () => {
+      await setDefaultRole(role.slug);
+      toast(`New accounts now get ${role.name}`, 'success', 'Roles');
+      await onChanged();
+    }, 'Could not make that role the default');
 
   const remove = async () => {
     const moving = role.accounts > 0;
@@ -125,9 +134,9 @@ function RoleEditor({ role, answer, mine, onChanged }: { role: PlatformRoleInfo;
           <input id={`role-name-${role.slug}`} className="input" value={name} maxLength={32} onChange={(e) => setName(e.target.value)} />
         </div>
       )}
-      {role.editable && role.slug === 'user' && (
+      {role.editable && role.isDefault && (
         <p className="alert alert--warning" style={{ marginBottom: 12, fontSize: '.85rem' }}>
-          {USER_ROLE_WARNING}
+          {DEFAULT_ROLE_WARNING}
         </p>
       )}
       {!role.editable && (
@@ -140,6 +149,25 @@ function RoleEditor({ role, answer, mine, onChanged }: { role: PlatformRoleInfo;
         <button className="btn btn--primary btn--sm" data-ripple onClick={() => void save()} disabled={busy || !changed || !name.trim()}>
           Save
         </button>
+      )}
+      {!role.isDefault && mine.includes('roles.manage') && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10 }}>
+          <button
+            className="link-button"
+            type="button"
+            onClick={() => void makeDefault()}
+            disabled={busy || !role.canMakeDefault}
+            title={role.canMakeDefault ? 'Every new account gets this role from now on; accounts that exist keep theirs' : CANNOT_MAKE_DEFAULT}
+          >
+            Make default for new accounts
+          </button>
+          {!role.canMakeDefault && <InfoHint text={CANNOT_MAKE_DEFAULT} label="Why this cannot be the default" />}
+        </div>
+      )}
+      {role.isDefault && role.editable && !role.builtIn && (
+        <p className="subtle" style={{ margin: '10px 0 0', fontSize: '.85rem' }}>
+          Make another role the default before deleting this one.
+        </p>
       )}
       {role.deletable && (
         <DangerZone>

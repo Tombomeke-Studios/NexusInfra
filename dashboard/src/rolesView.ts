@@ -95,5 +95,16 @@ export function replacementChoices(roles: readonly PlatformRoleInfo[], slug: str
   return roles.filter((r) => r.slug !== slug && !r.locked && r.permissions.every((p) => mine.includes(p)));
 }
 
-/** Shown above the user role's permissions: a change there reaches everyone. */
-export const USER_ROLE_WARNING = 'Every new account gets this role — a change here applies to all of them.';
+/** Shown above the default role's permissions: a change there reaches everyone. */
+export const DEFAULT_ROLE_WARNING = 'Every new account gets this role — a change here applies to all of them.';
+
+/** Why the default cannot move to this role, for someone who manages roles. */
+export const CANNOT_MAKE_DEFAULT = 'Only a role whose permissions you all hold can be the default — never Owner or Admin, and on hosted none that administers accounts, roles or billing.';
+
+/**
+ * Which of `choices` a picker starts on: `preferred` (the server's default
+ * role) when it is one of them, else the first. Empty when there are none.
+ */
+export function startingChoice(choices: readonly string[], preferred: string | undefined): string {
+  return preferred !== undefined && choices.includes(preferred) ? preferred : (choices[0] ?? '');
+}

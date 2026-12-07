@@ -405,6 +405,8 @@ export interface CurrentUser {
   permissions?: PlatformPermission[];
   /** The roles this account may create others with (`GET /me`, account managers only). */
   creatableRoles?: PlatformRole[];
+  /** The role every new account gets — what the new-account form starts on (`GET /me`, account managers only). */
+  defaultRole?: PlatformRole;
 }
 
 /** What the caller may do to one account — the orchestrator's rank rules, answered per row. */
@@ -634,14 +636,20 @@ export interface PlatformRoleInfo {
   accounts: number;
   editable: boolean;
   deletable: boolean;
-  /** Permissions this role can never be given here (the user role on hosted). */
+  /** Permissions this role can never be given here (the default role on hosted). */
   forbidden: PlatformPermission[];
+  /** Every new account gets this role. */
+  isDefault: boolean;
+  /** Whether the caller may make it the default. */
+  canMakeDefault: boolean;
 }
 
 export interface RolesAnswer {
   permissions: PermissionInfo[];
   roles: PlatformRoleInfo[];
   canCreate: boolean;
+  /** The slug of the role every new account gets. */
+  defaultRole: PlatformRole;
 }
 
 export function listRoles(): Promise<RolesAnswer> {
@@ -656,7 +664,12 @@ export function updateRole(slug: string, patch: { name?: string; permissions?: P
   return request(`/roles/${encodeURIComponent(slug)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
-/** Delete a role; its accounts move to `replacement` (the user role when absent). */
+/** Make a role the one every new account gets. */
+export function setDefaultRole(slug: string): Promise<PlatformRoleInfo> {
+  return request('/roles/default', { method: 'PUT', body: JSON.stringify({ slug }) });
+}
+
+/** Delete a role; its accounts move to `replacement` (the default role when absent). */
 export function deleteRole(slug: string, replacement?: string): Promise<{ accountsMoved: number }> {
   return request(`/roles/${encodeURIComponent(slug)}`, { method: 'DELETE', body: JSON.stringify(replacement ? { replacement } : {}) });
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { PermissionInfo, PlatformRoleInfo } from './api';
 import type { PlatformPermission } from './platformAccess';
-import { accountCount, canOwnServers, groupPermissions, permissionCount, permissionLock, replacementChoices, roleName, selectAllToggle, withBases } from './rolesView';
+import { accountCount, canOwnServers, groupPermissions, permissionCount, permissionLock, replacementChoices, roleName, selectAllToggle, startingChoice, withBases } from './rolesView';
 
 const role = (slug: string, permissions: PlatformRoleInfo['permissions'], extra: Partial<PlatformRoleInfo> = {}): PlatformRoleInfo => ({
   slug,
@@ -13,6 +13,8 @@ const role = (slug: string, permissions: PlatformRoleInfo['permissions'], extra:
   editable: true,
   deletable: false,
   forbidden: [],
+  isDefault: slug === 'user',
+  canMakeDefault: false,
   ...extra,
 });
 
@@ -104,5 +106,14 @@ describe('rolesView', () => {
   it('offers as replacements only other roles below admin that you hold all of', () => {
     expect(replacementChoices(roles, 'support', ['servers.create', 'accounts.view']).map((r) => r.slug)).toEqual(['user']);
     expect(replacementChoices(roles, 'support', ['servers.create', 'nodes.view']).map((r) => r.slug)).toEqual(['observer', 'user']);
+  });
+});
+
+describe('startingChoice', () => {
+  it('starts on the role the server names when it is offered, else the first', () => {
+    expect(startingChoice(['user', 'member'], 'member')).toBe('member');
+    expect(startingChoice(['user', 'observer'], 'member')).toBe('user');
+    expect(startingChoice(['user'], undefined)).toBe('user');
+    expect(startingChoice([], 'member')).toBe('');
   });
 });

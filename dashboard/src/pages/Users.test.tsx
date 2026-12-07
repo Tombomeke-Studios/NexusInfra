@@ -252,6 +252,8 @@ describe('Users — roles', () => {
     editable: !['owner', 'admin'].includes(slug),
     deletable: false,
     forbidden: [],
+    isDefault: slug === 'user',
+    canMakeDefault: false,
     ...extra,
   });
   const ROLES = {
@@ -264,6 +266,7 @@ describe('Users — roles', () => {
       role('support', 'Support desk', ['accounts.view'], { accounts: 2, deletable: true }),
     ],
     canCreate: true,
+    defaultRole: 'user',
   };
   const ROWS = [
     { ...ADMIN, allowed: ['password', 'edit'], assignableRoles: [] },
@@ -308,7 +311,7 @@ describe('Users — roles', () => {
     expect(options).toEqual(['User', 'Observer', 'Admin', 'Support desk']);
   });
 
-  it('warns when the User role is edited, and saves the permissions ticked', async () => {
+  it('warns when the default role is edited, and saves the permissions ticked', async () => {
     renderUsers();
     const user = within(await screen.findByTestId('role-user'));
     expect(user.getByText(/Every new account gets this role/)).toBeInTheDocument();
@@ -316,6 +319,54 @@ describe('Users — roles', () => {
     await userEvent.click(user.getByRole('button', { name: 'Save' }));
     const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles/user') && o?.method === 'PATCH');
     expect(JSON.parse(call![1].body as string)).toEqual({ permissions: ['servers.create', 'nodes.view'] });
+  });
+
+  it('marks the default role on its line, and the warning moves with it', async () => {
+    answer(ADMIN, {
+      ...ROLES,
+      defaultRole: 'support',
+      roles: ROLES.roles.map((r) => ({ ...r, isDefault: r.slug === 'support' })),
+    });
+    renderUsers();
+    const support = within(await screen.findByTestId('role-support'));
+    expect(support.getByText('Default', { selector: '.badge' })).toBeInTheDocument();
+    expect(support.getByText(/Every new account gets this role/)).toBeInTheDocument();
+    expect(support.getByText(/Make another role the default before deleting/)).toBeInTheDocument();
+    const user = within(screen.getByTestId('role-user'));
+    expect(user.queryByText('Default', { selector: '.badge' })).not.toBeInTheDocument();
+    expect(user.queryByText(/Every new account gets this role/)).not.toBeInTheDocument();
+  });
+
+  it('makes a role the default for new accounts, and only where the server allows it', async () => {
+    answer(ADMIN, { ...ROLES, roles: ROLES.roles.map((r) => (r.slug === 'observer' ? { ...r, canMakeDefault: true } : r)) });
+    renderUsers();
+    const observer = within(await screen.findByTestId('role-observer'));
+    await userEvent.click(observer.getByRole('button', { name: 'Make default for new accounts' }));
+    const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles/default') && o?.method === 'PUT');
+    expect(JSON.parse(call![1].body as string)).toEqual({ slug: 'observer' });
+
+    expect(within(screen.getByTestId('role-support')).getByRole('button', { name: 'Make default for new accounts' })).toBeDisabled();
+    expect(within(screen.getByTestId('role-support')).getByRole('button', { name: /Why this cannot be the default/ })).toBeInTheDocument();
+    // Not offered on the default itself, on Owner and Admin, or to someone who does not manage roles.
+    expect(within(screen.getByTestId('role-user')).queryByRole('button', { name: 'Make default for new accounts' })).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('role-owner')).queryByRole('button', { name: 'Make default for new accounts' })).not.toBeInTheDocument();
+  });
+
+  it('hides the default action from someone who does not manage roles', async () => {
+    const watcher = { ...ADMIN, platformRole: 'observer', permissions: ['accounts.view'], creatableRoles: undefined };
+    answer(watcher);
+    renderUsers();
+    const support = within(await screen.findByTestId('role-support'));
+    expect(support.queryByRole('button', { name: 'Make default for new accounts' })).not.toBeInTheDocument();
+  });
+
+  it('starts the new-account form on the default role the server names', async () => {
+    answer({ ...ADMIN, creatableRoles: ['owner', 'admin', 'observer', 'user', 'support'], defaultRole: 'support' });
+    renderUsers();
+    await screen.findByTestId('role-support');
+    await userEvent.click(screen.getByRole('button', { name: 'New account' }));
+    expect(screen.getByRole('button', { name: 'Support desk' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'User' })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('greys out the permissions you do not hold, and what a role can never get', async () => {
@@ -369,7 +420,14 @@ describe('Users — roles', () => {
     expect(JSON.parse(call![1].body as string)).toEqual({ name: 'Auditors', permissions: ['nodes.view'] });
   });
 
-  it('deletes a role in use after picking where its accounts go — User unless changed', async () => {
+  it('offers the default role first for where a deleted role\'s accounts go', async () => {
+    answer(ADMIN, { ...ROLES, defaultRole: 'observer', roles: ROLES.roles.map((r) => ({ ...r, isDefault: r.slug === 'observer' })) });
+    renderUsers();
+    const support = within(await screen.findByTestId('role-support'));
+    expect(support.getByLabelText('Move its accounts to')).toHaveValue('observer');
+  });
+
+  it('deletes a role in use after picking where its accounts go — the default role unless changed', async () => {
     renderUsers();
     const support = within(await screen.findByTestId('role-support'));
     const picker = support.getByLabelText('Move its accounts to');

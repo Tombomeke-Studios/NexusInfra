@@ -852,6 +852,12 @@ input[type='range']::-moz-range-thumb {
 .link-button:hover {
   text-decoration-thickness: 2px;
 }
+/* "Make default for new accounts" for a role that cannot be (the hint beside it says why). */
+.link-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+  text-decoration: none;
+}
 
 /* ── Auth (login) ───────────────────────────────────────────────────────── */
 .auth-wrap {

@@ -22,7 +22,7 @@ import { formatRelative } from '../format';
 import { Loading } from '../components/Loading';
 import { hasPermission } from '../platformAccess';
 import { PlatformRoles } from '../components/PlatformRoles';
-import { canOwnServers, permissionCount, roleName } from '../rolesView';
+import { canOwnServers, permissionCount, roleName, startingChoice } from '../rolesView';
 
 // Accounts (#222) — who can sign in, and what an administrator may do to each.
 //
@@ -121,7 +121,8 @@ export function Users() {
 
       {manages && creating && (
         <CreateAccount
-          roles={me?.creatableRoles ?? ['user']}
+          roles={me?.creatableRoles ?? []}
+          defaultRole={me?.defaultRole}
           roleList={roles}
           onDone={() => setCreating(false)}
           onCreated={load}
@@ -146,11 +147,14 @@ export function Users() {
 /** The new-account form, opened from the page's button. */
 function CreateAccount({
   roles,
+  defaultRole,
   roleList,
   onDone,
   onCreated,
 }: {
   roles: PlatformRole[];
+  /** The role new accounts get (`/me`): the form starts on it when the caller may give it. */
+  defaultRole: PlatformRole | undefined;
   roleList: PlatformRoleInfo[] | null;
   onDone: () => void;
   onCreated: () => Promise<void>;
@@ -159,7 +163,7 @@ function CreateAccount({
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
-  const [platformRole, setPlatformRole] = useState<PlatformRole>('user');
+  const [platformRole, setPlatformRole] = useState<PlatformRole>(() => startingChoice(orderRoles(roles, roleList), defaultRole));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -168,7 +172,8 @@ function CreateAccount({
     setError(null);
     setBusy(true);
     try {
-      const created = await createUser({ email: email.trim(), password, displayName: displayName.trim() || undefined, platformRole });
+      // No role to pick (an older orchestrator): the server gives its default.
+      const created = await createUser({ email: email.trim(), password, displayName: displayName.trim() || undefined, platformRole: platformRole || undefined });
       toast(`${created.email} can now sign in`, 'success', 'Accounts');
       await onCreated();
       onDone();
