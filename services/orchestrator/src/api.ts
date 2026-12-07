@@ -8,7 +8,7 @@ import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
 import { principalOf, requirePlatformPermission } from './auth.js';
-import { memberNodeView, seesFullNodes } from './nodeView.js';
+import { nodeSightOf, nodeViewFor } from './nodeView.js';
 import { HISTORY_RANGES, nodeHistory, parseRange, rangeStart, serverHistory } from './resourceHistory.js';
 import { accessGuard, accessOf, requirePermission, resolveAccess, teamStandingOn } from './accessGuard.js';
 import { can, isGrantableRole, resolveRole, type Permission } from './access.js';
@@ -1448,9 +1448,9 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   router.get('/nodes', async (req: Request, res: Response) => {
     const now = Date.now();
-    // Only administrators see how a node is reached (its address, agent URL,
-    // connection and link state); everyone else gets the member view.
-    const full = seesFullNodes(principalOf(req));
+    // Where a node is (its address, agent URL, connection and link state) is
+    // `nodes.network`; everyone else gets the member view.
+    const sight = nodeSightOf(principalOf(req));
     const nodes = await repo.listNodes();
     // Each node carries what it has, what it has already promised, and what it is
     // using — three different numbers (#275). "How much can I still give a new
@@ -1474,7 +1474,7 @@ export function createApiRouter(deps: ApiDeps): Router {
             overCommitted: isOverCommitted(capacity),
           },
         };
-        return full ? view : memberNodeView(view);
+        return nodeViewFor(view, sight);
       })
     );
   });
@@ -1499,11 +1499,16 @@ export function createApiRouter(deps: ApiDeps): Router {
       // A new node is direct unless told otherwise; an existing one keeps what it was.
       connection: connection ?? (existing ? undefined : 'direct'),
     });
-    return res.status(201).json({
-      ...node,
-      ...(node.connection === 'outbound' ? { linked: links.isLinked(node.id) } : {}),
-      health: nodeHealth(node, Date.now()),
-    });
+    return res.status(201).json(
+      nodeViewFor(
+        {
+          ...node,
+          ...(node.connection === 'outbound' ? { linked: links.isLinked(node.id) } : {}),
+          health: nodeHealth(node, Date.now()),
+        },
+        nodeSightOf(principalOf(req))
+      )
+    );
   });
 
   // Mint (or rotate) a node's agent link token (#416). Returned once, stored only
@@ -1522,11 +1527,11 @@ export function createApiRouter(deps: ApiDeps): Router {
   // A node's host-port pool (#233). Existing allocations outside a new range
   // are kept — servers are not renumbered behind their owners' backs — and the
   // answer says how many there are.
-  // Every server on a node by disk use, largest first (#347). Administrators
-  // only: it lists every account's servers. A volume the panel has no server
+  // Every server on a node by disk use, largest first (#347). `nodes.stats`:
+  // it lists every account's servers. A volume the panel has no server
   // for is named as such — data a deletion left behind is the first place to
   // look when a disk fills.
-  router.get('/nodes/:id/disk', requirePlatformPermission('nodes.view'), async (req: Request, res: Response) => {
+  router.get('/nodes/:id/disk', requirePlatformPermission('nodes.stats'), async (req: Request, res: Response) => {
     const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
     if (!node) return res.status(404).json({ error: 'node not found' });
     // This answer is how a client proves it can control a node (NexusFleet relies
@@ -1546,9 +1551,9 @@ export function createApiRouter(deps: ApiDeps): Router {
     });
   });
 
-  // A node's resource history. Administrators only, like the rest of a node's
-  // detail: it is the whole machine, every account's servers included.
-  router.get('/nodes/:id/history', requirePlatformPermission('nodes.view'), async (req: Request, res: Response) => {
+  // A node's resource history. `nodes.stats`, like disk by server: it is the
+  // whole machine, every account's servers included.
+  router.get('/nodes/:id/history', requirePlatformPermission('nodes.stats'), async (req: Request, res: Response) => {
     const range = parseRange(req.query.range);
     if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
     const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
@@ -1567,7 +1572,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     const outside = parsed.range
       ? (await repo.listPortAllocations({ nodeId: node.id })).filter((a) => a.port < parsed.range!.start || a.port > parsed.range!.end).length
       : 0;
-    return res.json({ ...node, health: nodeHealth(node, Date.now()), outsideRange: outside });
+    return res.json({ ...nodeViewFor({ ...node, health: nodeHealth(node, Date.now()) }, nodeSightOf(principalOf(req))), outsideRange: outside });
   });
 
   // Every port held on a node, and by which server — administrators only, since
@@ -1590,7 +1595,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     if (!existing) return res.status(404).json({ error: 'node not found' });
 
     const node = await repo.registerNode({ id: req.params.id, maintenance });
-    return res.json({ ...node, health: nodeHealth(node, Date.now()) });
+    return res.json(nodeViewFor({ ...node, health: nodeHealth(node, Date.now()) }, nodeSightOf(principalOf(req))));
   });
 
   // Deregister a node — refused while it still hosts a running deployment. An id

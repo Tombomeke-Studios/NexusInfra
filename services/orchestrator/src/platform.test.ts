@@ -12,11 +12,13 @@ import {
   isBuiltInRole,
   isLockedRole,
   loadRoleTable,
+  missingRequirements,
   needsAdminScope,
   platformPermissionsOf,
   rankOf,
   roleTable,
   setActiveRoleTable,
+  withRequirements,
 } from './platform.js';
 
 describe('platform permissions', () => {
@@ -32,7 +34,7 @@ describe('platform permissions', () => {
   });
 
   it('lets an observer see the panel and change nothing, not even create a server', () => {
-    expect(platformPermissionsOf('observer')).toEqual(['servers.all.view', 'nodes.view', 'accounts.view', 'system.view', 'notify.nodeEvents']);
+    expect(platformPermissionsOf('observer')).toEqual(['servers.all.view', 'nodes.view', 'nodes.stats', 'nodes.network', 'accounts.view', 'system.view', 'notify.nodeEvents']);
     expect(canOnPlatform('observer', 'servers.create')).toBe(false);
   });
 
@@ -165,6 +167,19 @@ describe('the role table (custom roles)', () => {
     expect(canOnPlatform('support', 'accounts.manage', table)).toBe(true);
     expect(canOnPlatform('support', 'nodes.view', table)).toBe(false);
     expect([...table.keys()]).toEqual(['owner', 'admin', 'observer', 'user', 'support', 'viewer']);
+  });
+
+  it('drops a permission that adds to one the role lacks: node stats or addresses without nodes.view', () => {
+    const t = roleTable([
+      { slug: 'alone', name: 'Alone', permissions: ['nodes.stats', 'nodes.network', 'servers.create'] },
+      { slug: 'whole', name: 'Whole', permissions: ['nodes.view', 'nodes.stats', 'nodes.network'] },
+      { slug: 'observer', name: 'Observer', permissions: ['nodes.network'] },
+    ]);
+    expect(platformPermissionsOf('alone', t)).toEqual(['servers.create']);
+    expect(platformPermissionsOf('whole', t)).toEqual(['nodes.view', 'nodes.stats', 'nodes.network']);
+    expect(platformPermissionsOf('observer', t)).toEqual([]);
+    expect(withRequirements(['nodes.stats', 'nodes.view'])).toEqual(['nodes.stats', 'nodes.view']);
+    expect(missingRequirements(['nodes.network', 'servers.create'])).toEqual([{ permission: 'nodes.network', requires: 'nodes.view' }]);
   });
 
   it('gives roles.manage to owner and admin only, behind the admin scope', () => {

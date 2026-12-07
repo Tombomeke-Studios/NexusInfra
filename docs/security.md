@@ -97,12 +97,18 @@ dozen places, which is a dozen places to update for every new role and one place
 | Role | Holds |
 |---|---|
 | **user** | `servers.create` — servers of their own, and whatever is shared with them |
-| **observer** | `servers.all.view`, `nodes.view`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
+| **observer** | `servers.all.view`, `nodes.view`, `nodes.stats`, `nodes.network`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
 | **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, platform roles (`roles.manage`), the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
 
 An API token may use the permissions that administer the installation (`nodes.*`, `proxy.*`,
 `accounts.*`, `roles.manage`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin`
 scope (#228). A scope never adds what the account's role lacks.
+
+**Node visibility is three permissions.** `nodes.view` opens the node pages (and who holds which port on a
+node); `nodes.stats` adds a node's resource history and its disk use per server; `nodes.network` adds where
+a machine is — its address, agent URL, connection and link state, and its proxy address. The last two only
+add to `nodes.view`: a role cannot be given one without it, and a stored role that somehow holds one alone
+is read as not holding it. Every account, whatever it holds, keeps the member view of the node list.
 
 An account's role is kept as stored. A role that does not exist holds nothing — it is never read as
 `user`.
@@ -159,15 +165,16 @@ Values are stored as before, in the orchestrator's database. Which variables the
 (`secretEnvKeys`) is a display choice so a value is not on screen by accident; it is not encryption. An
 environment edit is logged by variable name only, never by value.
 
-### How a node is reached is for administrators only
+### How a node is reached is `nodes.network` only
 
 `GET /nodes` is open to every signed-in account, because creating and resizing a server needs the
 nodes' names, health and capacity. It used to return each node's whole record, so any account — a
-hosted customer included — could read the fleet's internal addresses and agent URLs. Now only a
-platform administrator (and, for an API token, one with the `admin` scope) sees a node whole; everyone
-else gets the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection` and
-`linked`. The member view is an **allowlist**: a field added to the node record later stays hidden from
-members until someone adds it there on purpose. A node's `gpus` were added on purpose: the model and how
+hosted customer included — could read the fleet's internal addresses and agent URLs. Now everyone gets
+the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection`, `linked` and the
+proxy fields; only `nodes.network` (with `nodes.view`, and for an API token the `admin` scope) adds them.
+Owner, admin and observer hold it. Both lists are **allowlists**: a field added to the node record later
+stays hidden from everyone until someone adds it to one on purpose. The Proxy tab (`proxy.view`) shows the
+entry nodes' addresses on its own, since that is where DNS must point. A node's `gpus` were added on purpose: the model and how
 busy each card is help choose where a server goes, like CPU and RAM. They come from the agent, which may
 run on a machine of its own, so the orchestrator checks them before anyone sees them (`nodeGpus.ts`):
 a bounded list, plain-text names, figures in range.

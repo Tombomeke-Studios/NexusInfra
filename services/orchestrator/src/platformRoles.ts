@@ -17,6 +17,7 @@ import {
   isBuiltInRole,
   isLockedRole,
   isPlatformPermission,
+  missingRequirements,
   type PlatformPermission,
   type RoleTable,
 } from './platform.js';
@@ -91,6 +92,8 @@ export function roleChangeProblem(input: RoleChangeInput): { status: number; err
     if (isLockedRole(slug)) return { status: 409, error: 'Owner and Admin always hold every permission and cannot be changed' };
     if (!holdsEveryPermissionOf(actor, slug, table)) return { status: 403, error: "you can only change a role whose permissions you all hold" };
   }
+  const alone = missingRequirements(permissions);
+  if (alone.length) return { status: 400, error: alone.map((m) => `${m.permission} adds to ${m.requires}: give that too`).join('; ') };
   const beyond = permissions.filter((p) => !canOnPlatform(actor, p, table));
   if (beyond.length) return { status: 403, error: `you can only give permissions you hold yourself: ${beyond.join(', ')}` };
   const forbidden = permissions.filter((p) => forbiddenPermissions(slug ?? '', hosted).includes(p));

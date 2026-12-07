@@ -51,6 +51,11 @@ describe('changing a role', () => {
     expect(change('admin', 'ops', ['nodes.view'])).toBeNull();
   });
 
+  it('refuses node stats or addresses without nodes.view, which they add to', () => {
+    expect(change('admin', 'ops', ['nodes.stats'])).toEqual({ status: 400, error: 'nodes.stats adds to nodes.view: give that too' });
+    expect(change('admin', null, ['nodes.view', 'nodes.stats', 'nodes.network'])).toBeNull();
+  });
+
   it('keeps account, role and billing administration out of the user role on hosted only', () => {
     expect(forbiddenPermissions('user', true)).toEqual(['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin']);
     expect(forbiddenPermissions('user', false)).toEqual([]);

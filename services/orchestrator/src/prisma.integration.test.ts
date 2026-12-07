@@ -281,7 +281,9 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
   it('seeds the built-in roles and deletes a role in one go, moving its accounts', async () => {
     const seeded = await repo.listPlatformRoles();
     expect(seeded.map((r) => r.slug).sort()).toEqual(['admin', 'observer', 'owner', 'user']);
-    expect(seeded.find((r) => r.slug === 'observer')?.permissions).toEqual(['servers.all.view', 'nodes.view', 'accounts.view', 'system.view', 'notify.nodeEvents']);
+    // 20261207160000 gave every role holding nodes.view the two permissions split off it.
+    expect(seeded.find((r) => r.slug === 'observer')?.permissions).toEqual(['servers.all.view', 'nodes.view', 'nodes.stats', 'nodes.network', 'accounts.view', 'system.view', 'notify.nodeEvents']);
+    expect(seeded.find((r) => r.slug === 'user')?.permissions).toEqual(['servers.create']);
     expect(seeded.find((r) => r.slug === 'admin')?.permissions).toContain('roles.manage');
 
     await repo.createPlatformRole({ slug: 'helpdesk', name: 'Helpdesk', permissions: ['accounts.view', 'accounts.manage'] });

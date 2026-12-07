@@ -21,8 +21,16 @@ export type PlatformPermission =
   | 'servers.all.manage'
   /** Bind a directory of a node into a server (#268) — a host-escape primitive. */
   | 'servers.importDirectory'
-  /** See nodes whole (addresses, agent URL, link state), their disk and history. */
+  /**
+   * The node pages for administrators: who holds which port on a node, and the
+   * base that `nodes.stats` and `nodes.network` add to. The node list itself —
+   * name, status, location, maintenance, live figures — every account sees.
+   */
   | 'nodes.view'
+  /** A node's resource history and disk use per server (adds to `nodes.view`). */
+  | 'nodes.stats'
+  /** Where a node is: its address, agent URL, connection and link state, proxy address (adds to `nodes.view`). */
+  | 'nodes.network'
   /** Add, change, move servers between and remove nodes. */
   | 'nodes.manage'
   /** See the reverse proxy: every node's role and every route. */
@@ -56,6 +64,8 @@ export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'servers.all.manage',
   'servers.importDirectory',
   'nodes.view',
+  'nodes.stats',
+  'nodes.network',
   'nodes.manage',
   'proxy.view',
   'proxy.manage',
@@ -77,14 +87,17 @@ export type PermissionGroup = 'servers' | 'nodes' | 'proxy' | 'accounts' | 'syst
 /**
  * Each permission's group and the words the panel shows for it — answered by
  * `GET /roles`, so the dashboard keeps no copy of the list. In the order of
- * `PLATFORM_PERMISSIONS`.
+ * `PLATFORM_PERMISSIONS`. `requires`: a permission that only adds to another
+ * one, and means nothing without it — a role holds it only with that one too.
  */
-export const PERMISSION_INFO: Record<PlatformPermission, { group: PermissionGroup; label: string }> = {
+export const PERMISSION_INFO: Record<PlatformPermission, { group: PermissionGroup; label: string; requires?: PlatformPermission }> = {
   'servers.create': { group: 'servers', label: 'Create servers of their own' },
   'servers.all.view': { group: 'servers', label: 'See every server (no secrets)' },
   'servers.all.manage': { group: 'servers', label: 'Manage every server, as its owner' },
   'servers.importDirectory': { group: 'servers', label: "Bind a node's directory into a server" },
-  'nodes.view': { group: 'nodes', label: 'See nodes whole: addresses, disk, history' },
+  'nodes.view': { group: 'nodes', label: 'See the node pages and who holds which port' },
+  'nodes.stats': { group: 'nodes', label: 'Resource history and disk by server', requires: 'nodes.view' },
+  'nodes.network': { group: 'nodes', label: 'Addresses, agent URLs and connections', requires: 'nodes.view' },
   'nodes.manage': { group: 'nodes', label: 'Add, change and remove nodes' },
   'proxy.view': { group: 'proxy', label: 'See the reverse proxy' },
   'proxy.manage': { group: 'proxy', label: 'Change the reverse proxy' },
@@ -125,9 +138,10 @@ const USER: readonly PlatformPermission[] = ['servers.create'];
  * Sees the whole panel, changes nothing (Liam, 2026-12-06): every server as a
  * server viewer — status, stats, logs, settings, but never environment values,
  * files, the console or the terminal, which can hold passwords — the nodes
- * whole, the accounts and the System page. Cannot create or own servers.
+ * whole (their stats and where they are too), the accounts and the System page.
+ * Cannot create or own servers.
  */
-const OBSERVER: readonly PlatformPermission[] = ['servers.all.view', 'nodes.view', 'accounts.view', 'system.view', 'notify.nodeEvents'];
+const OBSERVER: readonly PlatformPermission[] = ['servers.all.view', 'nodes.view', 'nodes.stats', 'nodes.network', 'accounts.view', 'system.view', 'notify.nodeEvents'];
 
 /**
  * Owner and admin hold everything. What sets an owner apart is not a permission
@@ -165,8 +179,29 @@ export interface PlatformRoleDefinition {
 export type RoleTable = ReadonlyMap<string, PlatformRoleDefinition>;
 
 /**
+ * `permissions` less any that adds to a permission not among them
+ * (`PERMISSION_INFO[p].requires`): `nodes.stats` without `nodes.view` is
+ * nothing, so it is never held that way.
+ */
+export function withRequirements(permissions: readonly PlatformPermission[]): PlatformPermission[] {
+  return permissions.filter((p) => {
+    const base = PERMISSION_INFO[p].requires;
+    return !base || permissions.includes(base);
+  });
+}
+
+/** The permissions in `permissions` whose base permission is missing — a role cannot be given those alone. */
+export function missingRequirements(permissions: readonly PlatformPermission[]): { permission: PlatformPermission; requires: PlatformPermission }[] {
+  return permissions.flatMap((p) => {
+    const base = PERMISSION_INFO[p].requires;
+    return base && !permissions.includes(base) ? [{ permission: p, requires: base }] : [];
+  });
+}
+
+/**
  * The role table from stored rows (`repo.listPlatformRoles()`). A permission
- * this release does not know is dropped; owner and admin get every permission
+ * this release does not know is dropped, and so is one whose base permission
+ * the row lacks (`withRequirements`); owner and admin get every permission
  * whatever is stored; a built-in row that is missing stands in as it started.
  * Built-ins first, then the rest in the order given.
  */
@@ -174,12 +209,12 @@ export function roleTable(rows: readonly { slug: string; name: string; permissio
   const table = new Map<string, PlatformRoleDefinition>();
   for (const slug of BUILT_IN_ROLES) {
     const row = rows.find((r) => r.slug === slug);
-    const permissions = isLockedRole(slug) || !row ? PLATFORM_ROLE_PERMISSIONS[slug] : PLATFORM_PERMISSIONS.filter((p) => row.permissions.includes(p));
+    const permissions = isLockedRole(slug) || !row ? PLATFORM_ROLE_PERMISSIONS[slug] : withRequirements(PLATFORM_PERMISSIONS.filter((p) => row.permissions.includes(p)));
     table.set(slug, { slug, name: BUILT_IN_NAMES[slug], permissions });
   }
   for (const row of rows) {
     if (table.has(row.slug)) continue;
-    table.set(row.slug, { slug: row.slug, name: row.name, permissions: PLATFORM_PERMISSIONS.filter((p) => row.permissions.includes(p)) });
+    table.set(row.slug, { slug: row.slug, name: row.name, permissions: withRequirements(PLATFORM_PERMISSIONS.filter((p) => row.permissions.includes(p))) });
   }
   return table;
 }
@@ -246,6 +281,8 @@ export function holdsEveryPermissionOf(holder: string, role: string, roles: Role
  */
 const ADMIN_SCOPED: ReadonlySet<PlatformPermission> = new Set<PlatformPermission>([
   'nodes.view',
+  'nodes.stats',
+  'nodes.network',
   'nodes.manage',
   'proxy.view',
   'proxy.manage',

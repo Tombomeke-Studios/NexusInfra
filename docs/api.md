@@ -227,7 +227,9 @@ the account's billing records stay with the Billing Bridge.
 
 Every platform role and every permission, so the panel keeps no copy of either:
 `{ permissions: [{ id, group, label }], roles: [...], canCreate }`. A permission's `group` is `servers`,
-`nodes`, `proxy`, `accounts`, `system` or `other`. Each role has `slug` (what accounts point at; never
+`nodes`, `proxy`, `accounts`, `system` or `other`. A permission that only adds to another carries
+`requires` — `nodes.stats` and `nodes.network` require `nodes.view` — and a role given it without that one is
+`400`. Each role has `slug` (what accounts point at; never
 changes), `name`, `builtIn`, `locked` (owner and admin), `permissions`, `accounts` (how many have it),
 `editable` and `deletable` (for the caller), and `forbidden` — permissions it can never be given here.
 Built-ins come first.
@@ -780,7 +782,7 @@ stays `409`, and is said before the range. Each port let through is logged on th
 | Method + path | Purpose |
 |---|---|
 | `PATCH /nodes/:id/ports` | Platform admin. `{ range: { start, end } }`, or `{ range: null }` to remove it. Existing ports outside a new range are **kept**, not renumbered; the answer says how many (`outsideRange`). |
-| `GET /nodes/:id/ports` | Platform admin. `[{ port, deploymentId, name, primary }]` |
+| `GET /nodes/:id/ports` | `nodes.view`. `[{ port, deploymentId, name, primary }]` |
 | `PUT /deployments/:id/ports/primary` | `server.edit`. `{ port }` — which of the server's ports the Network tab shows first. `404` if it holds no such port. |
 
 `GET /deployments/:id` carries `portAllocations: [{ port, primary }]`. Servers created before this
@@ -967,7 +969,7 @@ it is not running, `502` if the node operation fails.
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/disk` | How much disk this server uses (`server.stats`): `{ measuredAt, volumesBytes, writableBytes, volumes: [{ name, path, bytes }] }` — its data volumes and its container's own layer, measured by the node that holds them. `null` is something Docker could not measure, never a 0. `502` when the node cannot answer |
-| `GET /nodes/:id/disk` | Every server on the node by disk use, largest first — platform administrators only. Each row also carries `name` and `known`; `known: false` is data whose server the panel no longer has |
+| `GET /nodes/:id/disk` | Every server on the node by disk use, largest first — `nodes.stats`. Each row also carries `name` and `known`; `known: false` is data whose server the panel no longer has |
 
 The node caches its measurement for a minute: Docker walks every volume to take it. Nothing here
 limits anything — enforcing a cap is #278.
@@ -977,7 +979,7 @@ limits anything — enforcing a cap is #278.
 | Method & path | Who | Answer |
 |---|---|---|
 | `GET /deployments/:id/history?range=` | anyone with `server.stats` (as the live stats) | The server's CPU, memory and network over the range |
-| `GET /nodes/:id/history?range=` | platform administrators | The node's CPU, memory, disk and GPU over the range |
+| `GET /nodes/:id/history?range=` | `nodes.stats` | The node's CPU, memory, disk and GPU over the range |
 
 `range` is `1h` (default), `3h`, `24h` or `7d`; anything else is `400`. Samples are stored per minute and
 kept for seven days. The answer is `{ range, bucketMinutes, from, to, points }`: one point per bucket that
@@ -1173,8 +1175,8 @@ node and the off-site store the same way (#390). An imported host directory (#26
 ### `GET /nodes`
 
 Registered nodes with their latest resources and derived `health` (`healthy | degraded | offline`).
-Each carries `connection` (`direct | outbound`, #416); an outbound node also carries `linked` — whether its
-agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
+With `nodes.network`, each carries `connection` (`direct | outbound`, #416); an outbound node also carries
+`linked` — whether its agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
 whether it can be controlled.
 
 A node whose agent can see NVIDIA GPUs (see [GPU monitoring](deployment.md#gpu-monitoring)) also carries
@@ -1184,10 +1186,12 @@ without a GPU it can see has no `gpus` field. The list is live only — it is no
 orchestrator restart it appears with the node's next beat (within 5 s). What an agent reports is checked
 first: at most 16 cards, names of plain text up to 128 characters, figures finite and in range.
 
-Every signed-in account may call it, but only a platform administrator — for an API token, one with the
-`admin` scope — sees the whole node. Everyone else gets the member view: the same list without
-`ipAddress`, `agentUrl`, `connection` and `linked`. Name, location, resources (`gpus` included), `health`,
-`maintenance`, the port range and `capacity` stay, since creating and resizing a server read them.
+Every signed-in account may call it and gets the member view: name, location, resources (`gpus`
+included), `health`, `maintenance`, the port range and `capacity`, since creating and resizing a server
+read them. Where a node is — `ipAddress`, `agentUrl`, `connection`, `linked`, `proxyRole`, `proxyAddress`,
+`proxyLanRanges` — comes only with `nodes.network` (on top of `nodes.view`; for an API token, with the
+`admin` scope). Both views are allowlists: a new node field appears in neither until it is added to one.
+`POST /nodes`, `PATCH /nodes/:id/ports` and `PATCH /nodes/:id/maintenance` answer the node the same way.
 
 ### `POST /nodes`
 

@@ -65,6 +65,9 @@ describe('platform roles over HTTP', () => {
     ]);
     expect(res.body.roles[0]).toMatchObject({ name: 'Owner', builtIn: true, locked: true, forbidden: [] });
     expect(res.body.permissions).toContainEqual({ id: 'roles.manage', group: 'accounts', label: 'Create, edit and delete roles' });
+    // A permission that only adds to another one says which.
+    expect(res.body.permissions).toContainEqual(expect.objectContaining({ id: 'nodes.stats', group: 'nodes', requires: 'nodes.view' }));
+    expect(res.body.permissions).toContainEqual(expect.objectContaining({ id: 'nodes.network', group: 'nodes', requires: 'nodes.view' }));
     expect(res.body.canCreate).toBe(true);
   });
 
@@ -164,6 +167,13 @@ describe('platform roles over HTTP', () => {
     expect((await as(owner).patch('/roles/user', { permissions: ['servers.create', 'nodes.view'] })).status).toBe(200);
     // A custom role may hold them.
     expect((await as(owner).post('/roles', { name: 'Support', permissions: ['accounts.view'] })).status).toBe(201);
+  });
+
+  it('refuses node stats or addresses without nodes.view, which they add to', async () => {
+    const refused = await as(owner).post('/roles', { name: 'Graphs', permissions: ['nodes.stats'] });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatch(/nodes.stats adds to nodes.view/);
+    expect((await as(owner).post('/roles', { name: 'Graphs', permissions: ['nodes.view', 'nodes.stats'] })).status).toBe(201);
   });
 
   it('allows account administration in the user role on community', async () => {
