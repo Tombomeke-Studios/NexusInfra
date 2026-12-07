@@ -383,6 +383,79 @@ describe('NewDeployment — the wizard', () => {
   });
 });
 
+describe('NewDeployment — Add to group', () => {
+  const fetchMock = vi.fn();
+  const GROUP = { id: 'g1', name: 'Fluxer', userId: 'u1', nodeId: 'n2', createdAt: '', status: 'running', run: null, members: [], allowed: { start: true, stop: true, restart: true, edit: true, delete: true } };
+  const NODES = [
+    { id: 'n1', name: 'emptiest', health: 'healthy' },
+    { id: 'n2', name: 'group-box', health: 'healthy' },
+  ];
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    serve(fetchMock, { nodes: NODES, placement: 'n1' });
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      String(url).endsWith('/groups') && !init?.method ? Promise.resolve({ ok: true, status: 200, json: async () => [GROUP] } as Response) : base(url, init)
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const renderAt = (path: string) =>
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/new" element={<NewDeployment />} />
+          <Route path="/groups/:id" element={<div>Group page</div>} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+  it("puts the server on the group's node under a hostname, and opens the group after", async () => {
+    renderAt('/new?group=g1');
+    await next();
+    await pickOwnImage('postgres:17');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'Main DB');
+    expect(await screen.findByRole('combobox', { name: 'Group' })).toHaveValue('g1');
+    expect(screen.getByRole('textbox', { name: 'Hostname in the group' })).toHaveValue('main-db');
+    await userEvent.clear(screen.getByRole('textbox', { name: 'Hostname in the group' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Hostname in the group' }), 'db');
+    await next();
+    expect(screen.getByText(/On group-box, the node of Fluxer/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Choose a node' })).not.toBeInTheDocument();
+    await next();
+    await create();
+    expect(await screen.findByText('Group page')).toBeInTheDocument();
+    expect(sent(fetchMock)).toMatchObject({ name: 'Main DB', nodeId: 'n2', groupId: 'g1', serviceName: 'db', startAfter: [] });
+  });
+
+  it('will not leave Settings with a hostname a group cannot use', async () => {
+    renderAt('/new');
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'web');
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Group' }), 'g1');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Starts after' }), 'db:ready');
+    await next();
+    expect(screen.getByRole('alert')).toHaveTextContent(/db:ready/);
+  });
+
+  it('sends no group when none is chosen', async () => {
+    renderAt('/new');
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'web');
+    await screen.findByRole('combobox', { name: 'Group' });
+    await next();
+    await next();
+    await create();
+    expect(sent(fetchMock)).not.toHaveProperty('groupId');
+  });
+});
+
 describe('NewDeployment — websites and apps from the catalogue', () => {
   const fetchMock = vi.fn();
   beforeEach(() => {

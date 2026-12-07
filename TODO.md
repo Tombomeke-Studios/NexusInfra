@@ -509,7 +509,7 @@ Shared group volumes and config files, and creating a group from a compose file,
 - [x] The System page warns when a node's group, database and proxy networks near Docker's default address pools
 - [x] Servers list: a group is one folded line with its running count and Start/Stop; open, one line per member (hostname, status, health, ports)
 - [x] Group page: members and start order, delete or ungroup in a danger zone; a member's page says which group it is in
-- [ ] New Deployment: *Add to group*, which fixes the node; the server's Settings tab sets its run options and healthcheck
+- [x] New Deployment: *Add to group*, which fixes the node; the server's Settings tab sets its run options and healthcheck
 
 
 ## Done
