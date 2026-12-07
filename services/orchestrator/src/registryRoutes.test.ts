@@ -93,16 +93,16 @@ describe('/registries', () => {
 
   it('lets a holder of registries.use list labels and hosts only, and nobody else anything', async () => {
     await add(appAs('admin'));
-    // No built-in role holds `use` without `manage`; stand one in through the matrix.
-    const { PLATFORM_ROLE_PERMISSIONS } = await import('./platform.js');
-    (PLATFORM_ROLE_PERMISSIONS as Record<string, readonly string[]>)['picker'] = ['registries.use'];
+    // No built-in role holds `use` without `manage`; stand a custom one in.
+    const { BUILT_IN_ROLE_TABLE, roleTable, setActiveRoleTable } = await import('./platform.js');
+    setActiveRoleTable(roleTable([{ slug: 'picker', name: 'Picker', permissions: ['registries.use'] }]));
     try {
       const res = await request(appAs('picker')).get('/registries');
       expect(res.status).toBe(200);
       expect(Object.keys(res.body.items[0]).sort()).toEqual(['host', 'id', 'label']);
       expect((await add(appAs('picker'))).status).toBe(403);
     } finally {
-      delete (PLATFORM_ROLE_PERMISSIONS as Record<string, readonly string[]>)['picker'];
+      setActiveRoleTable(BUILT_IN_ROLE_TABLE);
     }
     expect((await request(appAs('user')).get('/registries')).status).toBe(403);
     expect((await request(appAs('observer')).get('/registries')).status).toBe(403);

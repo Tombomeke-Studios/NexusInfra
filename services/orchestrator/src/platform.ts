@@ -117,6 +117,8 @@ export const PERMISSION_INFO: Record<PlatformPermission, { group: PermissionGrou
   'notify.nodeEvents': { group: 'other', label: 'Be told when a node goes down' },
   'notify.privateWebhooks': { group: 'other', label: 'Send webhooks to private addresses' },
   'billing.admin': { group: 'other', label: 'Billing administration (hosted)' },
+  'registries.manage': { group: 'other', label: 'Add, test and remove private registry logins' },
+  'registries.use': { group: 'other', label: "Pull a server's image with a registry login" },
 };
 
 /** The roles every installation has. Owner and admin are locked; observer and user can be edited, never deleted. */
