@@ -119,6 +119,8 @@ if [ -z "${SKIP_ENV:-}" ]; then
   set_var ADMIN_PASSWORD "$ADMIN_PASSWORD"
   set_var JWT_SECRET "$(random_secret)"
   set_var INTERNAL_API_TOKEN "$(random_secret)"
+  # Encrypts stored registry logins (community). The hosted example has no such line, so nothing changes there.
+  set_var SECRETS_KEY "$(random_secret)"
   # The broker gets a user of its own (#410). RabbitMQ refuses guest from any
   # other machine, so with guest/guest no node agent elsewhere could connect.
   # The example lists both commented out, so they are appended, not replaced.

@@ -24,8 +24,10 @@ docker run -d \
 ```
 
 No tag needed, no configuration required. On first start it generates an administrator password and
-the two secrets, prints the credentials once, and keeps them in the volume. Supply any of
-`ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET` or `INTERNAL_API_TOKEN` and yours are used instead.
+the secrets (`JWT_SECRET`, `INTERNAL_API_TOKEN` and `SECRETS_KEY`, which encrypts stored registry
+logins), prints the credentials once, and keeps them in the volume. A volume from before `SECRETS_KEY`
+gets one on its next start. Supply any of `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET`,
+`INTERNAL_API_TOKEN` or `SECRETS_KEY` and yours are used instead.
 
 Replace `community` with `hosted` for the multi-tenant edition; that one also expects
 `FINVAULT_MESSAGE_KEY`.
@@ -142,6 +144,8 @@ scrape_configs:
 | `DATABASE_URL` | yes | `file:/data/orchestrator.db` (SQLite — mount a volume at `/data`), or `postgresql://user:pass@host:5432/db` (#241). Give `orchestrator-migrate` the same value: it applies the migrations, and the orchestrator will not start until it has ([above](#migrations-run-in-their-own-image-192)). See [deployment.md](deployment.md#postgresql). |
 | `JWT_SECRET` | yes | Signs login tokens. Anyone holding it can mint a token for any account — use 32 random bytes. |
 | `INTERNAL_API_TOKEN` | yes | Shared secret for reaching the node agent. Must match the agents'. |
+| `SECRETS_KEY` | no | Community: encrypts the private registry logins the panel stores ([security.md](security.md#stored-secrets-secrets_key)) — 32 random bytes as 64 hex characters or base64 (`openssl rand -hex 32`). Unset or invalid turns private registries off, and the System page says so. **Keep it with your backups**: without it the stored logins cannot be opened and have to be typed again. |
+| `SECRETS_KEY_PREVIOUS` | no | Mid-rotation only: the key being retired. At start the orchestrator seals every login still under it with `SECRETS_KEY`; remove it after that restart. |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | yes | The administrator seeded on first start. A warning is logged on every start while the default password is in place. |
 | `REQUIRE_TOTP` | no | `true` requires a second factor of every account (#229). Un-enrolled accounts can still sign in, but reach only enrolment — refusing the login would lock out everyone the moment it is switched on. |
 | `TOTP_REMEMBER_DAYS` | no | How long "Remember this device" lets a browser skip the 2FA code: `1`–`7` days, `0` hides the box, unset is `7`. Never above 7; lowering it shortens devices already remembered. The password is always asked. |
@@ -398,6 +402,6 @@ gateway — see [Before exposing any of this](#before-exposing-any-of-this).
 - Terminate TLS in front of the dashboard and the gateway. Nothing here does it for you.
 - Replace the RabbitMQ credentials; do not leave `guest/guest` reachable.
 - Keep the node agent's port off any public interface.
-- Generate real values for `JWT_SECRET` and `INTERNAL_API_TOKEN`. `openssl rand -hex 32` twice.
+- Generate real values for `JWT_SECRET`, `INTERNAL_API_TOKEN` and (community) `SECRETS_KEY`. `openssl rand -hex 32` for each.
 
 The full model, including what is deliberately not protected yet, is in [security.md](security.md).

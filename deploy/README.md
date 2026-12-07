@@ -47,13 +47,16 @@ the other one.
 
 ## What the installer sets up for you
 
-Three values you should never have to invent yourself:
+The values you should never have to invent yourself:
 
 - **Administrator password** — the account you sign in with. Generated if you leave it blank.
 - **`JWT_SECRET`** — signs the panel's login tokens. Anyone holding it can mint a token for any
   account, so it is generated as 32 random bytes.
 - **`INTERNAL_API_TOKEN`** — the shared secret between the control plane and the node agent, whose
   API can start containers and open shells. Also generated.
+- **`SECRETS_KEY`** (community) — encrypts the private registry logins the panel stores. Generated;
+  keep it with your backups, since without it those logins have to be typed again. An existing
+  `.env` is never changed: add one yourself (`openssl rand -hex 32`) to use private registries.
 
 The hosted edition additionally needs **`FINVAULT_MESSAGE_KEY`**, which must be identical to
 FinVault's own. The installer will ask, and you can fill it in later.
