@@ -2,6 +2,7 @@ import { nodeHealth } from './nodeRegistry.js';
 import type { NodeRecord, Repository } from './types.js';
 import { allocatePorts, checkPorts } from './portAllocation.js';
 import { outsideRangeError, rangeOf, type PORT_OUTSIDE_RANGE } from './portPool.js';
+import type { EnsureImage } from './registryPull.js';
 
 // Moving a server to another node (#234).
 //
@@ -27,6 +28,8 @@ export interface MigrationDeps {
   repo: Repository;
   transport: MigrationTransport;
   agentUrlFor(nodeId: string | null): Promise<string>;
+  /** Pulls a private image with the server's login (registryPull.ts): the target needs it for the copy. */
+  ensureImage?: EnsureImage;
 }
 
 /** Servers being moved right now. One orchestrator process owns a migration from start to end. */
@@ -87,7 +90,7 @@ export async function planMigration(deps: MigrationDeps, deploymentId: string, t
   inFlight.add(deploymentId);
   const run = async () => {
     try {
-      await migrate(deps, deploymentId, config.dockerImage, config.ports, source?.id ?? null, target, options);
+      await migrate(deps, deploymentId, config.dockerImage, config.registryCredentialId ?? null, config.ports, source?.id ?? null, target, options);
     } finally {
       inFlight.delete(deploymentId);
     }
@@ -106,6 +109,7 @@ async function migrate(
   deps: MigrationDeps,
   deploymentId: string,
   image: string,
+  registryCredentialId: string | null,
   ports: Record<string, string>,
   fromNode: string | null,
   target: NodeRecord,
@@ -135,6 +139,9 @@ async function migrate(
   const backups = await repo.listBackups(deploymentId);
 
   try {
+    // The copy runs through a container of the server's own image on the target;
+    // a private one is pulled there with its login first, as a start would.
+    if (registryCredentialId && deps.ensureImage) await deps.ensureImage({ agentUrl: toUrl, deploymentId, image, registryCredentialId });
     for (const volume of await transport.listVolumes(fromUrl, deploymentId)) {
       await transport.copyVolume(fromUrl, toUrl, deploymentId, volume.path, image);
       imported.push(volume.path);

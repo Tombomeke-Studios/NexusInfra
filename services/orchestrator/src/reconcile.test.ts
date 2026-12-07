@@ -164,6 +164,43 @@ describe('createReconcileHandler', () => {
     expect(detail?.events.map((e) => e.event)).toContain('reconciled-stopped');
   });
 
+  it('pulls a private image with its login before restarting, and marks the server failed when it cannot', async () => {
+    const repo = new InMemoryRepository();
+    const published: string[] = [];
+    const pulls: { image: string; registryCredentialId: string | null | undefined }[] = [];
+    let fail = false;
+    const handle = createReconcileHandler({
+      repo,
+      publish: async (key) => {
+        published.push(key);
+        return true;
+      },
+      agentUrlFor: async () => 'http://agent',
+      ensureImage: async (t) => {
+        pulls.push({ image: t.image, registryCredentialId: t.registryCredentialId });
+        if (fail) throw new Error('the login was refused');
+        return { pulled: true, digest: null };
+      },
+    });
+    await repo.upsertNode({ id: 'node-1', lastHeartbeat: new Date().toISOString() });
+    const config = await repo.createServerConfig({ userId: 'u1', name: 'svc', dockerImage: 'ghcr.io/me/app', autoRestart: true, registryCredentialId: 'c1' });
+    const d = await repo.createDeployment(config.id, 'node-1');
+    await repo.updateDeploymentStatus(d.id, { status: 'running', containerId: 'c1' });
+
+    await handle(inventoryEvent('node-1', []));
+    expect(pulls).toEqual([{ image: 'ghcr.io/me/app', registryCredentialId: 'c1' }]);
+    expect(published).toEqual(['infra.server.start']);
+
+    fail = true;
+    published.length = 0;
+    await repo.updateDeploymentStatus(d.id, { status: 'running', containerId: 'c1' });
+    await handle(inventoryEvent('node-1', []));
+    expect(published).toEqual([]);
+    const detail = await repo.getDeployment(d.id);
+    expect(detail?.status).toBe('failed');
+    expect(detail?.events.map((e) => e.message).join('\n')).toMatch(/could not pull its image: the login was refused/);
+  });
+
   it('restarts a server that asked to be kept alive, from its saved config', async () => {
     const { repo, published, handle } = await setup();
     const id = await seedServer(repo, true);

@@ -67,6 +67,25 @@ describe('moving a server between nodes (#234)', () => {
     expect(log.some((l) => l.includes('node-a') && (l.startsWith('purge') || l.startsWith('rm-')))).toBe(false);
   });
 
+  it('pulls a private image on the target with its login before copying, and stops when it cannot', async () => {
+    await repo.updateDeploymentConfig(id, { registryCredentialId: 'c1' });
+    deps.ensureImage = async (t) => {
+      log.push(`pull ${t.image} @${t.agentUrl} with ${t.registryCredentialId}`);
+      return { pulled: true, digest: null };
+    };
+    await move();
+    expect(log[0]).toBe('pull itzg/minecraft-server @http://node-b with c1');
+
+    log = [];
+    await repo.updateDeploymentStatus(id, { status: 'stopped' });
+    deps.ensureImage = async () => {
+      throw new Error('the login was refused');
+    };
+    await move('node-a');
+    expect(log).toEqual([]);
+    expect((await repo.getDeployment(id))?.nodeId).toBe('node-b');
+  });
+
   it('records what the source clean-up could not remove, without undoing the move', async () => {
     transport.purge = async () => {
       throw new Error('node-a went away');

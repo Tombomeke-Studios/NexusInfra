@@ -44,6 +44,11 @@ holds no usable secret on its own.
   one on its first start and keeps it on its data volume.
 - **Write-only.** A stored secret is never returned by the API, to anyone; the panel shows whether one
   is set. It is opened only at the moment it is used, in memory.
+- **Never on the broker, never on disk on a node.** A registry login reaches a node agent only in the
+  body of an internal HTTP request (token-guarded) for one pull, never in a RabbitMQ command, which the
+  broker stores. The agent passes it to Docker in memory and does not log or keep it; errors it
+  returns have the password masked. Attaching a login to a server needs `registries.use`; a server
+  keeps its login when someone without it edits other settings.
 - **Rotating.** Put the new key in `SECRETS_KEY` and the old one in `SECRETS_KEY_PREVIOUS`, restart the
   orchestrator: it opens anything sealed with the old key and seals it again with the new one at start.
   Then remove `SECRETS_KEY_PREVIOUS`. Losing the key loses the secrets, not the rest of the panel: the

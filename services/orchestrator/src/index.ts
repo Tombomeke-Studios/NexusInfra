@@ -45,6 +45,7 @@ import { BackupPathMissingError, sweepRetention, takeBackup, type BackupDeps, ty
 import { fetchEntitlements } from './entitlements.js';
 import { createReconcileHandler } from './reconcile.js';
 import { secretsKeyProblem, secretsKeyState } from './secretBox.js';
+import { createEnsureImage } from './registryPull.js';
 import { createRegistryRouter, rewrapCredentials } from './registryRoutes.js';
 
 // ── Orchestrator ────────────────────────────────────────────────────────────
@@ -149,7 +150,8 @@ const registry = createNodeRegistry(repo, liveNodes);
 const history = createHistoryRecorder(repo);
 setInterval(() => void history.flushNodes().catch((err) => console.error('[Orchestrator] Writing node history failed:', err)), 60_000).unref();
 setInterval(() => void history.sweep().catch(() => undefined), 60 * 60 * 1000).unref();
-const reconcile = createReconcileHandler({ repo, publish: countedPublish });
+const ensureImage = createEnsureImage({ repo, box: secretBox, fetch: agentFetch });
+const reconcile = createReconcileHandler({ repo, publish: countedPublish, ensureImage, agentUrlFor });
 // The built-in reverse proxy (proxyRoutes.ts), community only for now: every
 // node's proxy is handed the cluster's routes on a change, when an agent
 // starts, when a routed server starts somewhere, and every few minutes, so a
@@ -214,7 +216,7 @@ const scheduleActions: ScheduleActions = {
     await repo.appendDeploymentEvent(detail.id, 'schedule-restart', 'restarted by schedule');
   },
   async update(deploymentId) {
-    const outcome = await requestImageUpdate({ repo, publish: countedPublish }, deploymentId, 'schedule');
+    const outcome = await requestImageUpdate({ repo, publish: countedPublish, ensureImage, agentUrlFor }, deploymentId, 'schedule');
     if (outcome.status >= 300) throw new Error(outcome.body.error ?? 'scheduled update failed');
   },
   async backup(deploymentId) {
@@ -295,7 +297,7 @@ app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
 app.use(catchAsync(createRoleRouter({ repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
-app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
+app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy, ensureImage, ...(registriesOn ? { registryBox: secretBox } : {}) })));
 // After the deployment router: its access guard answers for /deployments/:id first.
 if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync, hostPortsInUse: async (nodeId) => defaultHostPortsInUse(await agentUrlFor(nodeId)) })));
 // Private registry logins (registryRoutes.ts), community only.

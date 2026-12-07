@@ -702,9 +702,23 @@ two or more nodes it could describe a machine the server was never going to land
 ### `PATCH /deployments/:id`
 
 Change an existing server's configuration (#220). Body may carry any of `name`, `dockerImage`,
-`ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324); **an omitted field is left alone**, so a partial
+`ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324), `registryCredentialId`; **an omitted field is left alone**, so a partial
 edit never blanks the rest. Requires `server.edit` (server admin and up — an operator may run a
 server but not redefine it).
+
+**A private registry's login** (`registryCredentialId`, community edition): the id of a login from
+`GET /registries`, or `null` for none. Attaching or changing one needs the platform permission
+`registries.use` (`403` without), a valid `SECRETS_KEY` (`503`), and a login for the image's own
+registry (`400`). A new `dockerImage` while a login is attached is checked the same way. Keeping a
+login while editing anything else, or removing it, needs nothing more than `server.edit`. The change
+is written to the server's activity ("login changed"). On create, `POST /deployments` takes the
+same field with the same checks.
+
+A server with a login has its image pulled with it **before** each start — create, start, the
+automatic restart after a node comes back, and a move to another node — through the node agent's
+`POST /images/pull` ([architecture.md](architecture.md)), never in the start command, which travels over the broker. A pull that
+fails marks the server `failed` with the reason in its activity; an agent from before this feature
+answers that the node agent must be updated. A successful pull adds "pulled … with login …".
 
 `env` is checked on create and on edit: at most 200 variables; names are letters, digits, `_` and
 `.`, not starting with a digit (at most 128 characters); values are text (a number or boolean is taken
@@ -1073,8 +1087,8 @@ Proxied to the owning Node Agent's internal `GET /query?protocol=&port=` (host p
 
 | Method + path | Purpose |
 |---|---|
-| `GET /deployments/:id/image` | Ask the owning node whether the registry has a newer image for the server's tag. Needs `server.view`. |
-| `POST /deployments/:id/update` | Pull the tag afresh; a running server is **recreated** from the new image, a stopped one uses it on its next start. Needs `server.edit`. `202 { status: "updating", recreate }` |
+| `GET /deployments/:id/image` | Ask the owning node whether the registry has a newer image for the server's tag. Needs `server.view`. A server with a registry login asks with it (`POST /images/status` on the agent, the login in the body). |
+| `POST /deployments/:id/update` | Pull the tag afresh; a running server is **recreated** from the new image, a stopped one uses it on its next start. Needs `server.edit`. `202 { status: "updating", recreate }`. With a registry login the pull is done first, with the login, in the background; `server.update` then goes out with `prePulled: true`. A failed pull leaves the server unchanged and says so in its activity |
 
 `GET …/image` answers `{ image, status, remoteDigest, localDigest, checkedAt }`, where `status` is:
 
