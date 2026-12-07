@@ -50,11 +50,22 @@ model User {
 // built-ins are seeded by their migration; owner and admin always hold every
 // permission whatever is stored (platform.ts). Accounts point at the slug.
 model PlatformRole {
-  slug        String   @id
+  slug        String                @id
   name        String
   // Space-separated platform permissions; one this release does not know is ignored.
-  permissions String   @default("")
-  createdAt   DateTime @default(now())
+  permissions String                @default("")
+  createdAt   DateTime              @default(now())
+  defaultFor  PlatformRoleDefault[]
+}
+
+// Which platform role every new account gets: one row, always id 1, seeded as
+// `user` by its migration. A row rather than a flag on each role, so there is
+// exactly one default by construction, and its foreign key refuses deleting
+// the role that is the default. Never owner or admin (platformRoles.ts).
+model PlatformRoleDefault {
+  id   Int          @id
+  slug String
+  role PlatformRole @relation(fields: [slug], references: [slug], onDelete: Restrict)
 }
 
 // One unused recovery code (#229) — the answer to a lost phone. Stored as a

@@ -293,4 +293,22 @@ describe('InMemoryRepository', () => {
     expect((await repo.listPlatformRoles()).map((r) => r.slug)).not.toContain('support');
     expect(await repo.deletePlatformRole('support', 'user')).toBeNull();
   });
+
+  it('keeps exactly one default role for new accounts, seeded as user, and never deletes it', async () => {
+    const defaults = async () => (await repo.listPlatformRoles()).filter((r) => r.isDefault).map((r) => r.slug);
+    expect(await defaults()).toEqual(['user']);
+    await repo.createPlatformRole({ slug: 'member', name: 'Member', permissions: [] });
+    await repo.createPlatformRole({ slug: 'guest', name: 'Guest', permissions: [] });
+    await Promise.all([repo.setDefaultPlatformRole('member'), repo.setDefaultPlatformRole('guest')]);
+    expect(await defaults()).toHaveLength(1);
+    expect(await repo.setDefaultPlatformRole('member')).toBe(true);
+    expect(await repo.setDefaultPlatformRole('nope')).toBe(false);
+    expect(await defaults()).toEqual(['member']);
+    expect((await repo.updatePlatformRole('member', { name: 'Members' }))?.isDefault).toBe(true);
+
+    await repo.createUser({ id: 'u1', email: 'a@example.com', displayName: 'a', passwordHash: '!', platformRole: 'member' });
+    expect(await repo.deletePlatformRole('member', 'user')).toBe('is-default');
+    expect((await repo.getUser('u1'))?.platformRole).toBe('member');
+    expect(await repo.deletePlatformRole('guest', 'user')).toEqual({ accountIds: [] });
+  });
 });

@@ -175,8 +175,14 @@ export interface PlatformRoleDefinition {
   permissions: readonly PlatformPermission[];
 }
 
-/** Every role there is, by slug. A role not in it holds nothing. */
-export type RoleTable = ReadonlyMap<string, PlatformRoleDefinition>;
+/**
+ * Every role there is, by slug — a role not in it holds nothing — and
+ * `defaultRole`, the one every new account gets.
+ */
+export type RoleTable = ReadonlyMap<string, PlatformRoleDefinition> & { readonly defaultRole: string };
+
+/** What new accounts get when the stored default is missing or unusable: as before it could be chosen. */
+export const FALLBACK_DEFAULT_ROLE = 'user';
 
 /**
  * `permissions` less any that adds to a permission not among them
@@ -203,10 +209,14 @@ export function missingRequirements(permissions: readonly PlatformPermission[]):
  * this release does not know is dropped, and so is one whose base permission
  * the row lacks (`withRequirements`); owner and admin get every permission
  * whatever is stored; a built-in row that is missing stands in as it started.
- * Built-ins first, then the rest in the order given.
+ * Built-ins first, then the rest in the order given. The row marked
+ * `isDefault` is the default role — unless it is owner or admin, which never
+ * are, or none is marked: then `user`.
  */
-export function roleTable(rows: readonly { slug: string; name: string; permissions: readonly string[] }[]): RoleTable {
-  const table = new Map<string, PlatformRoleDefinition>();
+export function roleTable(rows: readonly { slug: string; name: string; permissions: readonly string[]; isDefault?: boolean }[]): RoleTable {
+  const marked = rows.find((r) => r.isDefault)?.slug;
+  const defaultRole = marked && !isLockedRole(marked) ? marked : FALLBACK_DEFAULT_ROLE;
+  const table = Object.assign(new Map<string, PlatformRoleDefinition>(), { defaultRole });
   for (const slug of BUILT_IN_ROLES) {
     const row = rows.find((r) => r.slug === slug);
     const permissions = isLockedRole(slug) || !row ? PLATFORM_ROLE_PERMISSIONS[slug] : withRequirements(PLATFORM_PERMISSIONS.filter((p) => row.permissions.includes(p)));
@@ -244,7 +254,7 @@ let loads = 0;
  * started last is kept, so a slow older read never puts back a role just
  * changed. A read that fails throws and leaves the table as it was.
  */
-export async function loadRoleTable(source: { listPlatformRoles(): Promise<{ slug: string; name: string; permissions: string[] }[]> }): Promise<RoleTable> {
+export async function loadRoleTable(source: { listPlatformRoles(): Promise<{ slug: string; name: string; permissions: string[]; isDefault?: boolean }[]> }): Promise<RoleTable> {
   const mine = ++loads;
   const table = roleTable(await source.listPlatformRoles());
   if (mine === loads) active = table;

@@ -162,9 +162,21 @@ function toUserRecord(u: PrismaUser): UserRecord {
   };
 }
 
-function toPlatformRoleRecord(r: { slug: string; name: string; permissions: string; createdAt: Date }): PlatformRoleRecord {
-  return { slug: r.slug, name: r.name, permissions: r.permissions.split(/\s+/).filter(Boolean), createdAt: r.createdAt.toISOString() };
+function toPlatformRoleRecord(r: { slug: string; name: string; permissions: string; createdAt: Date; defaultFor?: unknown[] }): PlatformRoleRecord {
+  return {
+    slug: r.slug,
+    name: r.name,
+    permissions: r.permissions.split(/\s+/).filter(Boolean),
+    createdAt: r.createdAt.toISOString(),
+    isDefault: (r.defaultFor?.length ?? 0) > 0,
+  };
 }
+
+/** The one row that names the role new accounts get. */
+const DEFAULT_ROLE_ROW = 1;
+
+/** A foreign key refused the write: the role named is gone, or is still the default. */
+const isForeignKeyError = (err: unknown) => (err as { code?: string }).code === 'P2003';
 
 function toSessionRecord(s: {
   id: string;
@@ -526,7 +538,20 @@ export class PrismaRepository implements Repository {
 
   // ── Platform roles ──────────────────────────────────────────────────────────
   async listPlatformRoles(): Promise<PlatformRoleRecord[]> {
-    return (await this.client.platformRole.findMany({ orderBy: [{ createdAt: 'asc' }, { slug: 'asc' }] })).map(toPlatformRoleRecord);
+    return (
+      await this.client.platformRole.findMany({ orderBy: [{ createdAt: 'asc' }, { slug: 'asc' }], include: { defaultFor: { select: { id: true } } } })
+    ).map(toPlatformRoleRecord);
+  }
+
+  async setDefaultPlatformRole(slug: string): Promise<boolean> {
+    // One row: a second change at once replaces the first, never adds a default.
+    try {
+      await this.client.platformRoleDefault.upsert({ where: { id: DEFAULT_ROLE_ROW }, create: { id: DEFAULT_ROLE_ROW, slug }, update: { slug } });
+      return true;
+    } catch (err) {
+      if (isForeignKeyError(err)) return false; // no such role
+      throw err;
+    }
   }
 
   async createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord> {
@@ -538,20 +563,27 @@ export class PrismaRepository implements Repository {
     if (patch.name !== undefined) data.name = patch.name;
     if (patch.permissions !== undefined) data.permissions = patch.permissions.join(' ');
     try {
-      return toPlatformRoleRecord(await this.client.platformRole.update({ where: { slug }, data }));
+      return toPlatformRoleRecord(await this.client.platformRole.update({ where: { slug }, data, include: { defaultFor: { select: { id: true } } } }));
     } catch {
       return null; // no such role
     }
   }
 
-  async deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null> {
-    return this.client.$transaction(async (tx) => {
-      if (!(await tx.platformRole.findUnique({ where: { slug } }))) return null;
-      const accountIds = (await tx.user.findMany({ where: { platformRole: slug }, select: { id: true } })).map((u) => u.id);
-      await tx.user.updateMany({ where: { platformRole: slug }, data: { platformRole: replacement } });
-      await tx.platformRole.delete({ where: { slug } });
-      return { accountIds };
-    });
+  async deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null | 'is-default'> {
+    try {
+      return await this.client.$transaction(async (tx) => {
+        if (!(await tx.platformRole.findUnique({ where: { slug } }))) return null;
+        if ((await tx.platformRoleDefault.findUnique({ where: { id: DEFAULT_ROLE_ROW } }))?.slug === slug) return 'is-default' as const;
+        const accountIds = (await tx.user.findMany({ where: { platformRole: slug }, select: { id: true } })).map((u) => u.id);
+        await tx.user.updateMany({ where: { platformRole: slug }, data: { platformRole: replacement } });
+        await tx.platformRole.delete({ where: { slug } });
+        return { accountIds };
+      });
+    } catch (err) {
+      // Made the default by another request in between: the foreign key refused, and the transaction undid the move.
+      if (isForeignKeyError(err)) return 'is-default';
+      throw err;
+    }
   }
 
   // ── Teams (#177) ────────────────────────────────────────────────────────────

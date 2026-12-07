@@ -192,13 +192,14 @@ export function createRoleRouter(deps: RoleRouterDeps): Router {
       if (owned) return res.status(409).json({ error: `accounts with this role own ${owned} server${owned === 1 ? '' : 's'}; pick a role that may own servers`, servers: owned });
     }
 
-    let moved: { accountIds: string[] } | null;
+    let moved: { accountIds: string[] } | null | 'is-default';
     try {
       moved = await repo.deletePlatformRole(role.slug, replacement);
     } finally {
       await reload();
     }
     if (!moved) return res.status(404).json({ error: 'role not found' });
+    if (moved === 'is-default') return res.status(409).json({ error: 'new accounts get this role; make another role the default first' });
     if (!canOnPlatform(replacement, 'notify.privateWebhooks')) {
       for (const id of moved.accountIds) await repo.restrictUserWebhooks(id);
     }

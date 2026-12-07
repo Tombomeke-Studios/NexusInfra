@@ -182,6 +182,14 @@ describe('the role table (custom roles)', () => {
     expect(missingRequirements(['nodes.network', 'servers.create'])).toEqual([{ permission: 'nodes.network', requires: 'nodes.view' }]);
   });
 
+  it('carries the role new accounts get: the row marked default, never owner or admin, else user', () => {
+    expect(BUILT_IN_ROLE_TABLE.defaultRole).toBe('user');
+    expect(roleTable([{ slug: 'member', name: 'Member', permissions: [], isDefault: true }]).defaultRole).toBe('member');
+    expect(roleTable([{ slug: 'observer', name: 'Observer', permissions: [], isDefault: true }]).defaultRole).toBe('observer');
+    expect(roleTable([{ slug: 'admin', name: 'Admin', permissions: [], isDefault: true }]).defaultRole).toBe('user');
+    expect(roleTable([{ slug: 'member', name: 'Member', permissions: [] }]).defaultRole).toBe('user');
+  });
+
   it('gives roles.manage to owner and admin only, behind the admin scope', () => {
     expect(canOnPlatform('admin', 'roles.manage')).toBe(true);
     expect(canOnPlatform('observer', 'roles.manage')).toBe(false);
