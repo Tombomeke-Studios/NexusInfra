@@ -153,6 +153,7 @@ scrape_configs:
 | `BILLING_TEST_TOOLS` | no | **Temporary, test installations only** (#439). `true` on the orchestrator *and* the billing bridge turns on the Customers page's test tools: move billing time forward, give one account its own free hours and hourly rate. Off by default; never with real customers. |
 | `FINVAULT_MERCHANT_NAME` / `FINVAULT_MERCHANT_IBAN` | no | Hosted: the payee a top-up's EPC QR code names (#436) — copy them from FinVault's merchant account (`NEXUSINFRA_MERCHANT_EMAIL` there). Both public on purpose: the QR prints them. Without both, a top-up has no QR. |
 | `MAX_UPLOAD_BYTES` | no | Largest file upload through the panel, default `64mb`. The only limit: the dashboard's nginx sets none of its own (#389). Set the same value on the node agent. |
+| `MAX_ARCHIVE_BYTES` | no | Largest folder upload (a site's files, sent as one tar), in bytes; default 256 MB. Streamed, not held in memory. Set the same value on the node agent, which enforces it again. |
 | `SMTP_URL` | no | Turns on **email notifications** (#236), e.g. `smtps://user:pass@smtp.example.com:465` or `smtp://user:pass@mail.local:587` (STARTTLS when offered). Unset means webhooks only, and the panel says so. |
 | `SMTP_FROM` | no | The sender, e.g. `NexusInfra <panel@example.com>`. |
 | `PANEL_URL` | no | The panel's public address, e.g. `https://panel.example.com`. With `SMTP_URL`, turns on **password reset by email** (#344); the mailed link is built from this, never from the request. |

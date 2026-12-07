@@ -989,6 +989,63 @@ describe('deployment API', () => {
     expect((await request(app).get('/deployments/nope/files')).status).toBe(404);
   });
 
+  describe('folder upload (files/archive)', () => {
+    const tar = Buffer.alloc(2048, 0);
+    async function runningSite(appId = 'php-site') {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'site', appId, hostPort: 8080 });
+      await repo.updateDeploymentStatus(created.body.id, { status: 'running', containerId: 'c-site' });
+      return created.body.id as string;
+    }
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('streams the tar to the owning agent with the web user as owner', async () => {
+      const id = await runningSite();
+      const seen: { url: string; body: Buffer }[] = [];
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const chunks: Uint8Array[] = [];
+        for await (const c of init.body as unknown as AsyncIterable<Uint8Array>) chunks.push(c);
+        seen.push({ url, body: Buffer.concat(chunks) });
+        return new Response('{"files":1,"dirs":0,"bytes":5}', { status: 200 });
+      });
+      const res = await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/app', clear: 'true', uid: '0' }).set('content-type', 'application/x-tar').send(tar);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ files: 1, dirs: 0, bytes: 5 });
+      const url = new URL(seen[0].url);
+      expect(url.pathname).toBe('/files/c-site/archive');
+      expect(Object.fromEntries(url.searchParams)).toEqual({ path: '/app', clear: 'true', uid: '1000', gid: '1000' });
+      expect(seen[0].body.length).toBe(2048);
+    });
+
+    it('names no owner outside the web root, and never clears unless asked', async () => {
+      const id = await runningSite();
+      const urls: string[] = [];
+      vi.stubGlobal('fetch', async (url: string) => {
+        urls.push(url);
+        return new Response('{}', { status: 200 });
+      });
+      await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/tmp' }).set('content-type', 'application/x-tar').send(tar);
+      expect(Object.fromEntries(new URL(urls[0]).searchParams)).toEqual({ path: '/tmp', clear: 'false' });
+    });
+
+    it('refuses a missing path, another content type, and a body over the cap', async () => {
+      const id = await runningSite();
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      expect((await request(app).put(`/deployments/${id}/files/archive`).set('content-type', 'application/x-tar').send(tar)).status).toBe(400);
+      expect((await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/app' }).set('content-type', 'application/zip').send(tar)).status).toBe(415);
+      const big = await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/app' }).set('content-type', 'application/x-tar').set('content-length', String(300 * 1024 * 1024)).send(tar).catch((e) => e.response);
+      expect(big.status).toBe(413);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('needs a running server', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8081 });
+      expect((await request(app).put(`/deployments/${created.body.id}/files/archive`).query({ path: '/x' }).set('content-type', 'application/x-tar').send(tar)).status).toBe(409);
+    });
+  });
+
   it('provisions, lists and deletes a managed database', async () => {
     // Wire a fake provisioner/deprovisioner so no node agent is needed.
     const provisioned: Array<{ engine: string; name: string; deploymentId: string; expose: boolean }> = [];
@@ -1929,6 +1986,7 @@ describe('per-server authorization', () => {
 
     it('cannot write files, manage backups, databases or schedules', async () => {
       expect((await request(guestApp).put(`/deployments/${deploymentId}/files/content`).send({ path: '/x', content: 'y' })).status).toBe(403);
+      expect((await request(guestApp).put(`/deployments/${deploymentId}/files/archive?path=/x`).set('content-type', 'application/x-tar').send(Buffer.alloc(1024))).status).toBe(403);
       expect((await request(guestApp).get(`/deployments/${deploymentId}/backups`)).status).toBe(403);
       expect((await request(guestApp).get(`/deployments/${deploymentId}/databases`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/schedules`).send({ name: 's', cron: '* * * * *', action: 'restart' })).status).toBe(403);
