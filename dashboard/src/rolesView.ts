@@ -1,0 +1,64 @@
+// The Roles list's wording and rules, pure. What a role holds, who may change
+// it and what it can never get all come from `GET /roles`; this only words and
+// groups them. Hiding or greying a control is never a security measure — the
+// API refuses regardless.
+
+import type { PermissionGroup, PermissionInfo, PlatformRoleInfo } from './api';
+import type { PlatformPermission } from './platformAccess';
+
+const GROUPS: { group: PermissionGroup; label: string }[] = [
+  { group: 'servers', label: 'Servers' },
+  { group: 'nodes', label: 'Nodes' },
+  { group: 'proxy', label: 'Reverse proxy' },
+  { group: 'accounts', label: 'Accounts and roles' },
+  { group: 'system', label: 'System' },
+  { group: 'other', label: 'Other' },
+];
+
+/** The permissions in the editor's groups, in order; a group with none is left out. */
+export function groupPermissions(catalog: readonly PermissionInfo[]): { group: PermissionGroup; label: string; permissions: PermissionInfo[] }[] {
+  return GROUPS.map((g) => ({ ...g, permissions: catalog.filter((p) => p.group === g.group) })).filter((g) => g.permissions.length > 0);
+}
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** "All permissions" for owner and admin, else how many. */
+export function permissionCount(role: Pick<PlatformRoleInfo, 'locked' | 'permissions'>): string {
+  return role.locked ? 'All permissions' : count(role.permissions.length, 'permission');
+}
+
+export function accountCount(n: number): string {
+  return count(n, 'account');
+}
+
+/** A role's name, or its slug when the list does not have it (a role that is gone holds nothing). */
+export function roleName(roles: readonly PlatformRoleInfo[] | null, slug: string): string {
+  return roles?.find((r) => r.slug === slug)?.name ?? slug;
+}
+
+/** Whether accounts with this role may own servers — who may take over a deleted account's. */
+export function canOwnServers(roles: readonly PlatformRoleInfo[] | null, slug: string): boolean {
+  const role = roles?.find((r) => r.slug === slug);
+  // Without the list, only what the account page knew before roles were data.
+  return role ? role.permissions.includes('servers.create') : slug !== 'observer';
+}
+
+/**
+ * Why a permission's box is greyed out in this role's editor, or null when it
+ * may be ticked: the role cannot change, it can never hold it here, or you do
+ * not hold it yourself (the subset rule).
+ */
+export function permissionLock(role: Pick<PlatformRoleInfo, 'editable' | 'forbidden'> | null, permission: PlatformPermission, mine: readonly PlatformPermission[]): string | null {
+  if (role && !role.editable) return 'You cannot change this role';
+  if (role?.forbidden.includes(permission)) return 'Every new account gets this role, so it cannot hold this here';
+  if (!mine.includes(permission)) return 'You can only give permissions you hold yourself';
+  return null;
+}
+
+/** The roles a deleted role's accounts may move to: another one below admin that you hold all of. */
+export function replacementChoices(roles: readonly PlatformRoleInfo[], slug: string, mine: readonly PlatformPermission[]): PlatformRoleInfo[] {
+  return roles.filter((r) => r.slug !== slug && !r.locked && r.permissions.every((p) => mine.includes(p)));
+}
+
+/** Shown above the user role's permissions: a change there reaches everyone. */
+export const USER_ROLE_WARNING = 'Every new account gets this role — a change here applies to all of them.';

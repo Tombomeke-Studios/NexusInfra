@@ -230,3 +230,129 @@ describe('Users', () => {
     expect(calls.map(([, o]) => JSON.parse(String(o.body)))).toEqual([{}, { newOwnerId: 'u4' }]);
   });
 });
+
+// Custom platform roles: the Roles list under the accounts, and the roles'
+// names wherever an account's role is shown or picked.
+describe('Users — roles', () => {
+  const fetchMock = vi.fn();
+  const CATALOG = [
+    { id: 'servers.create', group: 'servers', label: 'Create servers of their own' },
+    { id: 'nodes.view', group: 'nodes', label: 'See nodes whole' },
+    { id: 'accounts.view', group: 'accounts', label: 'See the accounts' },
+    { id: 'billing.admin', group: 'other', label: 'Billing administration' },
+  ];
+  const role = (slug: string, name: string, permissions: string[], extra: object = {}) => ({
+    slug,
+    name,
+    builtIn: ['owner', 'admin', 'observer', 'user'].includes(slug),
+    locked: slug === 'owner' || slug === 'admin',
+    permissions,
+    accounts: 0,
+    editable: !['owner', 'admin'].includes(slug),
+    deletable: false,
+    forbidden: [],
+    ...extra,
+  });
+  const ROLES = {
+    permissions: CATALOG,
+    roles: [
+      role('owner', 'Owner', CATALOG.map((c) => c.id), { accounts: 1 }),
+      role('admin', 'Admin', CATALOG.map((c) => c.id)),
+      role('observer', 'Observer', ['nodes.view', 'accounts.view']),
+      role('user', 'User', ['servers.create'], { accounts: 1 }),
+      role('support', 'Support desk', ['accounts.view'], { accounts: 2, deletable: true }),
+    ],
+    canCreate: true,
+  };
+  const ROWS = [
+    { ...ADMIN, allowed: ['password', 'edit'], assignableRoles: [] },
+    { id: 'u2', email: 'ada@example.com', displayName: 'Ada', platformRole: 'support', createdAt: new Date().toISOString(), allowed: ['role'], assignableRoles: ['user', 'observer', 'admin'] },
+  ];
+
+  function answer(me: object = ADMIN, roles: object = ROLES) {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      const json = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+      if (u.includes('/me')) return json(me);
+      if (u.includes('/roles') && init?.method === 'DELETE') return json({ accountsMoved: 2 });
+      if (u.includes('/roles') && init?.method) return json({ ...ROLES.roles[4], name: 'Made' });
+      if (u.includes('/roles')) return json(roles);
+      return json(ROWS);
+    });
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    answer();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('lists every role on one line: name, permissions, accounts', async () => {
+    renderUsers();
+    const support = within(await screen.findByTestId('role-support'));
+    expect(support.getByText('Support desk')).toBeInTheDocument();
+    expect(support.getByText('1 permission')).toBeInTheDocument();
+    expect(support.getByText('2 accounts')).toBeInTheDocument();
+    expect(within(screen.getByTestId('role-owner')).getByText('All permissions')).toBeInTheDocument();
+    expect(within(screen.getByTestId('role-owner')).getByText(/always holds every permission/)).toBeInTheDocument();
+    expect(within(screen.getByTestId('role-owner')).queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it("shows an account's custom role by name and lists custom roles in its role picker", async () => {
+    renderUsers();
+    const row = within(await screen.findByTestId('account-ada@example.com'));
+    expect(row.getByText('Support desk', { selector: '.badge' })).toBeInTheDocument();
+    const options = row.getAllByRole('option').map((o) => o.textContent);
+    expect(options).toEqual(['User', 'Observer', 'Admin', 'Support desk']);
+  });
+
+  it('warns when the User role is edited, and saves the permissions ticked', async () => {
+    renderUsers();
+    const user = within(await screen.findByTestId('role-user'));
+    expect(user.getByText(/Every new account gets this role/)).toBeInTheDocument();
+    await userEvent.click(user.getByLabelText('See nodes whole'));
+    await userEvent.click(user.getByRole('button', { name: 'Save' }));
+    const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles/user') && o?.method === 'PATCH');
+    expect(JSON.parse(call![1].body as string)).toEqual({ permissions: ['servers.create', 'nodes.view'] });
+  });
+
+  it('greys out the permissions you do not hold, and what a role can never get', async () => {
+    const helpdesk = { ...ADMIN, platformRole: 'support', permissions: ['accounts.view', 'roles.manage'] };
+    answer(helpdesk, {
+      ...ROLES,
+      roles: ROLES.roles.map((r) => (r.slug === 'user' ? { ...r, forbidden: ['billing.admin'] } : r)),
+    });
+    renderUsers();
+    const support = within(await screen.findByTestId('role-support'));
+    expect(support.getByLabelText('See the accounts')).toBeEnabled();
+    expect(support.getByLabelText('See nodes whole')).toBeDisabled();
+    expect(within(screen.getByTestId('role-user')).getByLabelText('Billing administration')).toBeDisabled();
+  });
+
+  it('creates a role from a name and the permissions ticked', async () => {
+    renderUsers();
+    await screen.findByTestId('role-support');
+    await userEvent.click(screen.getByRole('button', { name: 'New role' }));
+    const form = within(screen.getByRole('group', { name: 'New role' }));
+    await userEvent.type(form.getByLabelText('Name'), 'Auditors');
+    await userEvent.click(form.getByLabelText('See nodes whole'));
+    await userEvent.click(form.getByRole('button', { name: 'Create role' }));
+    const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles') && o?.method === 'POST');
+    expect(JSON.parse(call![1].body as string)).toEqual({ name: 'Auditors', permissions: ['nodes.view'] });
+  });
+
+  it('deletes a role in use after picking where its accounts go — User unless changed', async () => {
+    renderUsers();
+    const support = within(await screen.findByTestId('role-support'));
+    const picker = support.getByLabelText('Move its accounts to');
+    expect(picker).toHaveValue('user');
+    await userEvent.selectOptions(picker, 'observer');
+    await userEvent.click(support.getByRole('button', { name: 'Delete' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/2 accounts move to Observer/)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: 'Delete' }));
+    const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles/support') && o?.method === 'DELETE');
+    expect(JSON.parse(call![1].body as string)).toEqual({ replacement: 'observer' });
+  });
+});

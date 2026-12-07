@@ -14,6 +14,7 @@ const ALL: PlatformPermission[] = [
   'accounts.view',
   'accounts.manage',
   'accounts.roles',
+  'roles.manage',
   'system.view',
   'ports.outsideRange',
   'databases.expose',

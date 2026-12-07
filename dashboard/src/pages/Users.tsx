@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   listUsers,
+  listRoles,
   createUser,
   deleteUser,
   getCurrentUser,
@@ -10,6 +11,8 @@ import {
   type AccountRow,
   type CurrentUser,
   type PlatformRole,
+  type PlatformRoleInfo,
+  type RolesAnswer,
 } from '../api';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
@@ -18,6 +21,8 @@ import { DangerAction, DangerZone } from '../components/DangerZone';
 import { formatRelative } from '../format';
 import { Loading } from '../components/Loading';
 import { hasPermission } from '../platformAccess';
+import { PlatformRoles } from '../components/PlatformRoles';
+import { canOwnServers, permissionCount, roleName } from '../rolesView';
 
 // Accounts (#222) — who can sign in, and what an administrator may do to each.
 //
@@ -27,7 +32,7 @@ import { hasPermission } from '../platformAccess';
 // admin's only by an owner. The page offers what those say and nothing more —
 // cosmetic, since the API answers 403 regardless.
 
-const ROLE_HELP: Record<PlatformRole, string> = {
+const ROLE_HELP: Record<string, string> = {
   user: 'Can deploy and manage their own servers, and anything shared with them.',
   observer: 'Sees every server, node and account, and changes nothing — no files, console or secret values, and no servers of their own.',
   admin: 'Everything a user can, plus managing nodes and the accounts of users and observers.',
@@ -36,6 +41,28 @@ const ROLE_HELP: Record<PlatformRole, string> = {
 
 const ROLE_ORDER: PlatformRole[] = ['user', 'observer', 'admin', 'owner'];
 
+/**
+ * `slugs` in the order the panel offers them — the built-ins least to most,
+ * then the custom roles as the role list has them.
+ */
+function orderRoles(slugs: readonly string[], roles: readonly PlatformRoleInfo[] | null): string[] {
+  const custom = (roles ?? []).map((r) => r.slug).filter((s) => !ROLE_ORDER.includes(s));
+  const rest = slugs.filter((s) => !ROLE_ORDER.includes(s) && !custom.includes(s));
+  return [...ROLE_ORDER, ...custom, ...rest].filter((s) => slugs.includes(s));
+}
+
+/**
+ * What a role means. Owner and admin never change, so their words hold; any
+ * other role's permissions can be edited, so it says how much it holds and
+ * the Roles list below says what.
+ */
+function roleHelp(slug: string, roles: readonly PlatformRoleInfo[] | null): string {
+  const role = roles?.find((r) => r.slug === slug);
+  if (!role) return ROLE_HELP[slug] ?? 'A role that no longer exists holds nothing.';
+  if (role.locked) return ROLE_HELP[slug] ?? permissionCount(role);
+  return `${role.name}: ${permissionCount(role).toLowerCase()} — see Roles below.`;
+}
+
 const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
 export function Users() {
@@ -43,8 +70,14 @@ export function Users() {
   const [me, setMe] = useState<CurrentUser | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  // The role list (`GET /roles`): names for the badges and pickers, and the Roles section.
+  const [roleAnswer, setRoleAnswer] = useState<RolesAnswer | null>(null);
 
   const load = useCallback(async () => {
+    const roles = listRoles().then(
+      (answer) => setRoleAnswer(answer && Array.isArray(answer.roles) ? answer : null),
+      () => setRoleAnswer(null)
+    );
     try {
       setUsers(await listUsers());
       setLoadError(null);
@@ -54,6 +87,7 @@ export function Users() {
       );
       setUsers([]);
     }
+    await roles;
   }, []);
 
   useEffect(() => {
@@ -62,6 +96,12 @@ export function Users() {
   }, [load]);
 
   const manages = hasPermission(me, 'accounts.manage');
+  const roles = roleAnswer?.roles ?? null;
+  // A change to a role can change what the caller may do, too.
+  const reloadAll = useCallback(async () => {
+    await load();
+    await getCurrentUser().then(setMe).catch(() => undefined);
+  }, [load]);
 
   return (
     <div className="page page--medium">
@@ -82,6 +122,7 @@ export function Users() {
       {manages && creating && (
         <CreateAccount
           roles={me?.creatableRoles ?? ['user']}
+          roleList={roles}
           onDone={() => setCreating(false)}
           onCreated={load}
         />
@@ -93,15 +134,27 @@ export function Users() {
         ) : users.length === 0 ? (
           <div className="empty">No accounts to show.</div>
         ) : (
-          users.map((u) => <AccountLine key={u.id} account={u} me={me} others={users} onChanged={load} />)
+          users.map((u) => <AccountLine key={u.id} account={u} me={me} others={users} roles={roles} onChanged={load} />)
         )}
       </div>
+
+      {roleAnswer && <PlatformRoles answer={roleAnswer} mine={me?.permissions ?? []} onChanged={reloadAll} />}
     </div>
   );
 }
 
 /** The new-account form, opened from the page's button. */
-function CreateAccount({ roles, onDone, onCreated }: { roles: PlatformRole[]; onDone: () => void; onCreated: () => Promise<void> }) {
+function CreateAccount({
+  roles,
+  roleList,
+  onDone,
+  onCreated,
+}: {
+  roles: PlatformRole[];
+  roleList: PlatformRoleInfo[] | null;
+  onDone: () => void;
+  onCreated: () => Promise<void>;
+}) {
   const { toast } = useToast();
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -149,10 +202,10 @@ function CreateAccount({ roles, onDone, onCreated }: { roles: PlatformRole[]; on
           <div className="field">
             <span className="field__label">
               Platform role
-              <InfoHint text={ROLE_HELP[platformRole]} label="Platform role help" />
+              <InfoHint text={roleHelp(platformRole, roleList)} label="Platform role help" />
             </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {ROLE_ORDER.filter((r) => roles.includes(r)).map((r) => (
+              {orderRoles(roles, roleList).map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -162,7 +215,7 @@ function CreateAccount({ roles, onDone, onCreated }: { roles: PlatformRole[]; on
                   style={{ textTransform: 'capitalize' }}
                   aria-pressed={platformRole === r}
                 >
-                  {r}
+                  {roleName(roleList, r)}
                 </button>
               ))}
             </div>
@@ -190,11 +243,13 @@ function AccountLine({
   account,
   me,
   others,
+  roles,
   onChanged,
 }: {
   account: AccountRow;
   me: CurrentUser | null;
   others: AccountRow[];
+  roles: PlatformRoleInfo[] | null;
   onChanged: () => Promise<void>;
 }) {
   const allowed = account.allowed ?? [];
@@ -212,7 +267,7 @@ function AccountLine({
       <span className="account-line__meta">
         {account.disabled && <span className="badge badge--danger">Disabled</span>}
         {account.twoFactorEnabled && <span className="badge" title="Signs in with a second factor">2FA</span>}
-        <span className={`badge${account.platformRole === 'user' ? '' : ' badge--info'}`} style={{ textTransform: 'capitalize' }}>{account.platformRole}</span>
+        <span className={`badge${account.platformRole === 'user' ? '' : ' badge--info'}`} style={{ textTransform: 'capitalize' }}>{roleName(roles, account.platformRole)}</span>
         <span className="subtle domain-group__count" title={`Created ${new Date(account.createdAt).toLocaleString()}`}>{formatRelative(account.createdAt)}</span>
       </span>
     </>
@@ -233,13 +288,23 @@ function AccountLine({
         {line}
       </summary>
       <div style={{ padding: '6px 0 16px 1em' }}>
-        <AccountSettings account={account} others={others} onChanged={onChanged} />
+        <AccountSettings account={account} others={others} roles={roles} onChanged={onChanged} />
       </div>
     </details>
   );
 }
 
-function AccountSettings({ account, others, onChanged }: { account: AccountRow; others: AccountRow[]; onChanged: () => Promise<void> }) {
+function AccountSettings({
+  account,
+  others,
+  roles: roleList,
+  onChanged,
+}: {
+  account: AccountRow;
+  others: AccountRow[];
+  roles: PlatformRoleInfo[] | null;
+  onChanged: () => Promise<void>;
+}) {
   const { toast } = useToast();
   const { prompt, confirm } = useDialog();
   const allowed = account.allowed ?? [];
@@ -341,7 +406,7 @@ function AccountSettings({ account, others, onChanged }: { account: AccountRow; 
     }
   };
 
-  const heirs = others.filter((o) => o.id !== account.id && o.platformRole !== 'observer' && !o.disabled);
+  const heirs = others.filter((o) => o.id !== account.id && canOwnServers(roleList, o.platformRole) && !o.disabled);
   const roles = [account.platformRole, ...(account.assignableRoles ?? [])];
   const what = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
@@ -366,11 +431,11 @@ function AccountSettings({ account, others, onChanged }: { account: AccountRow; 
         <div className="field">
           <label className="field__label" htmlFor={`role-${account.id}`}>
             Platform role
-            <InfoHint text={ROLE_HELP[role]} label="Platform role help" />
+            <InfoHint text={roleHelp(role, roleList)} label="Platform role help" />
           </label>
           <select id={`role-${account.id}`} className="input" value={role} onChange={(e) => setRole(e.target.value as PlatformRole)} style={{ maxWidth: 220, textTransform: 'capitalize' }}>
-            {ROLE_ORDER.filter((r) => roles.includes(r)).map((r) => (
-              <option key={r} value={r}>{r}</option>
+            {orderRoles(roles, roleList).map((r) => (
+              <option key={r} value={r}>{roleName(roleList, r)}</option>
             ))}
           </select>
         </div>

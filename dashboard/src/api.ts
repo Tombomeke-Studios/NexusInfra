@@ -375,13 +375,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 // ── Accounts (#174) ───────────────────────────────────────────────────────────
-export type PlatformRole = 'owner' | 'admin' | 'observer' | 'user';
+/** A platform role's slug: `owner`, `admin`, `observer`, `user`, or one an administrator made. */
+export type PlatformRole = string;
 
 export interface CurrentUser {
   id: string;
   email: string;
   displayName: string;
   platformRole: PlatformRole;
+  /** The role's name (`GET /me` only). */
+  platformRoleName?: string;
   createdAt: string;
   /** Whether this account has a second factor confirmed (#229). */
   twoFactorEnabled?: boolean;
@@ -595,6 +598,56 @@ export function deleteUser(id: string, newOwnerId?: string): Promise<{ serversMo
 /** Administrator-created account: the way in when self-registration is closed. */
 export function createUser(input: { email: string; password: string; displayName?: string; platformRole?: PlatformRole }): Promise<CurrentUser> {
   return request('/users', { method: 'POST', body: JSON.stringify(input) });
+}
+
+// ── Platform roles ────────────────────────────────────────────────────────────
+/** How the Roles editor groups permissions. */
+export type PermissionGroup = 'servers' | 'nodes' | 'proxy' | 'accounts' | 'system' | 'other';
+
+/** One platform permission, with the words the panel shows — from the orchestrator, never copied here. */
+export interface PermissionInfo {
+  id: PlatformPermission;
+  group: PermissionGroup;
+  label: string;
+}
+
+/** A platform role as `GET /roles` lists it, with what the caller may do to it. */
+export interface PlatformRoleInfo {
+  slug: PlatformRole;
+  name: string;
+  builtIn: boolean;
+  /** Owner and admin: every permission, always. */
+  locked: boolean;
+  permissions: PlatformPermission[];
+  /** How many accounts have it. */
+  accounts: number;
+  editable: boolean;
+  deletable: boolean;
+  /** Permissions this role can never be given here (the user role on hosted). */
+  forbidden: PlatformPermission[];
+}
+
+export interface RolesAnswer {
+  permissions: PermissionInfo[];
+  roles: PlatformRoleInfo[];
+  canCreate: boolean;
+}
+
+export function listRoles(): Promise<RolesAnswer> {
+  return request('/roles');
+}
+
+export function createRole(input: { name: string; permissions: PlatformPermission[] }): Promise<PlatformRoleInfo> {
+  return request('/roles', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function updateRole(slug: string, patch: { name?: string; permissions?: PlatformPermission[] }): Promise<PlatformRoleInfo> {
+  return request(`/roles/${encodeURIComponent(slug)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** Delete a role; its accounts move to `replacement` (the user role when absent). */
+export function deleteRole(slug: string, replacement?: string): Promise<{ accountsMoved: number }> {
+  return request(`/roles/${encodeURIComponent(slug)}`, { method: 'DELETE', body: JSON.stringify(replacement ? { replacement } : {}) });
 }
 
 // ── Runtime config (edition flag) ─────────────────────────────────────────────
