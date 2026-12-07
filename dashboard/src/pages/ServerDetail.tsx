@@ -87,6 +87,7 @@ import { Terminal } from '../components/Terminal';
 import { SftpDetails } from '../components/SftpDetails';
 import { FolderUploadButtons, PendingSiteUpload, useWebRoot } from '../components/SiteUpload';
 import { ResourcesEditor } from '../components/ResourcesEditor';
+import { RunOptionsEditor } from '../components/RunOptionsEditor';
 import { HealthBadge, MemberOfGroup } from '../components/ServerGroups';
 import { ServerDomains } from '../components/ProxyCards';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
@@ -2058,6 +2059,7 @@ function SettingsTab({
       {/* Keyed on the ports: the Domains card can close one, and a form still holding it would open it again. */}
       {allows('server.edit') && <ConfigEditor key={JSON.stringify(deployment.ports ?? {})} deployment={deployment} onSaved={onSaved} />}
       {allows('server.edit') && <ResourcesEditor deployment={deployment} onSaved={onSaved} />}
+      {allows('server.edit') && <RunOptionsEditor key={JSON.stringify(deployment.run ?? {})} deployment={deployment} onSaved={onSaved} />}
       {/* A group's servers all run on its node; moving one alone is refused. */}
       {deployment.groupId ? null : <MigrateCard deployment={deployment} onMoved={onSaved} />}
       <ServerDomains deployment={deployment} onSaved={onSaved} />
