@@ -160,6 +160,11 @@ export interface ContainerRuntime {
   renamePath(containerId: string, from: string, to: string): Promise<void>;
   /** Delete a file or directory (recursively). */
   deletePath(containerId: string, path: string): Promise<void>;
+  /**
+   * Unpack a tar into a directory (made when missing), emptied first when `clear`.
+   * The tar is streamed — the caller checks it (archive.ts) on the way.
+   */
+  extractArchive(containerId: string, path: string, tar: NodeJS.ReadableStream, opts: { clear: boolean }): Promise<void>;
 
   // ── Backups (#110) — tar snapshot/restore of a container path ────────────────
   /** Snapshot a container path to a tar buffer. */
@@ -1002,6 +1007,19 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     if (target === '/') throw new Error('refusing to delete the container root');
     const { stderr, exitCode } = await this.exec(containerId, ['rm', '-rf', target]);
     if (exitCode !== 0) throw new Error(stderr.trim() || `cannot delete ${target}`);
+  }
+
+  async extractArchive(containerId: string, path: string, tar: NodeJS.ReadableStream, opts: { clear: boolean }): Promise<void> {
+    const dir = normalizeContainerPath(path);
+    if (opts.clear && dir === '/') throw new Error('refusing to empty the container root');
+    await this.makeDir(containerId, dir);
+    if (opts.clear) {
+      // What is in it, not the directory itself: it may be a volume's mount point.
+      const { stderr, exitCode } = await this.exec(containerId, ['find', dir, '-mindepth', '1', '-delete']);
+      if (exitCode !== 0) throw new Error(stderr.trim() || `cannot empty ${dir}`);
+    }
+    // A failing stream (a refused entry) destroys the request, so this rejects with its error.
+    await this.docker.getContainer(containerId).putArchive(tar, { path: dir });
   }
 
   async snapshotPath(containerId: string, path: string): Promise<Buffer> {

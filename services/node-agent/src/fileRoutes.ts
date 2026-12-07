@@ -1,5 +1,7 @@
 import { Router, raw, type Request, type Response } from 'express';
+import { pipeline } from 'node:stream';
 import type { ContainerRuntime } from './runtime.js';
+import { ArchiveRejected, archiveLimitsFromEnv, createArchiveGuard, parseOwner, type ArchiveLimits } from './archive.js';
 
 // Internal file-management HTTP for a container (#108), reached only via the
 // Orchestrator's proxy on the private network. Every handler is thin: it turns a
@@ -18,8 +20,44 @@ const MAX_DOWNLOAD_BYTES = Number(process.env.MAX_DOWNLOAD_BYTES) || 256 * 1024 
 const fail = (res: Response, err: unknown) =>
   res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
 
-export function createFileRouter(runtime: ContainerRuntime): Router {
+export function createFileRouter(runtime: ContainerRuntime, limits: ArchiveLimits = archiveLimitsFromEnv()): Router {
   const router = Router();
+
+  // Unpack a whole folder (a tar) into a directory — the site upload. Streamed
+  // through the guard in archive.ts, never held whole. `uid`/`gid` (from the
+  // orchestrator, never the browser) own every entry; `clear=true` empties the
+  // directory first.
+  router.put('/files/:containerId/archive', async (req: Request, res: Response) => {
+    const path = String(req.query.path ?? '');
+    if (!path) return res.status(400).json({ error: 'path is required' });
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/x-tar')) {
+      return res.status(415).json({ error: 'send the archive as application/x-tar' });
+    }
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > limits.maxBytes) {
+      return res.status(413).json({ error: `the upload is larger than ${Math.round(limits.maxBytes / 1024 / 1024)} MB` });
+    }
+    const owner = parseOwner(req.query.uid, req.query.gid);
+    if (owner === 'invalid') return res.status(400).json({ error: 'uid and gid must be whole numbers' });
+
+    const guard = createArchiveGuard(limits, owner);
+    let refused: ArchiveRejected | null = null;
+    guard.on('error', (err) => {
+      if (err instanceof ArchiveRejected) refused = err;
+    });
+    // A client that goes away destroys the guard, which ends Docker's request too.
+    pipeline(req, guard, () => {});
+    try {
+      await runtime.extractArchive(req.params.containerId, path, guard, { clear: req.query.clear === 'true' });
+      res.status(200).json(guard.summary());
+    } catch (err) {
+      req.unpipe(guard);
+      req.resume(); // drain what is left, so the answer can be read
+      const rejected = refused as ArchiveRejected | null;
+      if (rejected) return res.status(rejected.status).json({ error: rejected.message });
+      fail(res, err);
+    }
+  });
 
   // List a directory.
   router.get('/files/:containerId', async (req: Request, res: Response) => {

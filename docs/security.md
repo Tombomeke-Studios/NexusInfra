@@ -556,6 +556,26 @@ a top-up — a payment request in somebody's FinVault account — for any user a
   which gates them on a running deployment. User-facing authorisation rides on the same JWT as the rest
   of the API; per-server subuser scoping is a later slice (#112).
 
+### Folder uploads (the site upload)
+
+`PUT /deployments/:id/files/archive` unpacks a tar the browser built into one directory. It is checked
+on the agent as it streams through to Docker (`archive.ts`), header by header, before any of an entry
+reaches Docker:
+
+- **Plain files and folders only.** Symlinks and hard links are refused — a link is a way to write
+  somewhere else with the next entry — as are devices, fifos and extended (PAX/GNU) headers, since a PAX
+  header can rename the entry after it past the check.
+- **Inside the target.** An absolute name, a `..` segment, a backslash or a control character is
+  refused. Docker's own extraction is confined to the container; this keeps it to the directory named.
+- **Owner and mode are not the uploader's.** Every header is rewritten: files `0644` (`0755` if they
+  were executable), folders `0755` — no setuid/setgid/sticky — and owned by the uid/gid the
+  orchestrator names from the catalogue (the image's web user, inside its web root only) or root.
+  A uid the browser wrote is never used.
+- **Capped while streaming**: `MAX_ARCHIVE_BYTES` (256 MB) and `MAX_ARCHIVE_ENTRIES` (10 000) on the
+  agent, the byte cap also on the orchestrator. Nothing is held whole on the way.
+- A refused entry stops the upload there; what was unpacked before it stays, and with *Clear the web
+  root first* the directory was emptied before the first entry. Needs `file.write`, like any upload.
+
 ### SFTP (#235)
 
 SFTP is a second way in to the same files, so it is held to the same rules rather than given its own:

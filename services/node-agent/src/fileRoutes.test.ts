@@ -4,6 +4,25 @@ import request from 'supertest';
 import { createFileRouter } from './fileRoutes.js';
 import type { ContainerRuntime } from './runtime.js';
 import type { FileEntry } from './files.js';
+import { headerChecksum } from './archive.js';
+
+function tarOf(name: string, content: string, type = '0'): Buffer {
+  const h = Buffer.alloc(512, 0);
+  h.write(name, 0);
+  h.write('0000644\0', 100);
+  h.write('0000000\0', 108);
+  h.write('0000000\0', 116);
+  h.write(`${Buffer.byteLength(content).toString(8).padStart(11, '0')}\0`, 124);
+  h.write('00000000000\0', 136);
+  h.write(type, 156);
+  h.write('ustar\0', 257, 'binary');
+  h.write('00', 263);
+  h.write('        ', 148);
+  h.write(`${headerChecksum(h).toString(8).padStart(6, '0')}\0 `, 148);
+  const body = Buffer.alloc(Math.ceil(Buffer.byteLength(content) / 512) * 512);
+  body.write(content);
+  return Buffer.concat([h, body, Buffer.alloc(1024)]);
+}
 
 // A fake runtime that records file calls and can be scripted to fail, so the
 // router's status-code mapping is tested without a Docker daemon.
@@ -43,6 +62,18 @@ class FakeRuntime implements Partial<ContainerRuntime> {
   async renamePath(id: string, from: string, to: string): Promise<void> {
     this.calls.push(`rename:${id}:${from}:${to}`);
   }
+  extracted: Buffer | null = null;
+  async extractArchive(id: string, path: string, tar: NodeJS.ReadableStream, opts: { clear: boolean }): Promise<void> {
+    this.calls.push(`extract:${id}:${path}:${opts.clear}`);
+    // Read it the way Docker would: to the end, failing with the stream.
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      tar.on('data', (c: Buffer) => chunks.push(c));
+      tar.on('end', () => resolve());
+      tar.on('error', reject);
+    });
+    this.extracted = Buffer.concat(chunks);
+  }
   async deletePath(id: string, path: string): Promise<void> {
     this.calls.push(`delete:${id}:${path}`);
   }
@@ -81,6 +112,45 @@ describe('file router', () => {
       .set('content-type', 'application/octet-stream')
       .send(Buffer.from([1, 2, 3]));
     expect(res.status).toBe(400);
+  });
+
+  describe('archive upload', () => {
+    const put = (query: Record<string, string>, body: Buffer, type = 'application/x-tar') =>
+      request(app).put('/files/c1/archive').query(query).set('content-type', type).send(body);
+
+    it('unpacks a checked tar with the owner the caller names', async () => {
+      const res = await put({ path: '/app', clear: 'true', uid: '1000', gid: '1000' }, tarOf('index.php', '<?php'));
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ files: 1, dirs: 0, bytes: 5 });
+      expect(runtime.calls).toEqual(['extract:c1:/app:true']);
+      expect(runtime.extracted!.subarray(108, 115).toString()).toBe('0001750');
+    });
+
+    it('does not clear unless asked', async () => {
+      await put({ path: '/app' }, tarOf('a.txt', 'x'));
+      expect(runtime.calls).toEqual(['extract:c1:/app:false']);
+    });
+
+    it('answers 400 with the reason for a refused entry', async () => {
+      const res = await put({ path: '/app' }, tarOf('../../etc/passwd', 'x'));
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/climbs out/);
+    });
+
+    it('answers 413 past the size cap', async () => {
+      const small = express();
+      small.use(createFileRouter(runtime as unknown as ContainerRuntime, { maxBytes: 1024, maxEntries: 10 }));
+      const res = await request(small).put('/files/c1/archive').query({ path: '/app' }).set('content-type', 'application/x-tar').send(tarOf('a.txt', 'x'.repeat(2000)));
+      expect(res.status).toBe(413);
+      expect(runtime.calls).toEqual([]);
+    });
+
+    it('needs a path, a tar and a numeric owner', async () => {
+      expect((await put({}, tarOf('a', 'x'))).status).toBe(400);
+      expect((await put({ path: '/app' }, tarOf('a', 'x'), 'application/octet-stream')).status).toBe(415);
+      expect((await put({ path: '/app', uid: 'root', gid: '0' }, tarOf('a', 'x'))).status).toBe(400);
+      expect(runtime.calls).toEqual([]);
+    });
   });
 
   it('lists a directory', async () => {
