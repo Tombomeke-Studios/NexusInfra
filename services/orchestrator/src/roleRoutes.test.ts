@@ -10,7 +10,7 @@ import { BUILT_IN_ROLE_TABLE, loadRoleTable, setActiveRoleTable } from './platfo
 function buildApp(users: UserService, repo: InMemoryRepository, hosted = false) {
   const app = express();
   app.use(express.json());
-  app.use(createAuthRouter({ users, repo }));
+  app.use(createAuthRouter({ users, repo, allowSelfRegistration: hosted }));
   app.use(createRequireAuth({ repo }));
   app.use(createAccountRouter({ users, repo }));
   app.use(createUserAdminRouter({ users, repo }));
@@ -225,12 +225,68 @@ describe('platform roles over HTTP', () => {
       expect((await as(owner).delete('/roles/observer')).status).toBe(409);
     });
 
+    it('moves them to the default role when none is picked, and never deletes the default', async () => {
+      await as(owner).post('/roles', { name: 'Member', permissions: ['servers.create'] });
+      await repo.setDefaultPlatformRole('member');
+      await loadRoleTable(repo);
+      const ada = await makeAccount('ada@example.com', 'support');
+      expect((await as(owner).delete('/roles/support')).status).toBe(200);
+      expect((await repo.getUser(ada.id))?.platformRole).toBe('member');
+
+      const refused = await as(owner).delete('/roles/member', { replacement: 'user' });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatch(/make another role the default first/);
+      expect((await repo.getUser(ada.id))?.platformRole).toBe('member');
+    });
+
     it('refuses a replacement that cannot own the servers its accounts own', async () => {
       const ada = await makeAccount('ada@example.com', 'support');
       await ownServer(ada.id);
       const res = await as(owner).delete('/roles/support', { replacement: 'observer' });
       expect(res.status).toBe(409);
       expect((await repo.getUser(ada.id))?.platformRole).toBe('support');
+    });
+  });
+  describe('the role new accounts get', () => {
+    beforeEach(async () => {
+      await as(owner).post('/roles', { name: 'Member', permissions: ['servers.create', 'notify.nodeEvents'] });
+      await repo.setDefaultPlatformRole('member');
+      await loadRoleTable(repo);
+    });
+
+    it('is what an account made without a role gets, and what /me tells the form to start on', async () => {
+      expect((await as(owner).get('/me')).body.defaultRole).toBe('member');
+      const made = await as(owner).post('/users', { email: 'ada@example.com', password: 'a-password' });
+      expect(made.status).toBe(201);
+      expect(made.body.platformRole).toBe('member');
+      // Another role can still be named.
+      expect((await as(owner).post('/users', { email: 'bob@example.com', password: 'a-password', platformRole: 'observer' })).body.platformRole).toBe('observer');
+    });
+
+    it('is held to the subset rule like a role that is named', async () => {
+      await as(owner).post('/roles', { name: 'Clerk', permissions: ['accounts.view', 'accounts.manage', 'servers.create'] });
+      await makeAccount('clerk@example.com', 'clerk');
+      const clerk = await tokenFor('clerk@example.com');
+      expect((await as(clerk).get('/me')).body).toMatchObject({ defaultRole: 'member', creatableRoles: ['user', 'clerk'] });
+      expect((await as(clerk).post('/users', { email: 'ada@example.com', password: 'a-password' })).status).toBe(403);
+      expect((await as(clerk).post('/users', { email: 'ada@example.com', password: 'a-password', platformRole: 'user' })).status).toBe(201);
+    });
+
+    it('is what a hosted sign-up gets', async () => {
+      app = buildApp(users, repo, true);
+      const res = await request(app).post('/auth/register').send({ email: 'ada@example.com', password: 'a-password' });
+      expect(res.status).toBe(201);
+      expect(res.body.user.platformRole).toBe('member');
+      expect((await as(res.body.token).get('/me')).body.permissions).toEqual(['servers.create', 'notify.nodeEvents']);
+    });
+
+    it('leaves the first-run owner an owner', async () => {
+      const fresh = new InMemoryRepository();
+      await fresh.createPlatformRole({ slug: 'member', name: 'Member', permissions: [] });
+      await fresh.setDefaultPlatformRole('member');
+      await loadRoleTable(fresh);
+      await createUserService({ repo: fresh }).bootstrapOwner({ email: 'first@local', password: 'admin123!' });
+      expect((await fresh.getUserByEmail('first@local'))?.platformRole).toBe('owner');
     });
   });
 });

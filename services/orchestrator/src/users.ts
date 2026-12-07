@@ -133,6 +133,7 @@ export interface RegisterInput {
   email: string;
   password: string;
   displayName?: string;
+  /** The role to give; the default role (`defaultRole` in the role table) when absent. */
   platformRole?: PlatformRole;
   /**
    * The creator vouches for the address (#367): an administrator making an
@@ -182,7 +183,8 @@ export function createUserService(deps: { repo: Repository }): UserService {
       email,
       displayName: input.displayName?.trim() || email.split('@')[0],
       passwordHash: await hashPassword(input.password),
-      platformRole: input.platformRole ?? 'user',
+      // None named (a self sign-up, or an administrator who left it): the role every new account gets.
+      platformRole: input.platformRole ?? activeRoleTable().defaultRole,
       emailVerifiedAt: input.verified ? new Date().toISOString() : null,
     } satisfies CreateUserInput);
 

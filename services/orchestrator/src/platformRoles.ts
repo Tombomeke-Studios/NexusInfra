@@ -101,11 +101,16 @@ export function roleChangeProblem(input: RoleChangeInput): { status: number; err
   return null;
 }
 
-/** Why the caller may not delete `slug`, moving its accounts to `replacement`; null when they may. */
+/**
+ * Why the caller may not delete `slug`, moving its accounts to `replacement`;
+ * null when they may. Never the default role: another is chosen first, so new
+ * accounts always have one to get.
+ */
 export function roleDeleteProblem(input: { actor: string; slug: string; replacement: string; table: RoleTable }): { status: number; error: string } | null {
   const { actor, slug, replacement, table } = input;
   if (isBuiltInRole(slug)) return { status: 409, error: 'a built-in role cannot be deleted' };
   if (!holdsEveryPermissionOf(actor, slug, table)) return { status: 403, error: 'you can only delete a role whose permissions you all hold' };
+  if (slug === table.defaultRole) return { status: 409, error: 'new accounts get this role; make another role the default first' };
   if (replacement === slug || !table.has(replacement)) return { status: 400, error: 'choose another existing role for its accounts' };
   if (isLockedRole(replacement)) return { status: 400, error: 'its accounts can only move to a role below Admin' };
   if (!holdsEveryPermissionOf(actor, replacement, table)) return { status: 403, error: 'you can only give a role whose permissions you all hold' };

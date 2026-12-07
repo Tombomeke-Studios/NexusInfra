@@ -173,16 +173,16 @@ export function createRoleRouter(deps: RoleRouterDeps): Router {
   });
 
   /**
-   * Delete a role. Its accounts move to `replacement` (the user role unless
+   * Delete a role. Its accounts move to `replacement` (the default role unless
    * named) in the same transaction, so none is left pointing at a role that
-   * is gone.
+   * is gone. The default role itself is refused until another is chosen.
    */
   router.delete('/roles/:slug', requirePlatformPermission('roles.manage'), async (req: Request, res: Response) => {
     const actor = principalOf(req);
     const table = activeRoleTable();
     const role = table.get(req.params.slug);
     if (!role) return res.status(404).json({ error: 'role not found' });
-    const replacement = typeof req.body?.replacement === 'string' && req.body.replacement ? req.body.replacement : 'user';
+    const replacement = typeof req.body?.replacement === 'string' && req.body.replacement ? req.body.replacement : table.defaultRole;
     const refused = roleDeleteProblem({ actor: actor.platformRole, slug: role.slug, replacement, table });
     if (refused) return res.status(refused.status).json({ error: refused.error });
 

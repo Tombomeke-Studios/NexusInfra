@@ -86,4 +86,9 @@ describe('deleting a role', () => {
     expect(del('owner', 'ops', 'owner')?.status).toBe(400);
     expect(del('owner', 'ops', 'helpdesk')).toBeNull();
   });
+
+  it('never deletes the role new accounts get', () => {
+    const withDefault = roleTable([{ slug: 'ops', name: 'Ops', permissions: [], isDefault: true }]);
+    expect(roleDeleteProblem({ actor: 'owner', slug: 'ops', replacement: 'user', table: withDefault })).toMatchObject({ status: 409, error: expect.stringMatching(/default/) });
+  });
 });

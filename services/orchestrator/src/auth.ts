@@ -588,7 +588,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       ipAddress: req.ip ?? null,
     });
     return res.status(201).json({
-      token: signToken({ id: result.user.id, platformRole: 'user', sessionId: session.id }),
+      token: signToken({ id: result.user.id, platformRole: result.user.platformRole, sessionId: session.id }),
       user: toPublicUser(result.user),
     });
   });
@@ -613,9 +613,10 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
       // The role's name, so the Account page can say it without the role list.
       platformRoleName: roles.get(user.platformRole)?.name ?? user.platformRole,
       permissions,
-      // The roles this account may create others with, for the Accounts page.
+      // The roles this account may create others with, and the one new
+      // accounts get (what the form starts on), for the Accounts page.
       ...(permissions.includes('accounts.manage')
-        ? { creatableRoles: [...roles.keys()].filter((r) => !createAccountProblem(user, r, roles)) }
+        ? { creatableRoles: [...roles.keys()].filter((r) => !createAccountProblem(user, r, roles)), defaultRole: roles.defaultRole }
         : {}),
     });
   });
@@ -935,10 +936,12 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
     if (platformRole !== undefined && !isPlatformRole(platformRole)) {
       return res.status(400).json({ error: 'platformRole must name an existing role' });
     }
-    const refused = createAccountProblem(principalOf(req), platformRole ?? 'user');
+    // No role named: the one every new account gets, held to the same rules as one named.
+    const role: string = platformRole ?? activeRoleTable().defaultRole;
+    const refused = createAccountProblem(principalOf(req), role);
     if (refused) return res.status(403).json({ error: refused });
     // An administrator vouches for the address they type (#367).
-    const result = await users.register({ email: String(email ?? ''), password: String(password ?? ''), displayName, platformRole, verified: true });
+    const result = await users.register({ email: String(email ?? ''), password: String(password ?? ''), displayName, platformRole: role, verified: true });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     return res.status(201).json(toPublicUser(result.user));
   });

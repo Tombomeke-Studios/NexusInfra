@@ -177,6 +177,9 @@ Create an account and receive a token for it, as a hosting customer would.
 { "token": "<jwt>", "user": { "id": "…", "email": "you@example.com", "platformRole": "user" } }
 ```
 
+The account gets the default role — the one every new account gets, `user` unless an administrator
+chose another (see `GET /roles`); a role in the request is ignored.
+
 `403` in the community edition, where accounts are created by an administrator instead. `409` when
 the email is taken, `400` on an invalid email or a password under 8 characters. A `platformRole` in
 the request is ignored — registration never grants privilege.
@@ -197,8 +200,10 @@ Every account, each with `allowed` — what the caller may do to it (`password`,
 custom). Both are the rank rules and the subset rule below,
 answered here so the panel keeps no copy of them. `POST /users` creates one
 (`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner, and
-only with a role whose permissions you all hold (`403`); a role that does not exist is `400`. `GET /me`
-lists the roles you may create as `creatableRoles` when you manage accounts.
+only with a role whose permissions you all hold (`403`); a role that does not exist is `400`. Without
+`platformRole` the account gets the default role, held to the same rules. `GET /me` lists the roles you
+may create as `creatableRoles` when you manage accounts, and the default role as `defaultRole` — what
+the new-account form starts on.
 
 ### `PATCH /users/:id`  *(`accounts.manage`; a role change also `accounts.roles`)*
 
@@ -249,8 +254,9 @@ permissions you hold (`403`). On the hosted edition the user role — every new 
 accounts own servers is `409` with `servers`, the count; taking `notify.privateWebhooks` stops those
 accounts' webhooks reaching private addresses. Answers the role.
 
-`DELETE` removes a custom role (a built-in one is `409`). Its accounts move, in the same transaction, to
-`{ "replacement": "<slug>" }` — `user` when absent — which must be another existing role below admin
+`DELETE` removes a custom role (a built-in one is `409`, and so is the default role until another is
+made the default). Its accounts move, in the same transaction, to
+`{ "replacement": "<slug>" }` — the default role when absent — which must be another existing role below admin
 (`400`) whose permissions you all hold (`403`); a replacement that cannot own servers, for accounts that
 own some, is `409`. Answers `{ accountsMoved }`.
 

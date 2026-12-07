@@ -129,6 +129,12 @@ role — the one every customer signs up with — can never hold `accounts.*`, `
 replacement below admin in the same transaction, so no account is left pointing at a role that is gone.
 Server roles stay fixed.
 
+**The default role** is the one every new account gets: a hosted sign-up, and an account an
+administrator makes without naming a role. It is `user` until changed, stored as a single row, so there
+is always exactly one; the first-run owner is still made an owner. The default role cannot be deleted
+— the database refuses it too — until another role is made the default, and it is where a deleted
+role's accounts go when no replacement is named.
+
 **Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
 accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
 who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages
