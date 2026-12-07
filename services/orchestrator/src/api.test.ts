@@ -26,7 +26,7 @@ const noStanding: Parameters<typeof createApiRouter>[0]['getStanding'] = async (
 export const OWNER = { id: 'user-owner', email: 'owner@example.com', platformRole: 'user' as const };
 const PLATFORM_ADMIN = { id: 'user-root', email: 'root@example.com', platformRole: 'admin' as const };
 
-function asPrincipal(principal: { id: string; platformRole: 'owner' | 'admin' | 'user' } = OWNER): express.RequestHandler {
+function asPrincipal(principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' } = OWNER): express.RequestHandler {
   return (req, _res, next) => {
     (req as express.Request & { principal?: unknown; userId?: string }).principal = principal;
     (req as express.Request & { userId?: string }).userId = principal.id;
@@ -42,7 +42,7 @@ async function seedUser(repo: InMemoryRepository, user = OWNER) {
 function buildApp(
   repo: InMemoryRepository,
   published: Array<{ key: string; envelope: EventEnvelope }>,
-  principal: { id: string; platformRole: 'owner' | 'admin' | 'user' } = OWNER
+  principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' } = OWNER
 ) {
   const app = express();
   app.use(express.json());
@@ -1772,7 +1772,7 @@ describe('multi-node agent routing (#171)', () => {
   function buildApp(
     repo: InMemoryRepository,
     calls: string[],
-    principal: { id: string; platformRole: 'owner' | 'admin' | 'user' } = OWNER
+    principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' } = OWNER
   ) {
     const app = express();
     app.use(express.json());
@@ -2098,7 +2098,7 @@ describe('transferring ownership (#230)', () => {
   const transfer = (body: Record<string, unknown>, as = app) =>
     request(as).post(`/deployments/${deploymentId}/transfer`).send(body);
 
-  const roleOf = async (user: { id: string; platformRole: 'owner' | 'admin' | 'user' }) => {
+  const roleOf = async (user: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' }) => {
     const list = await request(buildApp(repo, [], user)).get('/deployments');
     return (list.body.items as Array<{ id: string; role: string }>).find((d) => d.id === deploymentId)?.role ?? null;
   };
@@ -2903,7 +2903,7 @@ describe('POST /deployments/:id/migrate (#234)', () => {
   let release: () => void;
   let gate: Promise<void>;
 
-  function appFor(principal: { id: string; platformRole: 'owner' | 'admin' | 'user' }) {
+  function appFor(principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' }) {
     const app = express();
     app.use(express.json());
     app.use(asPrincipal(principal));
@@ -3333,5 +3333,41 @@ describe('finding an image on Docker Hub (New Deployment wizard)', () => {
       expect((await request(hubApp()).get('/images/tags').query({ repo })).status).toBe(400);
     }
     expect(asked).toEqual([]);
+  });
+});
+
+describe('the observer platform role', () => {
+  const OBSERVER = { id: 'user-observer', email: 'observer@example.com', platformRole: 'observer' as const };
+  let repo: InMemoryRepository;
+  let deploymentId: string;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    await seedUser(repo);
+    await seedUser(repo, OBSERVER);
+    await seedHealthyNode(repo);
+    deploymentId = (await request(buildApp(repo, [])).post('/deployments').send({ name: 'watched', dockerImage: 'nginx', env: { SECRET: 'hunter2' } })).body.id;
+  });
+
+  it("lists every server as its viewer, and shows one without its environment's values", async () => {
+    const app = buildApp(repo, [], OBSERVER);
+    const list = await request(app).get('/deployments');
+    expect(list.body.items).toEqual([expect.objectContaining({ id: deploymentId, role: 'viewer' })]);
+    const detail = await request(app).get(`/deployments/${deploymentId}`);
+    expect(detail.status).toBe(200);
+    expect(JSON.stringify(detail.body)).not.toContain('hunter2');
+  });
+
+  it('changes nothing on a server it watches', async () => {
+    const app = buildApp(repo, [], OBSERVER);
+    expect((await request(app).post(`/deployments/${deploymentId}/stop`)).status).toBe(403);
+    expect((await request(app).delete(`/deployments/${deploymentId}`)).status).toBe(403);
+  });
+
+  it('cannot create a server, or be handed one', async () => {
+    const app = buildApp(repo, [], OBSERVER);
+    expect((await request(app).post('/deployments').send({ name: 'mine', dockerImage: 'nginx' })).status).toBe(403);
+    const handed = await request(buildApp(repo, [])).post(`/deployments/${deploymentId}/transfer`).send({ email: OBSERVER.email });
+    expect(handed.status).toBe(400);
   });
 });

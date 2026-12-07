@@ -88,6 +88,40 @@ immediately rather than whenever the holder's token happens to expire.
 | **admin** | The above, plus writing files, databases, backups, schedules, managing access, and editing the server's configuration (#220) |
 | **owner** | The above, plus transferring (#230) and deleting the server |
 
+### Platform permissions
+
+What an account may do to the panel itself is a list of named permissions (`platform.ts`), and the code
+asks for a permission, never a role name — "is an administrator" used to be written out by hand in a
+dozen places, which is a dozen places to update for every new role and one place to forget.
+
+| Role | Holds |
+|---|---|
+| **user** | `servers.create` — servers of their own, and whatever is shared with them |
+| **observer** | `servers.all.view`, `nodes.view`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
+| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, and (hosted) the provider's billing pages |
+
+An API token may use the permissions that administer the installation (`nodes.*`, `proxy.*`,
+`accounts.*`, `system.view`, `databases.expose`, `billing.admin`) only with the `admin` scope (#228).
+A scope never adds what the account's role lacks.
+
+**Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
+accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
+who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages
+accounts. Only an owner makes someone an admin or an owner, and nobody disables or deletes their own
+account. Without this, any administrator an owner appointed could lock that owner out and take the
+installation. A consequence worth knowing: an owner who forgets their password is let back in only by
+the mailed reset (#344) — another owner cannot do it for them.
+
+**Disabling an account** locks it out without deleting anything: its sessions end at once, and every way
+in — the panel, API tokens, SFTP (checked again on each operation, so an open session ends too), the
+terminal — refuses it. Its servers keep running and administrators still manage them; enabling it
+restores everything, tokens included. Only someone who has the password is told the account is
+disabled.
+
+The role is read from the account on every request, never from the token: a token carries the role it
+was signed with, and a demoted administrator must stop administering on their next request, not when
+that token runs out.
+
 ### Environment values are for who may change them
 
 A server's environment holds its secrets: generated database passwords, an app's SMTP password, API

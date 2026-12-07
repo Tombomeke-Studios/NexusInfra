@@ -183,11 +183,45 @@ the request is ignored — registration never grants privilege.
 
 ### `GET /me` · `POST /me/password`
 
-The signed-in account (never including any credential material), and a password change that requires
+The signed-in account (never including any credential material) with `permissions`: the platform
+permissions its role holds (`servers.create`, `nodes.manage`, …, see [security.md](security.md#platform-permissions)) —
+the panel shows only what they allow. And a password change that requires
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 
-### `POST /users/:id/password`  *(platform administrators)*
+### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
+
+Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,
+`delete`) — and `assignableRoles`, the roles the caller may change it to (`owner`, `admin`,
+`observer`, `user`). Both are the rank rules below,
+answered here so the panel keeps no copy of them. `POST /users` creates one
+(`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner
+(`403`). `GET /me` lists the roles you may create as `creatableRoles` when you manage accounts.
+
+### `PATCH /users/:id`  *(`accounts.manage`; a role change also `accounts.roles`)*
+
+Change an account's `platformRole`, `displayName`, `email` or `disabled` — each optional, each held to
+the rank rules below (`403`). `disabled: true` locks the account out at once: its sessions end, and
+signing in, its API tokens and SFTP are refused while its servers keep running; `false` restores all of
+it. A disabled account signing in with the right password gets `403` with `disabled: true`; a wrong
+password still gets the usual `401`. A role change applies on that account's next request; the role is read from the
+account, not the token. A new address must be free (`409`); it counts as confirmed (the administrator
+vouches for it, as at creation), and the account's server shares, invitations waiting for the new
+address and email notifications move with it. A role that may no longer reach private addresses stops
+the account's webhooks doing so. Answers the account.
+
+### `DELETE /users/:id`  *(`accounts.manage`)*
+
+Delete an account, held to the rank rules (`403`; nobody deletes themselves). When it owns servers or
+teams, the body must name who gets them — `{ "newOwnerId": "…" }` — or the answer is `409` with
+`{ servers, teams }`, the counts to show; nothing deletes a server by accident. The heir must be another
+account that may own servers (`400`). Their redundant share or membership there is dropped, each server's
+activity notes the change, and everything that was only the deleted account's (sessions, API tokens,
+recovery codes, remembered devices, reset and confirmation links, notification channels, its shares and
+memberships) goes in the same transaction. Answers `{ serversMoved, teamsMoved }`. In the hosted edition
+the account's billing records stay with the Billing Bridge.
+
+### `POST /users/:id/password`  *(`accounts.manage`)*
 
 Set somebody's password without knowing the old one (#226) — the community edition's answer to a
 forgotten one, since there is no mail server to assume and accounts are created by an administrator
@@ -195,10 +229,9 @@ anyway. Body `{ "newPassword": "…" }` → `204`.
 
 Two rules make this safe to give an `admin` rather than only an `owner`:
 
-- **You cannot reset an account that outranks you** (`403`), or any administrator an owner appoints
-  could lock the owner out and take the installation. Admin-resets-admin is allowed; they already hold
-  the same power, and refusing it makes the panel useless the moment one of two admins forgets a
-  password.
+- **Rank** (`403`): an admin resets users only; an owner also admins; and an owner's password is reset by
+  nobody but that owner — or any administrator an owner appoints could lock the owner out and take the
+  installation. Several owners may exist and cannot change each other's accounts.
 - **Every session of that account ends** (#227). A reset is what you do when you suspect somebody else
   is in the account, so leaving their existing token working would defeat the exercise.
 
@@ -329,12 +362,6 @@ else, and for an API token without the `admin` scope.
 - `features`: `state` is `on`, `off` or `warning` — a warning is an insecure default (`JWT_SECRET` unset,
   the built-in `INTERNAL_API_TOKEN`, plaintext FinVault events) or a feature on that should not be
   (billing test tools). `variables` are **names**; no value is ever returned.
-
-### `GET /users` · `POST /users`  *(platform administrators)*
-
-List accounts, and create one — the way people get access in the community edition. `POST` takes
-`{ email, password, displayName?, platformRole? }` and returns `201`. Both return `403` for
-non-administrators.
 
 ### `GET /eggs`
 

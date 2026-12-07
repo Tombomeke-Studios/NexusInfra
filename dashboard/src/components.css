@@ -2045,6 +2045,57 @@ summary.domain-group__head::before {
   padding: 0 0 0 1em;
 }
 
+/* Accounts page (Users.tsx AccountLine): one line per account in the domain
+   groups' look — name and email, then badges. On a phone the email takes its
+   own line under the name instead of wrapping every few letters. */
+.account-line__who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+.account-line__email {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+/* No fold to open: indented by the arrow and its gap, so the names line up. */
+.account-line--plain {
+  cursor: default;
+  padding-left: calc(1em + 8px);
+}
+.account-line__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+/* On a phone: name, then the full email, then the badges — each on its own
+   line, the badges lined up under the name. */
+@media (max-width: 560px) {
+  .account-line {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding-block: 6px;
+  }
+  .account-line__who {
+    flex-basis: calc(100% - 1em - 8px);
+  }
+  .account-line__email {
+    flex-basis: 100%;
+  }
+  .account-line__meta {
+    margin-left: calc(1em + 8px);
+  }
+  .account-line--plain .account-line__who {
+    flex-basis: 100%;
+  }
+  .account-line--plain .account-line__meta {
+    margin-left: 0;
+  }
+}
+
 /* Proxy tab nodes (Proxy.tsx ProxyNode): one line per node — name, role,
    address, status — in the domain groups' look; open, its settings. */
 .proxy-node + .proxy-node {

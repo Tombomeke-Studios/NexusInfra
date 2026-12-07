@@ -1,4 +1,5 @@
 import { endExpiredSession } from './session';
+import type { PlatformPermission } from './platformAccess';
 // Typed client for the Orchestrator HTTP API (:9200). In dev the base URL is
 // `/api`, which Vite proxies to the Orchestrator (see vite.config.ts); override
 // with VITE_ORCHESTRATOR_URL for other setups. The JWT (set by the login page)
@@ -374,7 +375,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 // ── Accounts (#174) ───────────────────────────────────────────────────────────
-export type PlatformRole = 'owner' | 'admin' | 'user';
+export type PlatformRole = 'owner' | 'admin' | 'observer' | 'user';
 
 export interface CurrentUser {
   id: string;
@@ -386,6 +387,22 @@ export interface CurrentUser {
   twoFactorEnabled?: boolean;
   /** Whether the address has been confirmed by a mailed link (#367). */
   emailVerified?: boolean;
+  /** Locked out by an administrator: no sign-in, API tokens or SFTP. */
+  disabled?: boolean;
+  /** What this account may do to the panel (`GET /me` only) — read it with `hasPermission`. */
+  permissions?: PlatformPermission[];
+  /** The roles this account may create others with (`GET /me`, account managers only). */
+  creatableRoles?: PlatformRole[];
+}
+
+/** What the caller may do to one account — the orchestrator's rank rules, answered per row. */
+export type AccountAction = 'password' | 'edit' | 'role' | 'disable' | 'delete';
+
+/** An account as `GET /users` lists it. */
+export interface AccountRow extends CurrentUser {
+  allowed: AccountAction[];
+  /** The roles the caller may change this account to. */
+  assignableRoles: PlatformRole[];
 }
 
 /**
@@ -547,7 +564,7 @@ export function changePassword(currentPassword: string, newPassword: string): Pr
 }
 
 /** Administrator-only account list — how a panel admin sees who has access. */
-export function listUsers(): Promise<CurrentUser[]> {
+export function listUsers(): Promise<AccountRow[]> {
   return request('/users');
 }
 
@@ -557,6 +574,22 @@ export function listUsers(): Promise<CurrentUser[]> {
  */
 export function resetUserPassword(id: string, newPassword: string): Promise<void> {
   return request(`/users/${id}/password`, { method: 'POST', body: JSON.stringify({ newPassword }) });
+}
+
+/** Change an account's role, name, address or whether it is disabled — the rank rules decide. */
+export function updateUser(
+  id: string,
+  patch: { platformRole?: PlatformRole; displayName?: string; email?: string; disabled?: boolean }
+): Promise<CurrentUser> {
+  return request(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/**
+ * Delete an account. One that owns servers or teams needs `newOwnerId` — without
+ * it the API answers 409 with `{ servers, teams }` (an `ApiError` whose `body` has them).
+ */
+export function deleteUser(id: string, newOwnerId?: string): Promise<{ serversMoved: number; teamsMoved: number }> {
+  return request(`/users/${id}`, { method: 'DELETE', body: JSON.stringify(newOwnerId ? { newOwnerId } : {}) });
 }
 
 /** Administrator-created account: the way in when self-registration is closed. */

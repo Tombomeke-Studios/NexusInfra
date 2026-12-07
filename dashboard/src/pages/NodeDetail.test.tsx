@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NodeDetail } from './NodeDetail';
+import { permissionsFor } from '../test/permissions';
 
 const node = {
   id: 'node-1',
@@ -104,7 +105,7 @@ describe('NodeDetail host ports (#233)', () => {
       let body: unknown = [];
       if (path.endsWith('/nodes')) body = [{ ...node, portRangeStart: 30000, portRangeEnd: 30100 }];
       else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
-      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, permissions: permissionsFor(platformRole), createdAt: '' };
       else if (path.endsWith('/nodes/node-1/ports') && init?.method === 'PATCH') body = { ...node, outsideRange: 2 };
       else if (path.endsWith('/nodes/node-1/ports')) body = [{ port: 30000, deploymentId: 'd1', name: 'my-nginx', primary: true }];
       return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
@@ -122,6 +123,12 @@ describe('NodeDetail host ports (#233)', () => {
     expect(screen.getByLabelText('Port range start')).toHaveValue(30000);
   });
 
+  it('shows an observer the node without its Settings tab', async () => {
+    stub('observer');
+    expect(await screen.findByRole('button', { name: 'stats' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'settings' })).not.toBeInTheDocument();
+  });
+
   it('hides it from everyone else', async () => {
     stub('user');
     await screen.findByText('Home box');
@@ -137,7 +144,7 @@ describe('NodeDetail host ports (#233)', () => {
       let body: unknown = [];
       if (path.endsWith('/nodes')) body = [node];
       else if (path.includes('/deployments')) body = { items: [], total: 0, limit: 200, offset: 0 };
-      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole: 'owner', createdAt: '' };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole: 'owner', permissions: permissionsFor('owner'), createdAt: '' };
       else if (path.endsWith('/nodes/node-1/ports') && init?.method === 'PATCH') body = { ...node, outsideRange: 2 };
       return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
     });
@@ -171,7 +178,7 @@ describe('NodeDetail disk by server (#347)', () => {
       let body: unknown = [];
       if (path.endsWith('/nodes')) body = [node];
       else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
-      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, permissions: permissionsFor(platformRole), createdAt: '' };
       else if (path.endsWith('/nodes/node-1/disk'))
         body = {
           measuredAt: new Date().toISOString(),
@@ -218,7 +225,7 @@ describe('NodeDetail resource history', () => {
       let body: unknown = [];
       if (path.endsWith('/nodes')) body = [node];
       else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
-      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+      else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, permissions: permissionsFor(platformRole), createdAt: '' };
       else if (path.includes('/nodes/node-1/history'))
         body = {
           range: path.split('range=')[1],
@@ -285,7 +292,7 @@ describe('NodeDetail deregister', () => {
         let body: unknown = [];
         if (path.endsWith('/nodes')) body = [node];
         else if (path.includes('/deployments')) body = { items: deployments, total: deployments.length, limit: 200, offset: 0 };
-        else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, createdAt: '' };
+        else if (path.endsWith('/me')) body = { id: 'u', email: 'a@b.c', displayName: 'A', platformRole, permissions: permissionsFor(platformRole), createdAt: '' };
         return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
       })
     );

@@ -389,8 +389,7 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 - [ ] Give a server its own LAN IP — e.g. the in-house `192.168.0.50–59` range instead of the node's `192.168.0.229`. Plan: a Docker **macvlan** network per node, an IP pool in the node's Settings tab (like the port pool), refuse addresses already in use on the LAN (`.50` is Gitea), "automatic (node IP)" stays the default; pick the address in the wizard and the Network tab. Mind that a node cannot reach its own macvlan containers without a shim interface. (Alternative considered: bind published ports to an IP aliased on the node — less code, manual host setup per IP.)
 
 **Accounts (Users page)**
-- [ ] Edit an account (name, email, platform role)
-- [ ] Delete an account — confirm, and say what happens to the servers it owns; the last owner can be neither deleted nor demoted
+_Editing and deleting an account moved to `feature/LS/platform-roles` below._
 - [ ] "Require 2FA" checkbox: the account must set up 2FA (#229) at its next sign-in
 
 **Size presets**
@@ -402,13 +401,6 @@ _Danger zones and recent activity moved to `fix/LS/panel-quick-wins` below._
 
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
-
-### Reverse proxy — what is left after #506 and #507
-- [ ] Next: failover — a shared LAN address between entry nodes (keepalived), moved when an entry node's Traefik stops answering (#516)
-- [ ] Part B: certificates — Let's Encrypt over HTTP-01 and Cloudflare DNS-01, an encrypted store for the Cloudflare token, HTTP → HTTPS redirect (#517)
-- [ ] Later: external routes to any URL (admins), path-based routes, domains for non-admins (custom roles, delegated zones) (#518)
-- [ ] Polish: proxy networks take a subnet each from Docker's default pools (~30 with the database networks) — consider small explicit subnets (#519)
-- [ ] Later: several port ranges per node (#520; administrators naming a port outside the range is done on `feature/LS/env-editor`)
 
 ### Final Work — the MVP for the March showcase
 
@@ -454,16 +446,29 @@ Build in order: the scaffold and the client come first, everything else sits on 
 - [ ] Crash-loop protection: a server that crashes N times in M minutes is stopped and flagged instead of restarting forever
 - [ ] Correlation id on the event envelope (optional field, additive) so one top-up or deploy can be followed across NexusInfra, FinVault and NexusWatch — wire contract: ship together with FinVault's half
 
-### `feature/LS/remember-device` — fewer 2FA prompts, a longer sign-in, and an expired session that goes to the login page
+---
+
+### `feature/LS/platform-roles` — platform roles, part 1 of 2 (PR open)
+
+Part 2 — roles an owner defines from the same permissions — is its own branch later.
+
+- [x] Code asks for a platform permission, never a role name: `platform.ts` holds the matrix, `requirePlatformPermission(p)` guards the routes, `GET /me` answers `permissions`, the panel shows admin controls by permission (`platformAccess.ts`) (#545)
+- [x] The platform role is read from the account on every request, not from the token — a change takes effect at once (#545)
+- [x] Several owners; rank rules: owners touched only by themselves (step down, never the last owner), admins only by an owner, nobody disables or deletes themselves; `GET /users` answers what the caller may do per row (#546)
+- [x] Change an account's name, address and role (`PATCH /users/:id`); a new address carries its shares, invitations and email channels (#547)
+- [x] Disable and enable an account: sign-in, API tokens and SFTP refused, sessions ended, servers keep running — migration `20261207120000_add_user_disabled` (#547)
+- [x] Delete an account, its servers and teams handed to an owner picked first (`DELETE /users/:id`, 409 says what it holds) (#547)
+- [x] Observer role: sees nodes, accounts and every server's status, stats, logs and settings — never env values, files, console or terminal; creates and owns nothing (#548)
+- [x] Accounts page: one line per account (name, address, badges), folded settings — name, address, role, reset password, disable, delete with handover in a danger zone; *New account* behind a button (#549) — `dashboard/src/pages/Users.tsx`
+
+## Done
+
+### `feature/LS/remember-device` — fewer 2FA prompts, a longer sign-in, and an expired session that goes to the login page merged in #544
 
 - [x] An expired or ended session goes straight to the login page ("Your session has expired"), and back to the same page after signing in; an open tab goes there by itself when the session runs out. 401s that mean "signed out" carry `code: 'session_expired'`, so a wrong password on a form never signs anyone out (#540) — `dashboard/src/session.ts`, `api.ts`, `components/RequireAuth.tsx`, `pages/Login.tsx`; `orchestrator/src/auth.ts`
 - [x] "Remember this device for 7 days" under the 2FA code: skips the code only (never the password), at most 7 days from when it was ticked, `TOTP_REMEMBER_DAYS` (1–7, 0 = off) shortens it; the secret lives in an httpOnly cookie, the server keeps only its digest (#542) — `orchestrator/src/rememberDevice.ts`, `auth.ts`, migration `20261207090000_add_remembered_devices`, `dashboard/src/pages/Login.tsx`
 - [x] A remembered device is forgotten on a password change or reset, 2FA turned off, a recovery code used, and "sign out everywhere"; the Account page lists them (two-factor card) with *Forget* and *Forget all* (#543) — `orchestrator/src/auth.ts` (`/me/devices`), `dashboard/src/pages/Account.tsx`
 - [x] "Keep me signed in" at sign-in: a 7-day session instead of 12 hours, fixed from sign-in, ended by the same things as any session (#541) — `orchestrator/src/auth.ts` (`KEEP_SIGNED_IN_TTL`), `dashboard/src/pages/Login.tsx`
-
----
-
-## Done
 
 ### `feature/LS/proxy-entry-ports` — a domain on ports of your choosing merged in #539
 

@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 import type { DatabaseEngine } from './types.js';
 import type { Principal } from './auth.js';
-import { scopeAllowsAdmin } from './apiTokens.js';
+import { holdsPlatformPermission } from './platform.js';
 
 // Pure helpers for provisioning a managed database (#109): validating the engine,
 // generating db-identifier-safe credentials, and who may expose one (#490). Kept
@@ -70,6 +70,5 @@ export function generateDatabaseCredentials(serverName: string, existingNames: s
  * can turn it into a permission without hunting for it.
  */
 export function canExposeDatabases(principal: Pick<Principal, 'platformRole' | 'scopes'>): boolean {
-  if (principal.platformRole !== 'owner' && principal.platformRole !== 'admin') return false;
-  return !principal.scopes || scopeAllowsAdmin(principal.scopes);
+  return holdsPlatformPermission(principal, 'databases.expose');
 }

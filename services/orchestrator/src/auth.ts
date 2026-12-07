@@ -1,7 +1,16 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { canSelfRegister, isPlatformRole, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
+import { PLATFORM_ROLES, canSelfRegister, displayNameProblem, isPlatformRole, isValidEmail, normalizeEmail, isTotpRequired, toPublicUser, type PlatformRole, type UserService } from './users.js';
 import type { ApiTokenRecord, RememberedDeviceRecord, Repository, SessionRecord, UserRecord } from './types.js';
+import {
+  accountActionProblem,
+  accountAllowances,
+  canOnPlatform,
+  createAccountProblem,
+  holdsPlatformPermission,
+  platformPermissionsOf,
+  type PlatformPermission,
+} from './platform.js';
 import { createLoginLimiter, loginKeys, type LoginLimiter } from './loginLimiter.js';
 import {
   formatScopes,
@@ -11,7 +20,6 @@ import {
   isApiTokenSecret,
   isExpired,
   parseScopes,
-  scopeAllowsAdmin,
   scopeAllowsMethod,
   type ApiScope,
 } from './apiTokens.js';
@@ -191,7 +199,7 @@ export type SessionTokenCheck =
  * used to check only the signature — so a signed-out session could still open
  * a root shell until its token expired.
  */
-export async function checkSessionToken(repo: Pick<Repository, 'getSession'>, token: string): Promise<SessionTokenCheck> {
+export async function checkSessionToken(repo: Pick<Repository, 'getSession' | 'getUser'>, token: string): Promise<SessionTokenCheck> {
   let principal: Principal;
   try {
     principal = verifyToken(token);
@@ -201,7 +209,17 @@ export async function checkSessionToken(repo: Pick<Repository, 'getSession'>, to
   if (!principal.sessionId) return { ok: false, reason: 'invalid' };
   const session = await repo.getSession(principal.sessionId);
   if (!session || session.userId !== principal.id) return { ok: false, reason: 'ended' };
-  return { ok: true, principal, session };
+  // The role comes from the account, never from the token: a token carries the
+  // role it was signed with, and an administrator who was demoted must stop
+  // administering on their next request, not when that token runs out.
+  const account = await repo.getUser(principal.id);
+  if (!account || account.disabledAt) return { ok: false, reason: 'ended' };
+  return { ok: true, principal: { ...principal, platformRole: roleOf(account) }, session };
+}
+
+/** An account's platform role; anything unrecognised is the least: `user`. */
+export function roleOf(account: Pick<UserRecord, 'platformRole'>): PlatformRole {
+  return isPlatformRole(account.platformRole) ? account.platformRole : 'user';
 }
 
 /**
@@ -213,8 +231,9 @@ export async function checkSessionToken(repo: Pick<Repository, 'getSession'>, to
  * end their session, which made "log out everywhere" a claim the panel could not
  * honour.
  *
- * The cost is a database read per authenticated request. That is the price of the
- * answer being true, and it is one indexed lookup.
+ * The cost is two database reads per authenticated request — the session and the
+ * account, whose role is the one that counts. That is the price of the answer
+ * being true, and both are lookups by primary key.
  */
 export function createRequireAuth(deps: { repo: Repository }) {
   return async function requireAuthWithSession(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -283,8 +302,9 @@ export async function authenticateApiToken(repo: Repository, secret: string): Pr
 
   const user = await repo.getUser(record.userId);
   // The account is gone, so the token is too — the same rule that makes a session
-  // stop working when its account does (#227).
-  if (!user) return null;
+  // stop working when its account does (#227). A disabled account's tokens rest
+  // until it is enabled again.
+  if (!user || user.disabledAt) return null;
 
   const now = Date.now();
   if (!record.lastUsedAt || now - new Date(record.lastUsedAt).getTime() > TOKEN_TOUCH_INTERVAL_MS) {
@@ -363,21 +383,21 @@ export function principalOf(req: Request): Principal {
   return principal;
 }
 
-/** Guards routes that administer the panel itself (nodes, accounts). */
-export function requirePlatformAdmin(req: Request, res: Response, next: NextFunction): void {
-  const { platformRole, scopes } = principalOf(req);
-  if (platformRole !== 'owner' && platformRole !== 'admin') {
-    res.status(403).json({ error: 'platform administrator role required' });
-    return;
-  }
-  // An administrator's token administers the panel only if it was asked to (#228).
-  // A CI token that deploys should not also be able to create accounts, and the
-  // account holding it usually has no idea it could.
-  if (scopes && !scopeAllowsAdmin(scopes)) {
-    res.status(403).json({ error: 'this API token does not have the admin scope' });
-    return;
-  }
-  next();
+/**
+ * Guards a route with a platform permission (`platform.ts`). The caller's role
+ * must hold it, and an API token also needs the `admin` scope for the
+ * permissions that administer the installation (#228).
+ */
+export function requirePlatformPermission(permission: PlatformPermission) {
+  return function requirePlatform(req: Request, res: Response, next: NextFunction): void {
+    const principal = principalOf(req);
+    if (holdsPlatformPermission(principal, permission)) return next();
+    if (canOnPlatform(principal.platformRole, permission)) {
+      res.status(403).json({ error: 'this API token does not have the admin scope' });
+      return;
+    }
+    res.status(403).json({ error: 'your account may not do this', permission });
+  };
 }
 
 export interface AuthRouterDeps {
@@ -467,6 +487,12 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
     // missing code is still a failed attempt as far as the limiter is concerned,
     // or the code field would be an unlimited guessing surface.
     const account = await repo.getUser(principal.id);
+    // Locked out by an administrator. Said only to someone who has the
+    // password, who needs to know whom to ask; nothing is held against them.
+    if (account?.disabledAt) {
+      limiter.succeed(keys);
+      return res.status(403).json({ error: 'this account is disabled; ask an administrator', disabled: true });
+    }
     let mfa = false;
     const now = Date.now();
     // How long "Remember this device" lasts here; 0 means the box is not offered.
@@ -573,7 +599,17 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
   router.get('/me', async (req: Request, res: Response) => {
     const user = await repo.getUser(principalOf(req).id);
     if (!user) return res.status(404).json({ error: 'user not found' });
-    return res.json(toPublicUser(user));
+    // What this account may do to the panel, so the dashboard shows only what
+    // will work — and never keeps its own copy of the matrix.
+    const permissions = platformPermissionsOf(roleOf(user));
+    return res.json({
+      ...toPublicUser(user),
+      permissions,
+      // The roles this account may create others with, for the Accounts page.
+      ...(permissions.includes('accounts.manage')
+        ? { creatableRoles: PLATFORM_ROLES.filter((r) => !createAccountProblem(user, r)) }
+        : {}),
+    });
   });
 
   router.post('/me/password', async (req: Request, res: Response) => {
@@ -848,6 +884,11 @@ function toPublicToken(token: ApiTokenRecord) {
   };
 }
 
+/** How many owner accounts exist — the last one may never step down or go. */
+async function countOwners(repo: Repository): Promise<number> {
+  return (await repo.listUsers()).filter((u) => u.platformRole === 'owner').length;
+}
+
 /**
  * Account administration. This is how accounts come into being in the community
  * edition, where self-registration is closed — and how anyone is looked up by
@@ -857,19 +898,150 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
   const { users, repo } = deps;
   const router = Router();
 
-  router.get('/users', requirePlatformAdmin, async (_req: Request, res: Response) => {
-    res.json((await repo.listUsers()).map(toPublicUser));
+  /**
+   * Every account, each with what the caller may do to it (`allowed`) and the
+   * roles they may give it (`assignableRoles`) — the rank rules, answered here
+   * so the Accounts page never keeps its own copy of them.
+   */
+  router.get('/users', requirePlatformPermission('accounts.view'), async (req: Request, res: Response) => {
+    const actor = principalOf(req);
+    const all = await repo.listUsers();
+    const owners = all.filter((u) => u.platformRole === 'owner').length;
+    const manages = holdsPlatformPermission(actor, 'accounts.manage');
+    const setsRoles = holdsPlatformPermission(actor, 'accounts.roles');
+    res.json(
+      all.map((u) => {
+        const { actions, roles } = accountAllowances(actor, u, owners, PLATFORM_ROLES);
+        return {
+          ...toPublicUser(u),
+          allowed: manages ? actions.filter((a) => a !== 'role' || setsRoles) : [],
+          assignableRoles: manages && setsRoles ? roles : [],
+        };
+      })
+    );
   });
 
-  router.post('/users', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/users', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
     const { email, password, displayName, platformRole } = req.body ?? {};
     if (platformRole !== undefined && !isPlatformRole(platformRole)) {
-      return res.status(400).json({ error: 'platformRole must be owner, admin or user' });
+      return res.status(400).json({ error: 'platformRole must be owner, admin, observer or user' });
     }
+    const refused = createAccountProblem(principalOf(req), platformRole ?? 'user');
+    if (refused) return res.status(403).json({ error: refused });
     // An administrator vouches for the address they type (#367).
     const result = await users.register({ email: String(email ?? ''), password: String(password ?? ''), displayName, platformRole, verified: true });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     return res.status(201).json(toPublicUser(result.user));
+  });
+
+  /**
+   * Change an account's role, name, address or whether it is disabled — each field optional, each held
+   * to the rank rules. A role change applies on that account's next request
+   * (the role is read live); the address moves its shares and email
+   * notifications with it.
+   */
+  router.patch('/users/:id', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
+    const actor = principalOf(req);
+    const target = await repo.getUser(req.params.id);
+    if (!target) return res.status(404).json({ error: 'account not found' });
+    const body = (req.body ?? {}) as { platformRole?: unknown; displayName?: unknown; email?: unknown; disabled?: unknown };
+    const ownerCount = await countOwners(repo);
+
+    const role = body.platformRole !== undefined && body.platformRole !== target.platformRole ? body.platformRole : undefined;
+    if (role !== undefined) {
+      if (!isPlatformRole(role)) return res.status(400).json({ error: 'platformRole must be owner, admin, observer or user' });
+      if (!holdsPlatformPermission(actor, 'accounts.roles')) return res.status(403).json({ error: 'your account may not change roles', permission: 'accounts.roles' });
+      const refused = accountActionProblem({ actor, target, action: 'role', newRole: role, ownerCount });
+      if (refused) return res.status(403).json({ error: refused });
+      // A role that cannot own servers (an observer) is not given to an account
+      // that owns some: they would be held by someone who may not have them.
+      if (!canOnPlatform(role, 'servers.create')) {
+        const owned = (await repo.accountHoldings(target.id)).serverIds.length;
+        if (owned) return res.status(409).json({ error: `this account owns ${owned} server${owned === 1 ? '' : 's'}; transfer them first`, servers: owned });
+      }
+    }
+
+    const name = body.displayName !== undefined ? body.displayName : undefined;
+    const email = typeof body.email === 'string' ? normalizeEmail(body.email) : body.email;
+    const newEmail = email !== undefined && email !== target.email ? email : undefined;
+    if (name !== undefined || newEmail !== undefined) {
+      const refused = accountActionProblem({ actor, target, action: 'edit', ownerCount });
+      if (refused) return res.status(403).json({ error: refused });
+    }
+    if (name !== undefined) {
+      const problem = displayNameProblem(name);
+      if (problem) return res.status(400).json({ error: problem });
+    }
+    // Disable or enable: locked out of signing in, API tokens and SFTP, while
+    // its servers keep running. Enabling restores all of it.
+    let disable: boolean | undefined;
+    if (body.disabled !== undefined) {
+      if (typeof body.disabled !== 'boolean') return res.status(400).json({ error: 'disabled must be true or false' });
+      if (body.disabled !== Boolean(target.disabledAt)) {
+        const refused = accountActionProblem({ actor, target, action: 'disable', ownerCount });
+        if (refused) return res.status(403).json({ error: refused });
+        disable = body.disabled;
+      }
+    }
+    if (newEmail !== undefined) {
+      if (typeof newEmail !== 'string' || !isValidEmail(newEmail)) return res.status(400).json({ error: 'a valid email is required' });
+      if (await repo.getUserByEmail(newEmail)) return res.status(409).json({ error: 'an account with that email already exists' });
+    }
+
+    if (role !== undefined || name !== undefined || disable !== undefined) {
+      await repo.updateUser(target.id, {
+        ...(role !== undefined ? { platformRole: role } : {}),
+        ...(name !== undefined ? { displayName: (name as string).trim() } : {}),
+        ...(disable !== undefined ? { disabledAt: disable ? new Date().toISOString() : null } : {}),
+      });
+    }
+    // Every session ends at once: a disabled account is out now, not when its
+    // tokens expire. (They would be refused anyway; this also empties the list.)
+    if (disable === true) await repo.deleteSessionsForUser(target.id);
+    if (newEmail !== undefined) await repo.changeUserEmail(target.id, newEmail as string);
+    // A webhook made while the account could reach private addresses keeps
+    // that only while it still may.
+    if (role !== undefined && !canOnPlatform(role, 'notify.privateWebhooks')) await repo.restrictUserWebhooks(target.id);
+
+    const updated = await repo.getUser(target.id);
+    return res.json(toPublicUser(updated!));
+  });
+
+  /**
+   * Delete an account. Its servers and the teams it owns go to `newOwnerId`,
+   * which is required when it owns any (`409` names how many) — a server
+   * without an owner is the orphan #230 was about, and nothing here deletes a
+   * server by accident. Everything that was only the account's goes with it.
+   */
+  router.delete('/users/:id', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
+    const actor = principalOf(req);
+    const target = await repo.getUser(req.params.id);
+    if (!target) return res.status(404).json({ error: 'account not found' });
+    const refused = accountActionProblem({ actor, target, action: 'delete', ownerCount: await countOwners(repo) });
+    if (refused) return res.status(403).json({ error: refused });
+
+    const held = await repo.accountHoldings(target.id);
+    const heirId = typeof req.body?.newOwnerId === 'string' && req.body.newOwnerId ? req.body.newOwnerId : null;
+    let heir: UserRecord | null = null;
+    if (held.serverIds.length || held.teamIds.length) {
+      if (!heirId) {
+        return res.status(409).json({
+          error: 'this account owns servers or teams; choose who gets them',
+          servers: held.serverIds.length,
+          teams: held.teamIds.length,
+        });
+      }
+      heir = await repo.getUser(heirId);
+      if (!heir || heir.id === target.id) return res.status(400).json({ error: 'choose another existing account to get them' });
+      if (!canOnPlatform(roleOf(heir), 'servers.create')) return res.status(400).json({ error: 'that account cannot own servers' });
+    }
+
+    const moved = await repo.deleteUser(target.id, heir?.id ?? null);
+    if (!moved) return res.status(404).json({ error: 'account not found' });
+    for (const id of moved.serverIds) {
+      await repo.appendDeploymentEvent(id, 'ownership-transferred', `owner ${target.email} was deleted; ${heir!.email} owns it now`);
+    }
+    return res.json({ serversMoved: moved.serverIds.length, teamsMoved: moved.teamIds.length });
   });
 
   /**
@@ -881,22 +1053,20 @@ export function createUserAdminRouter(deps: { users: UserService; repo: Reposito
    *
    * Two rules make this safe to hand to an `admin` rather than only an `owner`:
    *
-   * - You cannot reset an account that outranks you, or the installation's owner
-   *   could be locked out by any administrator they appointed. An admin resetting
-   *   another admin is allowed; both already hold the same power.
+   * - Rank (`accountActionProblem`): an admin resets users only, an owner also
+   *   admins, and an owner's password is reset by nobody but that owner — or
+   *   any administrator they appointed could lock them out.
    * - Every session belonging to that account ends (#227). A reset is what you do
    *   when you think somebody else is in the account — leaving their existing
    *   token working would defeat the entire exercise.
    */
-  router.post('/users/:id/password', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/users/:id/password', requirePlatformPermission('accounts.manage'), async (req: Request, res: Response) => {
     const actor = principalOf(req);
     const target = await repo.getUser(req.params.id);
     if (!target) return res.status(404).json({ error: 'account not found' });
 
-    const rank: Record<string, number> = { user: 0, admin: 1, owner: 2 };
-    if ((rank[target.platformRole] ?? 0) > (rank[actor.platformRole] ?? 0)) {
-      return res.status(403).json({ error: 'you cannot reset the password of an account that outranks you' });
-    }
+    const refused = accountActionProblem({ actor, target, action: 'password', ownerCount: await countOwners(repo) });
+    if (refused) return res.status(403).json({ error: refused });
 
     const result = await users.resetPassword(target.id, String((req.body ?? {}).newPassword ?? ''));
     if (!result.ok) return res.status(result.status).json({ error: result.error });

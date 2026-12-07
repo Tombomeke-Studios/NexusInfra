@@ -10,7 +10,7 @@ import {
   createUserAdminRouter,
   principalOf,
   createRequireAuth,
-  requirePlatformAdmin,
+  requirePlatformPermission,
   requireTokenScope,
   requireTotpEnrolment,
   signToken,
@@ -36,7 +36,7 @@ function buildApp(
   app.get('/protected', (req, res) => {
     res.json({ userId: (req as express.Request & { userId?: string }).userId, principal: principalOf(req) });
   });
-  app.get('/admin-only', requirePlatformAdmin, (_req, res) => res.json({ ok: true }));
+  app.get('/admin-only', requirePlatformPermission('nodes.manage'), (_req, res) => res.json({ ok: true }));
   return app;
 }
 
@@ -94,9 +94,10 @@ describe('authentication', () => {
     expect(res.status).toBe(401);
   });
 
-  it('defaults an unrecognised role claim to the least privilege', async () => {
+  it('defaults an unrecognised stored role to the least privilege, whatever the token claims', async () => {
+    await repo.createUser({ id: 'someone', email: 'someone@example.com', displayName: 'someone', passwordHash: '!', platformRole: 'nonsense' });
     const session = await repo.createSession({ userId: 'someone' });
-    const token = signToken({ id: 'someone', platformRole: 'nonsense' as never, sessionId: session.id });
+    const token = signToken({ id: 'someone', platformRole: 'owner', sessionId: session.id });
     const res = await request(app).get('/protected').set('authorization', `Bearer ${token}`);
     // `mfa: false` because this token was minted without a second factor being
     // satisfied — the claim is about that login, not about the account (#229).
@@ -344,6 +345,29 @@ describe('account administration', () => {
     expect((await request(app).get('/admin-only').set('authorization', `Bearer ${token}`)).status).toBe(403);
   });
 
+  it('takes the role from the account on every request, not from the token', async () => {
+    const created = await users.register({ email: 'ada@example.com', password: 'lovelace1', platformRole: 'admin' });
+    if (!created.ok) throw new Error('setup');
+    const token = await tokenFor('ada@example.com', 'lovelace1');
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${token}`)).status).toBe(200);
+
+    // Demoted: the same token, signed while an admin, administers nothing more.
+    await repo.updateUser(created.user.id, { platformRole: 'user' });
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${token}`)).status).toBe(403);
+    const me = await request(app).get('/protected').set('authorization', `Bearer ${token}`);
+    expect(me.body.principal.platformRole).toBe('user');
+  });
+
+  it('lists what the account may do on /me', async () => {
+    const owner = await tokenFor('admin@local', 'admin123!');
+    const mine = await request(app).get('/me').set('authorization', `Bearer ${owner}`);
+    expect(mine.body.permissions).toContain('accounts.manage');
+
+    await users.register({ email: 'ada@example.com', password: 'lovelace1' });
+    const ada = await tokenFor('ada@example.com', 'lovelace1');
+    expect((await request(app).get('/me').set('authorization', `Bearer ${ada}`)).body.permissions).toEqual(['servers.create']);
+  });
+
   it('rejects an unknown platform role rather than storing it', async () => {
     const token = await tokenFor('admin@local', 'admin123!');
     const res = await request(app).post('/users').set('authorization', `Bearer ${token}`).send({ email: 'ada@example.com', password: 'lovelace1', platformRole: 'superuser' });
@@ -518,14 +542,43 @@ describe('password reset by an administrator', () => {
     expect(adminUser.platformRole).toBe('admin');
   });
 
-  it('allows an administrator to reset another administrator', async () => {
-    // They already hold the same power; refusing this only makes the panel
-    // useless the moment one of two admins forgets a password.
+  it("leaves an administrator's password to an owner (Liam, 2026-11-30)", async () => {
     await makeUser('admin2@example.com', 'admin-password', 'admin');
     const other = await makeUser('admin3@example.com', 'their-password', 'admin');
-    const token = await tokenFor('admin2@example.com', 'admin-password');
+    const peer = await tokenFor('admin2@example.com', 'admin-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
 
-    await request(app).post(`/users/${other.id}/password`).set('authorization', `Bearer ${token}`).send({ newPassword: 'reset-by-peer' }).expect(204);
+    const refused = await request(app).post(`/users/${other.id}/password`).set('authorization', `Bearer ${peer}`).send({ newPassword: 'reset-by-peer' });
+    expect(refused.status).toBe(403);
+    await request(app).post(`/users/${other.id}/password`).set('authorization', `Bearer ${owner}`).send({ newPassword: 'reset-by-owner' }).expect(204);
+  });
+
+  it("keeps owners out of each other's passwords", async () => {
+    const second = await makeUser('owner2@example.com', 'second-owner', 'owner');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    const res = await request(app).post(`/users/${second.id}/password`).set('authorization', `Bearer ${owner}`).send({ newPassword: 'taking-over-now' });
+    expect(res.status).toBe(403);
+  });
+
+  it('lists what the caller may do to each account', async () => {
+    const peer = await makeUser('admin3@example.com', 'their-password', 'admin');
+    const ada = await makeUser('ada@example.com', 'her-password');
+    await makeUser('admin2@example.com', 'admin-password', 'admin');
+    const token = await tokenFor('admin2@example.com', 'admin-password');
+    const rows = (await request(app).get('/users').set('authorization', `Bearer ${token}`)).body as Array<{ id: string; allowed: string[]; assignableRoles: string[] }>;
+    expect(rows.find((r) => r.id === peer.id)).toMatchObject({ allowed: [], assignableRoles: [] });
+    expect(rows.find((r) => r.id === ada.id)).toMatchObject({ allowed: ['password', 'edit', 'role', 'disable', 'delete'], assignableRoles: ['observer'] });
+    expect((await request(app).get('/me').set('authorization', `Bearer ${token}`)).body.creatableRoles).toEqual(['observer', 'user']);
+  });
+
+  it('lets only an owner create an administrator', async () => {
+    await makeUser('admin2@example.com', 'admin-password', 'admin');
+    const admin = await tokenFor('admin2@example.com', 'admin-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    const body = { email: 'new@example.com', password: 'password1', platformRole: 'admin' };
+
+    expect((await request(app).post('/users').set('authorization', `Bearer ${admin}`).send(body)).status).toBe(403);
+    expect((await request(app).post('/users').set('authorization', `Bearer ${owner}`).send(body)).status).toBe(201);
   });
 
   it('is refused to an ordinary user', async () => {
@@ -1055,5 +1108,272 @@ describe('two-factor authentication', () => {
       const res = await request(app).delete('/me/totp').set('Authorization', `Bearer ${fresh}`).send({ password: 'admin123!' });
       expect(res.status).toBe(409);
     });
+  });
+});
+
+describe('editing an account', () => {
+  let repo: InMemoryRepository;
+  let users: UserService;
+  let app: express.Express;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    users = createUserService({ repo });
+    app = buildApp(users, repo);
+    await seedOwner(users);
+  });
+
+  const tokenFor = async (email: string, password: string) =>
+    (await request(app).post('/auth/login').send({ email, password })).body.token as string;
+  async function makeUser(email: string, password: string, platformRole: 'user' | 'admin' | 'owner' = 'user') {
+    const result = await users.register({ email, password, platformRole });
+    if (!result.ok) throw new Error(result.error);
+    return result.user;
+  }
+  const patch = (token: string, id: string, body: object) => request(app).patch(`/users/${id}`).set('authorization', `Bearer ${token}`).send(body);
+
+  it('lets an owner make someone an administrator, which applies on their next request', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const hers = await tokenFor('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${hers}`)).status).toBe(403);
+
+    const res = await patch(owner, ada.id, { platformRole: 'admin' });
+    expect(res.status).toBe(200);
+    expect(res.body.platformRole).toBe('admin');
+    expect((await request(app).get('/admin-only').set('authorization', `Bearer ${hers}`)).status).toBe(200);
+  });
+
+  it('refuses an administrator promoting anyone, and an unknown role', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    await makeUser('admin2@example.com', 'admin-password', 'admin');
+    const admin = await tokenFor('admin2@example.com', 'admin-password');
+    expect((await patch(admin, ada.id, { platformRole: 'admin' })).status).toBe(403);
+    expect((await patch(admin, ada.id, { platformRole: 'superuser' })).status).toBe(400);
+    expect((await repo.getUser(ada.id))?.platformRole).toBe('user');
+  });
+
+  it('lets an owner step down only while another owner remains', async () => {
+    const me = (await repo.getUserByEmail('admin@local'))!;
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, me.id, { platformRole: 'admin' })).status).toBe(403);
+
+    await makeUser('owner2@example.com', 'second-owner', 'owner');
+    expect((await patch(owner, me.id, { platformRole: 'admin' })).status).toBe(200);
+    // Now an admin: the same token can no longer touch the remaining owner.
+    const second = (await repo.getUserByEmail('owner2@example.com'))!;
+    expect((await patch(owner, second.id, { displayName: 'Mine now' })).status).toBe(403);
+  });
+
+  it('renames an account and refuses a name that is empty or carries control characters', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, ada.id, { displayName: '  Ada Lovelace ' })).body.displayName).toBe('Ada Lovelace');
+    expect((await patch(owner, ada.id, { displayName: '   ' })).status).toBe(400);
+    expect((await patch(owner, ada.id, { displayName: 'Ada‮' })).status).toBe(400);
+  });
+
+  it('moves an address with its shares and email notifications, and claims invitations to the new one', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    await repo.createSubuser({ deploymentId: 'd1', email: 'ada@example.com', role: 'operator', userId: ada.id, status: 'active' });
+    await repo.createSubuser({ deploymentId: 'd1', email: 'ada@new.example', role: 'viewer' });
+    await repo.createSubuser({ deploymentId: 'd2', email: 'ada@new.example', role: 'viewer' });
+    await repo.createNotificationChannel({ userId: ada.id, kind: 'email', target: 'ada@example.com', format: 'json', events: [], secret: null, allowPrivate: false, enabled: true });
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const res = await patch(owner, ada.id, { email: 'Ada@New.Example' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ email: 'ada@new.example', emailVerified: true });
+    expect(await repo.getSubuserFor('d1', 'ada@new.example')).toMatchObject({ userId: ada.id, role: 'operator' });
+    expect(await repo.getSubuserFor('d2', 'ada@new.example')).toMatchObject({ userId: ada.id, status: 'active' });
+    expect((await repo.listNotificationChannels([ada.id]))[0].target).toBe('ada@new.example');
+    expect((await request(app).post('/auth/login').send({ email: 'ada@new.example', password: 'her-password' })).status).toBe(200);
+  });
+
+  it('makes someone an observer only once they own no servers', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const config = await repo.createServerConfig({ userId: ada.id, name: 'mc', dockerImage: 'nginx' });
+    const server = await repo.createDeployment(config.id, 'node-1');
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const refused = await patch(owner, ada.id, { platformRole: 'observer' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.servers).toBe(1);
+
+    await repo.deleteDeployment(server.id);
+    expect((await patch(owner, ada.id, { platformRole: 'observer' })).body.platformRole).toBe('observer');
+  });
+
+  it('refuses an address another account has', async () => {
+    const ada = await makeUser('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, ada.id, { email: 'admin@local' })).status).toBe(409);
+    expect((await patch(owner, ada.id, { email: 'not-an-address' })).status).toBe(400);
+  });
+
+  it('stops a demoted account’s webhooks reaching private addresses', async () => {
+    const admin = await makeUser('admin2@example.com', 'admin-password', 'admin');
+    await repo.createNotificationChannel({ userId: admin.id, kind: 'webhook', target: 'http://10.0.0.5/hook', format: 'json', events: [], secret: 's', allowPrivate: true, enabled: true });
+    const owner = await tokenFor('admin@local', 'admin123!');
+    await patch(owner, admin.id, { platformRole: 'user' }).expect(200);
+    expect((await repo.listNotificationChannels([admin.id]))[0].allowPrivate).toBe(false);
+  });
+});
+
+describe('disabling an account', () => {
+  let repo: InMemoryRepository;
+  let users: UserService;
+  let app: express.Express;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    users = createUserService({ repo });
+    app = buildApp(users, repo);
+    await seedOwner(users);
+  });
+
+  const tokenFor = async (email: string, password: string) =>
+    (await request(app).post('/auth/login').send({ email, password })).body.token as string;
+  const patch = (token: string, id: string, body: object) => request(app).patch(`/users/${id}`).set('authorization', `Bearer ${token}`).send(body);
+
+  async function ada() {
+    const result = await users.register({ email: 'ada@example.com', password: 'her-password' });
+    if (!result.ok) throw new Error(result.error);
+    return result.user;
+  }
+
+  it('locks the account out at once, and enabling lets it back in', async () => {
+    const user = await ada();
+    const hers = await tokenFor('ada@example.com', 'her-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const res = await patch(owner, user.id, { disabled: true });
+    expect(res.status).toBe(200);
+    expect(res.body.disabled).toBe(true);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${hers}`)).status).toBe(401);
+    expect(await repo.listSessions(user.id)).toEqual([]);
+
+    const login = await request(app).post('/auth/login').send({ email: 'ada@example.com', password: 'her-password' });
+    expect(login.status).toBe(403);
+    expect(login.body.disabled).toBe(true);
+    // A wrong password learns nothing about it.
+    const wrong = await request(app).post('/auth/login').send({ email: 'ada@example.com', password: 'not-hers-at-all' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.disabled).toBeUndefined();
+
+    await patch(owner, user.id, { disabled: false }).expect(200);
+    expect((await request(app).post('/auth/login').send({ email: 'ada@example.com', password: 'her-password' })).status).toBe(200);
+  });
+
+  it('rests its API tokens while disabled and restores them after', async () => {
+    const user = await ada();
+    const hers = await tokenFor('ada@example.com', 'her-password');
+    const minted = await request(app).post('/me/tokens').set('authorization', `Bearer ${hers}`).send({ name: 'ci' });
+    const secret = minted.body.secret as string;
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    await patch(owner, user.id, { disabled: true }).expect(200);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${secret}`)).status).toBe(401);
+    await patch(owner, user.id, { disabled: false }).expect(200);
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${secret}`)).status).toBe(200);
+  });
+
+  it('refuses disabling yourself, an owner, or an admin unless you are an owner', async () => {
+    const me = (await repo.getUserByEmail('admin@local'))!;
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await patch(owner, me.id, { disabled: true })).status).toBe(403);
+
+    const admin = await users.register({ email: 'admin2@example.com', password: 'admin-password', platformRole: 'admin' });
+    const peer = await users.register({ email: 'admin3@example.com', password: 'their-password', platformRole: 'admin' });
+    if (!admin.ok || !peer.ok) throw new Error('setup');
+    const adminToken = await tokenFor('admin2@example.com', 'admin-password');
+    expect((await patch(adminToken, peer.user.id, { disabled: true })).status).toBe(403);
+    expect((await patch(adminToken, me.id, { disabled: true })).status).toBe(403);
+    expect((await patch(owner, peer.user.id, { disabled: true })).status).toBe(200);
+    expect((await patch(owner, peer.user.id, { disabled: 'yes' })).status).toBe(400);
+  });
+});
+
+describe('deleting an account', () => {
+  let repo: InMemoryRepository;
+  let users: UserService;
+  let app: express.Express;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    users = createUserService({ repo });
+    app = buildApp(users, repo);
+    await seedOwner(users);
+  });
+
+  const tokenFor = async (email: string, password: string) =>
+    (await request(app).post('/auth/login').send({ email, password })).body.token as string;
+  const remove = (token: string, id: string, body: object = {}) => request(app).delete(`/users/${id}`).set('authorization', `Bearer ${token}`).send(body);
+  async function make(email: string, platformRole: 'user' | 'admin' | 'owner' = 'user') {
+    const result = await users.register({ email, password: 'a-password', platformRole });
+    if (!result.ok) throw new Error(result.error);
+    return result.user;
+  }
+  async function serverOf(userId: string) {
+    const config = await repo.createServerConfig({ userId, name: 'mc', dockerImage: 'nginx' });
+    return (await repo.createDeployment(config.id, 'node-1')).id;
+  }
+
+  it('deletes an account that owns nothing, and everything that was only its', async () => {
+    const ada = await make('ada@example.com');
+    const hers = await tokenFor('ada@example.com', 'a-password');
+    await repo.createSubuser({ deploymentId: 'elsewhere', email: 'ada@example.com', role: 'viewer', userId: ada.id, status: 'active' });
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const res = await remove(owner, ada.id);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ serversMoved: 0, teamsMoved: 0 });
+    expect(await repo.getUser(ada.id)).toBeNull();
+    expect(await repo.getSubuserFor('elsewhere', 'ada@example.com')).toBeNull();
+    expect((await request(app).get('/protected').set('authorization', `Bearer ${hers}`)).status).toBe(401);
+  });
+
+  it('asks who gets the servers and teams it owns, then hands them over', async () => {
+    const ada = await make('ada@example.com');
+    const bob = await make('bob@example.com');
+    const server = await serverOf(ada.id);
+    await repo.createSubuser({ deploymentId: server, email: 'bob@example.com', role: 'viewer', userId: bob.id, status: 'active' });
+    const team = await repo.createTeam({ id: 't1', name: 'crew', ownerId: ada.id });
+    await repo.addTeamMember({ teamId: team.id, userId: bob.id, role: 'viewer' });
+    const owner = await tokenFor('admin@local', 'admin123!');
+
+    const asked = await remove(owner, ada.id);
+    expect(asked.status).toBe(409);
+    expect(asked.body).toMatchObject({ servers: 1, teams: 1 });
+    expect(await repo.getUser(ada.id)).not.toBeNull();
+
+    const res = await remove(owner, ada.id, { newOwnerId: bob.id });
+    expect(res.body).toEqual({ serversMoved: 1, teamsMoved: 1 });
+    expect((await repo.getDeploymentConfig(server))?.userId).toBe(bob.id);
+    // Owning it now, Bob's share and membership there would only confuse.
+    expect(await repo.getSubuserFor(server, 'bob@example.com')).toBeNull();
+    expect((await repo.getTeam(team.id))?.ownerId).toBe(bob.id);
+    expect(await repo.listTeamMembers(team.id)).toEqual([]);
+    expect((await repo.getDeployment(server))?.events.at(-1)).toMatchObject({ event: 'ownership-transferred' });
+  });
+
+  it('refuses an heir that does not exist or is the account itself', async () => {
+    const ada = await make('ada@example.com');
+    await serverOf(ada.id);
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await remove(owner, ada.id, { newOwnerId: 'nobody' })).status).toBe(400);
+    expect((await remove(owner, ada.id, { newOwnerId: ada.id })).status).toBe(400);
+  });
+
+  it('holds deleting to the rank rules', async () => {
+    const me = (await repo.getUserByEmail('admin@local'))!;
+    const peer = await make('peer@example.com', 'admin');
+    await make('admin2@example.com', 'admin');
+    const admin = await tokenFor('admin2@example.com', 'a-password');
+    const owner = await tokenFor('admin@local', 'admin123!');
+    expect((await remove(owner, me.id)).status).toBe(403);
+    expect((await remove(admin, peer.id)).status).toBe(403);
+    expect((await remove(admin, me.id)).status).toBe(403);
+    expect((await remove(owner, peer.id)).status).toBe(200);
   });
 });

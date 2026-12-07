@@ -38,6 +38,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UserRecord,
   NodeSampleRecord,
   ServerSampleRecord,
+  UpdateUserInput,
 } from './types.js';
 
 /**
@@ -95,6 +96,78 @@ export class InMemoryRepository implements Repository {
     const updated = { ...user, passwordHash };
     this.users.set(id, updated);
     return updated;
+  }
+
+  async updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    const updated = { ...user };
+    if (patch.platformRole !== undefined) updated.platformRole = patch.platformRole;
+    if (patch.displayName !== undefined) updated.displayName = patch.displayName;
+    if (patch.email !== undefined) updated.email = patch.email;
+    if (patch.disabledAt !== undefined) updated.disabledAt = patch.disabledAt;
+    this.users.set(id, updated);
+    return updated;
+  }
+
+  async changeUserEmail(id: string, email: string): Promise<UserRecord | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    const updated = { ...user, email, emailVerifiedAt: new Date().toISOString() };
+    this.users.set(id, updated);
+    const shared = new Set([...this.subusers.values()].filter((s) => s.userId === id).map((s) => s.deploymentId));
+    for (const [sid, s] of this.subusers) {
+      if (s.email === email && s.userId !== id && shared.has(s.deploymentId)) this.subusers.delete(sid);
+    }
+    for (const [sid, s] of this.subusers) {
+      if (s.userId === id) this.subusers.set(sid, { ...s, email });
+    }
+    await this.claimSubuserInvites(id, email);
+    for (const [cid, c] of this.channels) {
+      if (c.userId === id && c.kind === 'email') this.channels.set(cid, { ...c, target: email });
+    }
+    return updated;
+  }
+
+  async accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }> {
+    const configs = new Set([...this.configs.values()].filter((c) => c.userId === userId).map((c) => c.id));
+    return {
+      serverIds: [...this.deployments.values()].filter((d) => configs.has(d.serverConfigId)).map((d) => d.id),
+      teamIds: [...this.teams.values()].filter((t) => t.ownerId === userId).map((t) => t.id),
+    };
+  }
+
+  async deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null> {
+    if (!this.users.has(id)) return null;
+    const held = await this.accountHoldings(id);
+    if ((held.serverIds.length || held.teamIds.length) && !heirId) throw new Error('an account that owns servers or teams needs an heir');
+    if (heirId) {
+      for (const [cid, c] of this.configs) if (c.userId === id) this.configs.set(cid, { ...c, userId: heirId });
+      const moved = new Set(held.serverIds);
+      for (const [sid, s] of this.subusers) if (s.userId === heirId && moved.has(s.deploymentId)) this.subusers.delete(sid);
+      const teams = new Set(held.teamIds);
+      for (const [tid, t] of this.teams) if (teams.has(tid)) this.teams.set(tid, { ...t, ownerId: heirId });
+      for (const [mid, m] of this.teamMembers) if (m.userId === heirId && teams.has(m.teamId)) this.teamMembers.delete(mid);
+    }
+    for (const [sid, s] of this.subusers) if (s.userId === id) this.subusers.delete(sid);
+    for (const [mid, m] of this.teamMembers) if (m.userId === id) this.teamMembers.delete(mid);
+    for (const [k, v] of this.sessions) if (v.userId === id) this.sessions.delete(k);
+    for (const [k, v] of this.apiTokens) if (v.userId === id) this.apiTokens.delete(k);
+    for (const [k, v] of this.recoveryCodes) if (v.userId === id) this.recoveryCodes.delete(k);
+    for (const [k, v] of this.rememberedDevices) if (v.userId === id) this.rememberedDevices.delete(k);
+    for (const [k, v] of this.passwordResets) if (v.userId === id) this.passwordResets.delete(k);
+    for (const [k, v] of this.emailVerifications) if (v.userId === id) this.emailVerifications.delete(k);
+    const channels = new Set([...this.channels.values()].filter((c) => c.userId === id).map((c) => c.id));
+    for (const [k, d] of this.deliveries) if (channels.has(d.channelId)) this.deliveries.delete(k);
+    for (const c of channels) this.channels.delete(c);
+    this.users.delete(id);
+    return held;
+  }
+
+  async restrictUserWebhooks(userId: string): Promise<void> {
+    for (const [cid, c] of this.channels) {
+      if (c.userId === userId) this.channels.set(cid, { ...c, allowPrivate: false });
+    }
   }
 
   // ── Teams (#177) ────────────────────────────────────────────────────────────

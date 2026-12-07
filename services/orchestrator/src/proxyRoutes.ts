@@ -29,7 +29,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import { isIP } from 'net';
-import { principalOf, requirePlatformAdmin } from './auth.js';
+import { principalOf, requirePlatformPermission } from './auth.js';
 import { getEgg } from './eggs.js';
 import type { ExternalPorts } from './portAllocation.js';
 import { ProxyDomainTakenError, ROUTE_PROTOCOLS, type DeploymentDetail, type NodeRecord, type ProxyRole, type ProxyRouteRecord, type Repository, type RouteProtocol } from './types.js';
@@ -877,7 +877,7 @@ export function createProxyRouter(deps: {
   // The whole cluster at once, for the panel's Proxy tab: every node's proxy
   // (its agent asked in parallel, each with its own short timeout) and every
   // route with where it answers.
-  router.get('/proxy', requirePlatformAdmin, async (_req: Request, res: Response) => {
+  router.get('/proxy', requirePlatformPermission('proxy.view'), async (_req: Request, res: Response) => {
     const nodes = await repo.listNodes();
     const deployments = await repo.listDeployments();
     const byDeployment = new Map(deployments.map((d) => [d.id, d]));
@@ -907,7 +907,7 @@ export function createProxyRouter(deps: {
     });
   });
 
-  router.get('/nodes/:id/proxy', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/nodes/:id/proxy', requirePlatformPermission('proxy.view'), async (req: Request, res: Response) => {
     const node = await findNode(req.params.id);
     if (!node) return res.status(404).json({ error: 'node not found' });
     const here = new Map((await repo.listDeployments()).filter((d) => d.nodeId === node.id).map((d) => [d.id, d.name]));
@@ -920,7 +920,7 @@ export function createProxyRouter(deps: {
     return res.json({ ...nodeView(node), routes, entryNodes, agent });
   });
 
-  router.patch('/nodes/:id/proxy', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.patch('/nodes/:id/proxy', requirePlatformPermission('proxy.manage'), async (req: Request, res: Response) => {
     const node = await findNode(req.params.id);
     if (!node) return res.status(404).json({ error: 'node not found' });
     const { role, address, lanRanges } = req.body ?? {};
@@ -969,7 +969,7 @@ export function createProxyRouter(deps: {
     };
   };
 
-  router.get('/deployments/:id/routes', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/deployments/:id/routes', requirePlatformPermission('proxy.view'), async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
     const { routeReach, ...reach } = await reachOf(detail.id, detail.nodeId);
@@ -984,7 +984,7 @@ export function createProxyRouter(deps: {
     return res.json({ routes, elsewhere, ...reach });
   });
 
-  router.post('/deployments/:id/routes', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/deployments/:id/routes', requirePlatformPermission('proxy.manage'), async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
     const input = parseRouteInput(req.body);
@@ -1006,7 +1006,7 @@ export function createProxyRouter(deps: {
     return res.status(201).json({ route: created[0], routes: created, sync: await sync.syncCluster() });
   });
 
-  router.patch('/deployments/:id/routes/:routeId', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.patch('/deployments/:id/routes/:routeId', requirePlatformPermission('proxy.manage'), async (req: Request, res: Response) => {
     const detail = await repo.getDeployment(req.params.id);
     if (!detail) return res.status(404).json({ error: 'deployment not found' });
     const route = (await repo.listProxyRoutes(detail.id)).find((r) => r.id === req.params.routeId);
@@ -1034,7 +1034,7 @@ export function createProxyRouter(deps: {
     return res.json({ route: updated, sync: await sync.syncCluster() });
   });
 
-  router.delete('/deployments/:id/routes/:routeId', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.delete('/deployments/:id/routes/:routeId', requirePlatformPermission('proxy.manage'), async (req: Request, res: Response) => {
     const route = (await repo.listProxyRoutes(req.params.id)).find((r) => r.id === req.params.routeId);
     if (!route) return res.status(404).json({ error: 'route not found' });
     await repo.deleteProxyRoute(route.id);

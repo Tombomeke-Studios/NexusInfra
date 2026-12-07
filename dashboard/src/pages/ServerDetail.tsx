@@ -92,6 +92,7 @@ import { Loading } from '../components/Loading';
 import { ServerHistoryCard } from '../components/HistoryChart';
 import { EnvEditor } from '../components/EnvEditor';
 import { envRowProblems, rowsFromEnv, rowsToEnv, type EnvRow } from '../envFile';
+import { hasPermission } from '../platformAccess';
 
 // Server detail — ported from the redesign, and now backed end to end: header
 // actions, live stats, logs, terminal, files, databases, backups, schedules,
@@ -772,7 +773,7 @@ function DatabasesTab({ id, running }: { id: string; running: boolean }) {
 
   useEffect(() => {
     void getCurrentUser()
-      .then((me) => setAdmin(me.platformRole === 'admin' || me.platformRole === 'owner'))
+      .then((me) => setAdmin(hasPermission(me, 'databases.expose')))
       .catch(() => undefined);
   }, []);
 
@@ -1888,7 +1889,7 @@ function MigrateCard({ deployment, onMoved }: { deployment: DeploymentDetail; on
 
   useEffect(() => {
     void getCurrentUser()
-      .then((me) => setAdmin(me.platformRole === 'admin' || me.platformRole === 'owner'))
+      .then((me) => setAdmin(hasPermission(me, 'nodes.manage')))
       .catch(() => undefined);
     void listNodes()
       .then(setNodes)

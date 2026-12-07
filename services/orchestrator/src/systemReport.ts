@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { DEV_VERSION, isDefaultInternalToken, type BuildInfo } from 'shared';
-import { requirePlatformAdmin } from './auth.js';
+import { requirePlatformPermission } from './auth.js';
 import { finvaultFromEnv } from './config.js';
 import { parseSftpPort } from './sftp.js';
 import { rememberDaysProblem, rememberDeviceDays } from './rememberDevice.js';
@@ -261,7 +261,7 @@ export async function systemReport(deps: SystemDeps) {
 
 export function createSystemRouter(deps: SystemDeps): Router {
   const router = Router();
-  router.get('/admin/system', requirePlatformAdmin, async (_req: Request, res: Response) => {
+  router.get('/admin/system', requirePlatformPermission('system.view'), async (_req: Request, res: Response) => {
     res.json(await systemReport(deps));
   });
   return router;

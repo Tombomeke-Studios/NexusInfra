@@ -225,6 +225,59 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     const node = (await repo.listNodes()).find((n) => n.id === 'node-a');
     expect([node?.portRangeStart, node?.portRangeEnd]).toEqual([30000, 30100]);
   });
+  it('moves an account to another address with its shares, invitations and email channels', async () => {
+    const user = await repo.createUser({ id: 'u-move', email: 'move@old.example', displayName: 'm', passwordHash: '!', platformRole: 'user' });
+    const a = await server('moving-a');
+    const b = await server('moving-b');
+    await repo.createSubuser({ deploymentId: a, email: 'move@old.example', role: 'operator', userId: user.id, status: 'active' });
+    await repo.createSubuser({ deploymentId: a, email: 'move@new.example', role: 'viewer' });
+    await repo.createSubuser({ deploymentId: b, email: 'move@new.example', role: 'viewer' });
+    await repo.createNotificationChannel({ userId: user.id, kind: 'email', target: 'move@old.example', format: 'json', events: [], secret: null, allowPrivate: true, enabled: true });
+
+    const moved = await repo.changeUserEmail(user.id, 'move@new.example');
+    expect(moved).toMatchObject({ email: 'move@new.example' });
+    expect(moved?.emailVerifiedAt).toBeTruthy();
+    expect(await repo.getSubuserFor(a, 'move@new.example')).toMatchObject({ userId: user.id, role: 'operator' });
+    expect(await repo.getSubuserFor(b, 'move@new.example')).toMatchObject({ userId: user.id, status: 'active' });
+    expect((await repo.listNotificationChannels([user.id]))[0].target).toBe('move@new.example');
+
+    await repo.restrictUserWebhooks(user.id);
+    expect((await repo.listNotificationChannels([user.id]))[0].allowPrivate).toBe(false);
+  });
+
+  it('disables an account and enables it again', async () => {
+    await repo.createUser({ id: 'u-off', email: 'off@example.com', displayName: 'off', passwordHash: '!', platformRole: 'user' });
+    const at = new Date().toISOString();
+    expect((await repo.updateUser('u-off', { disabledAt: at }))?.disabledAt).toBe(at);
+    expect((await repo.getUser('u-off'))?.disabledAt).toBe(at);
+    expect((await repo.updateUser('u-off', { disabledAt: null }))?.disabledAt).toBeNull();
+  });
+
+  it('deletes an account in one go, handing its servers and teams to an heir', async () => {
+    await repo.createUser({ id: 'u-gone', email: 'gone@example.com', displayName: 'g', passwordHash: '!', platformRole: 'user' });
+    await repo.createUser({ id: 'u-heir', email: 'heir@example.com', displayName: 'h', passwordHash: '!', platformRole: 'user' });
+    const config = await repo.createServerConfig({ userId: 'u-gone', name: 'inherited', dockerImage: 'nginx' });
+    const id = (await repo.createDeployment(config.id, 'node-a')).id;
+    await repo.createSubuser({ deploymentId: id, email: 'heir@example.com', role: 'viewer', userId: 'u-heir', status: 'active' });
+    await repo.createTeam({ id: 't-gone', name: 'crew', ownerId: 'u-gone' });
+    await repo.addTeamMember({ teamId: 't-gone', userId: 'u-heir', role: 'viewer' });
+    await repo.createSession({ userId: 'u-gone' });
+    const channel = await repo.createNotificationChannel({ userId: 'u-gone', kind: 'email', target: 'gone@example.com', format: 'json', events: [], secret: null, allowPrivate: false, enabled: true });
+    await repo.enqueueDeliveries([{ channelId: channel.id, event: 'server.crashed', payload: '{}' }]);
+
+    await expect(repo.deleteUser('u-gone', null)).rejects.toThrow(/heir/);
+    expect(await repo.getUser('u-gone')).not.toBeNull();
+
+    expect(await repo.deleteUser('u-gone', 'u-heir')).toEqual({ serverIds: [id], teamIds: ['t-gone'] });
+    expect(await repo.getUser('u-gone')).toBeNull();
+    expect((await repo.getDeploymentConfig(id))?.userId).toBe('u-heir');
+    expect(await repo.getSubuserFor(id, 'heir@example.com')).toBeNull();
+    expect((await repo.getTeam('t-gone'))?.ownerId).toBe('u-heir');
+    expect(await repo.listTeamMembers('t-gone')).toEqual([]);
+    expect(await client.notificationDelivery.count({ where: { channelId: channel.id } })).toBe(0);
+    expect(await repo.listSessions('u-gone')).toEqual([]);
+  });
+
   // #344: a reset link is single-use even when it is submitted twice at once,
   // and a newer link supersedes the older one.
   it('spends a password reset exactly once, and only the newest works', async () => {

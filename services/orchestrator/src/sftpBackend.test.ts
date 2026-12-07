@@ -68,6 +68,11 @@ describe('SFTP authentication and file access', () => {
     expect(await login('owner@example.com')).toEqual({ userId: 'owner', email: 'owner@example.com', deploymentId, credentialAllowsWrite: true });
   });
 
+  it('refuses a disabled account, even with the right password', async () => {
+    await repo.updateUser('owner', { disabledAt: new Date().toISOString() });
+    expect(await login('owner@example.com')).toBeNull();
+  });
+
   it('lets in anyone holding file.read, and nobody else', async () => {
     expect(await login('op@example.com')).toMatchObject({ userId: 'op' });
     // A viewer may watch the console, not read the files — the Files tab's rule.
@@ -183,6 +188,14 @@ describe('SFTP authentication and file access', () => {
       await files.list('/');
       const share = await repo.getSubuserFor(deploymentId, 'op@example.com');
       await repo.deleteSubuser(share!.id);
+      await expect(files.list('/')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(calls).toHaveLength(1);
+    });
+
+    it('ends access in an open session when the account is disabled', async () => {
+      const files = filesFor({ userId: 'op', email: 'op@example.com', deploymentId, credentialAllowsWrite: true });
+      await files.list('/');
+      await repo.updateUser('op', { disabledAt: new Date().toISOString() });
       await expect(files.list('/')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
       expect(calls).toHaveLength(1);
     });

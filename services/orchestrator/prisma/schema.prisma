@@ -36,6 +36,9 @@ model User {
   totpEnabledAt DateTime?
   // When the address was shown to reach its owner (#367); null until then.
   emailVerifiedAt DateTime?
+  // Set while an administrator has locked the account out: no sign-in, API
+  // token or SFTP. Its servers keep running; clearing it restores everything.
+  disabledAt DateTime?
 }
 
 // One unused recovery code (#229) — the answer to a lost phone. Stored as a

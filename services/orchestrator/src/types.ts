@@ -25,6 +25,8 @@ export interface UserRecord {
   totpEnabledAt?: string | null;
   /** When the address was shown to reach its owner (#367); null or absent until then. */
   emailVerifiedAt?: string | null;
+  /** Set while an administrator has locked the account out; null or absent otherwise. */
+  disabledAt?: string | null;
 }
 
 export interface CreateUserInput {
@@ -35,6 +37,15 @@ export interface CreateUserInput {
   platformRole: string;
   /** Set when whoever creates the account vouches for the address (#367). */
   emailVerifiedAt?: string | null;
+}
+
+export interface UpdateUserInput {
+  platformRole?: string;
+  displayName?: string;
+  /** Already normalised and checked to be free by the caller. */
+  email?: string;
+  /** Lock the account out (a time) or let it back in (null). */
+  disabledAt?: string | null;
 }
 
 export type NodeHealth = 'healthy' | 'degraded' | 'offline';
@@ -611,6 +622,29 @@ export interface Repository {
   listUsers(): Promise<UserRecord[]>;
   countUsers(): Promise<number>;
   setUserPassword(id: string, passwordHash: string): Promise<UserRecord | null>;
+  /** Change an account's role, name or address; an omitted field is left alone. Null when there is no such account. */
+  updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null>;
+  /**
+   * Move an account to another address, as one change: the account (confirmed —
+   * an administrator vouches for it), its shares (looked up by address; a
+   * pending invitation to the new address on a server it already shares is
+   * dropped), invitations waiting for the new address, and its email
+   * notification channels, which may only ever mail the account's own address.
+   */
+  changeUserEmail(id: string, email: string): Promise<UserRecord | null>;
+  /** Stop every webhook of this account reaching private addresses — it no longer may. */
+  restrictUserWebhooks(userId: string): Promise<void>;
+  /** What an account owns that must go to someone else before it can be deleted. */
+  accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }>;
+  /**
+   * Delete an account, in one transaction: its servers and the teams it owns go
+   * to `heirId` (whose now-redundant share or membership there is dropped), and
+   * everything that was only the account's — sessions, tokens, recovery codes,
+   * remembered devices, reset and confirmation links, notification channels,
+   * its shares and team memberships — goes with it. `heirId` may be null only
+   * when it owns nothing. Null when there is no such account.
+   */
+  deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null>;
 
   // Teams (#177).
   createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord>;

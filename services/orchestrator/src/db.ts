@@ -44,6 +44,7 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UserRecord,
   NodeSampleRecord,
   ServerSampleRecord,
+  UpdateUserInput,
 } from './types.js';
 
 // Prisma-backed Repository (SQLite). The mapping helpers below convert between
@@ -156,6 +157,7 @@ function toUserRecord(u: PrismaUser): UserRecord {
     totpSecret: u.totpSecret,
     totpEnabledAt: iso(u.totpEnabledAt),
     emailVerifiedAt: iso(u.emailVerifiedAt),
+    disabledAt: iso(u.disabledAt),
   };
 }
 
@@ -440,6 +442,81 @@ export class PrismaRepository implements Repository {
     } catch {
       return null; // no such user
     }
+  }
+
+  async updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null> {
+    const data: { platformRole?: string; displayName?: string; email?: string; disabledAt?: Date | null } = {};
+    if (patch.platformRole !== undefined) data.platformRole = patch.platformRole;
+    if (patch.displayName !== undefined) data.displayName = patch.displayName;
+    if (patch.email !== undefined) data.email = patch.email;
+    if (patch.disabledAt !== undefined) data.disabledAt = patch.disabledAt ? new Date(patch.disabledAt) : null;
+    try {
+      return toUserRecord(await this.client.user.update({ where: { id }, data }));
+    } catch {
+      return null; // no such user
+    }
+  }
+
+  async changeUserEmail(id: string, email: string): Promise<UserRecord | null> {
+    const user = await this.client.user.findUnique({ where: { id } });
+    if (!user) return null;
+    const shared = (await this.client.serverSubuser.findMany({ where: { userId: id }, select: { deploymentId: true } })).map((s) => s.deploymentId);
+    const [updated] = await this.client.$transaction([
+      this.client.user.update({ where: { id }, data: { email, emailVerifiedAt: new Date() } }),
+      // An invitation to the new address on a server the account already shares
+      // would collide with its share there, and grants nothing it does not have.
+      // (`OR`, not `NOT`: a pending invitation has no user, and `NOT userId = x`
+      // is never true of a NULL in SQL.)
+      this.client.serverSubuser.deleteMany({ where: { email, deploymentId: { in: shared }, OR: [{ userId: null }, { userId: { not: id } }] } }),
+      this.client.serverSubuser.updateMany({ where: { userId: id }, data: { email } }),
+      this.client.serverSubuser.updateMany({ where: { email, status: { not: 'active' } }, data: { userId: id, status: 'active' } }),
+      this.client.notificationChannel.updateMany({ where: { userId: id, kind: 'email' }, data: { target: email } }),
+    ]);
+    return toUserRecord(updated);
+  }
+
+  async accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }> {
+    const [deployments, teams] = await Promise.all([
+      this.client.deployment.findMany({ where: { serverConfig: { userId } }, select: { id: true } }),
+      this.client.team.findMany({ where: { ownerId: userId }, select: { id: true } }),
+    ]);
+    return { serverIds: deployments.map((d) => d.id), teamIds: teams.map((t) => t.id) };
+  }
+
+  async deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null> {
+    return this.client.$transaction(async (tx) => {
+      if (!(await tx.user.findUnique({ where: { id } }))) return null;
+      const [deployments, teams] = await Promise.all([
+        tx.deployment.findMany({ where: { serverConfig: { userId: id } }, select: { id: true } }),
+        tx.team.findMany({ where: { ownerId: id }, select: { id: true } }),
+      ]);
+      const serverIds = deployments.map((d) => d.id);
+      const teamIds = teams.map((t) => t.id);
+      if ((serverIds.length || teamIds.length) && !heirId) throw new Error('an account that owns servers or teams needs an heir');
+      if (heirId) {
+        await tx.serverConfig.updateMany({ where: { userId: id }, data: { userId: heirId } });
+        await tx.serverSubuser.deleteMany({ where: { userId: heirId, deploymentId: { in: serverIds } } });
+        await tx.team.updateMany({ where: { ownerId: id }, data: { ownerId: heirId } });
+        await tx.teamMember.deleteMany({ where: { userId: heirId, teamId: { in: teamIds } } });
+      }
+      const channels = (await tx.notificationChannel.findMany({ where: { userId: id }, select: { id: true } })).map((c) => c.id);
+      await tx.notificationDelivery.deleteMany({ where: { channelId: { in: channels } } });
+      await tx.notificationChannel.deleteMany({ where: { userId: id } });
+      await tx.serverSubuser.deleteMany({ where: { userId: id } });
+      await tx.teamMember.deleteMany({ where: { userId: id } });
+      await tx.session.deleteMany({ where: { userId: id } });
+      await tx.apiToken.deleteMany({ where: { userId: id } });
+      await tx.recoveryCode.deleteMany({ where: { userId: id } });
+      await tx.rememberedDevice.deleteMany({ where: { userId: id } });
+      await tx.passwordReset.deleteMany({ where: { userId: id } });
+      await tx.emailVerification.deleteMany({ where: { userId: id } });
+      await tx.user.delete({ where: { id } });
+      return { serverIds, teamIds };
+    });
+  }
+
+  async restrictUserWebhooks(userId: string): Promise<void> {
+    await this.client.notificationChannel.updateMany({ where: { userId }, data: { allowPrivate: false } });
   }
 
   // ── Teams (#177) ────────────────────────────────────────────────────────────

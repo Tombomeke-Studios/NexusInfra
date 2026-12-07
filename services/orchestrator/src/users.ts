@@ -15,9 +15,13 @@ import { isHosted, type Edition } from 'shared';
 import type { CreateUserInput, Repository, UserRecord } from './types.js';
 
 /** Panel-wide standing, distinct from the per-server role a user holds (#175). */
-export type PlatformRole = 'owner' | 'admin' | 'user';
+export type PlatformRole = 'owner' | 'admin' | 'observer' | 'user';
 
-export const PLATFORM_ROLES: readonly PlatformRole[] = ['owner', 'admin', 'user'];
+/**
+ * Most to least. `observer` sees the whole panel and changes nothing; it is not
+ * above `user` — it cannot even own a server — only beside it.
+ */
+export const PLATFORM_ROLES: readonly PlatformRole[] = ['owner', 'admin', 'observer', 'user'];
 
 /**
  * Marks an account that exists to own things but cannot sign in. It is not a
@@ -59,6 +63,15 @@ export function passwordProblem(password: unknown): string | null {
   return null;
 }
 
+/** Why a display name is unacceptable, or null. Shown beside every account, so plain text. */
+export function displayNameProblem(name: unknown): string | null {
+  if (typeof name !== 'string' || !name.trim()) return 'a name is required';
+  if (name.trim().length > 64) return 'a name is at most 64 characters';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(name)) return 'a name cannot contain control characters';
+  return null;
+}
+
 /**
  * Whether anyone may create their own account.
  *
@@ -85,6 +98,8 @@ export interface PublicUser {
   twoFactorEnabled: boolean;
   /** Whether the address has been shown to reach its owner (#367). */
   emailVerified: boolean;
+  /** Whether an administrator has locked the account out. */
+  disabled: boolean;
 }
 
 export function toPublicUser(user: UserRecord): PublicUser {
@@ -98,6 +113,7 @@ export function toPublicUser(user: UserRecord): PublicUser {
     // this is built from, and both are credentials.
     twoFactorEnabled: Boolean(user.totpEnabledAt),
     emailVerified: Boolean(user.emailVerifiedAt),
+    disabled: Boolean(user.disabledAt),
   };
 }
 
