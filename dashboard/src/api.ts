@@ -231,6 +231,8 @@ export interface AppEntry {
   image: string;
   port: number;
   database: { engines: DatabaseEngine[]; required: boolean } | null;
+  /** Where uploaded site files go, for the website apps; null for the rest. */
+  webRoot?: { path: string } | null;
   versions: AppVersion[];
   defaultTag: string | null;
 }
@@ -1548,6 +1550,34 @@ export async function uploadFile(id: string, path: string, file: Blob): Promise<
     await endIfSessionExpired(res, token, body);
     throw new ApiError(res.status, message);
   }
+}
+
+/**
+ * Upload a whole folder: a tar (built by `siteUpload.ts`) unpacked into `dir`,
+ * emptied first when `clear`. The server sets owner and mode.
+ */
+export async function uploadArchive(id: string, dir: string, tar: Blob, clear: boolean): Promise<{ files: number; dirs: number; bytes: number }> {
+  const token = getToken();
+  const res = await fetch(`${BASE}/deployments/${id}/files/archive?path=${encodeURIComponent(dir)}&clear=${clear}`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/x-tar',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: tar,
+  });
+  type Answer = { error?: string; files?: number; dirs?: number; bytes?: number };
+  let body: Answer | null = null;
+  try {
+    body = (await res.json()) as Answer;
+  } catch {
+    // no JSON body
+  }
+  if (!res.ok) {
+    await endIfSessionExpired(res, token, body);
+    throw new ApiError(res.status, body?.error ?? res.statusText);
+  }
+  return { files: body?.files ?? 0, dirs: body?.dirs ?? 0, bytes: body?.bytes ?? 0 };
 }
 
 export function makeDir(id: string, path: string): Promise<void> {

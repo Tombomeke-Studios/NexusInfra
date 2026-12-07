@@ -85,6 +85,7 @@ import { VersionSelect } from '../components/VersionSelect';
 import { permissionsFor, ROLE_LABELS, type ServerPermission, type ServerRole } from '../permissions';
 import { Terminal } from '../components/Terminal';
 import { SftpDetails } from '../components/SftpDetails';
+import { FolderUploadButtons, PendingSiteUpload, useWebRoot } from '../components/SiteUpload';
 import { ResourcesEditor } from '../components/ResourcesEditor';
 import { ServerDomains } from '../components/ProxyCards';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
@@ -218,6 +219,8 @@ export function ServerDetail() {
               {suspensionNote(d)}
             </p>
           )}
+          {/* The site files chosen in the wizard, sent once the server runs. */}
+          <PendingSiteUpload deploymentId={d.id} running={running} />
           {/* Who is on, and whether the game answers at all (#382). */}
           {isGame && <PlayerStatus deploymentId={d.id} running={running} />}
           {d.migrating && (
@@ -270,7 +273,7 @@ export function ServerDetail() {
       {activeTab === 'files' && (
         <>
           <SftpDetails deploymentId={d.id} canWrite={allows('file.write')} />
-          <FilesTab id={d.id} running={running} />
+          <FilesTab id={d.id} running={running} type={d.type} />
         </>
       )}
       {activeTab === 'databases' && <DatabasesTab id={d.id} running={running} />}
@@ -566,10 +569,13 @@ const fmtSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` 
 const joinPath = (dir: string, name: string) => (dir === '/' ? `/${name}` : `${dir}/${name}`);
 
 // ── Files — real CRUD over the container filesystem (#108) ──────────────────
-function FilesTab({ id, running }: { id: string; running: boolean }) {
+function FilesTab({ id, running, type }: { id: string; running: boolean; type: string }) {
   const { toast } = useToast();
   const { confirm, prompt } = useDialog();
-  const [cwd, setCwd] = useState('/');
+  // A website opens at its web root; anything else at the container's root.
+  const webRoot = useWebRoot(type);
+  const [chosenDir, setCwd] = useState<string | null>(null);
+  const cwd = chosenDir ?? webRoot ?? '/';
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -594,8 +600,8 @@ function FilesTab({ id, running }: { id: string; running: boolean }) {
   );
 
   useEffect(() => {
-    void load(cwd);
-  }, [load, cwd]);
+    if (webRoot !== undefined) void load(cwd);
+  }, [load, cwd, webRoot]);
 
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     try {
@@ -681,6 +687,15 @@ function FilesTab({ id, running }: { id: string; running: boolean }) {
           <button className="btn btn--secondary btn--sm" data-ripple onClick={newFolder}>New folder</button>
           <button className="btn btn--primary btn--sm" data-ripple onClick={() => fileInput.current?.click()}>Upload</button>
           <input ref={fileInput} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onUpload(f); e.target.value = ''; }} />
+          <FolderUploadButtons
+            deploymentId={id}
+            dir={cwd}
+            onUploaded={(message) => {
+              toast(message, 'success', 'Files');
+              void load(cwd);
+            }}
+            onError={(message) => toast(message, 'error', 'Files')}
+          />
         </div>
       </div>
       {error && <p role="alert" className="alert alert--error" style={{ marginBottom: 12 }}>{error}</p>}

@@ -37,6 +37,8 @@ import { WizardFrame } from '../components/wizard/WizardFrame';
 import { ImagePicker } from '../components/wizard/ImagePicker';
 import { AppLogo } from '../components/wizard/AppLogo';
 import { HardwarePreview } from '../components/wizard/HardwarePreview';
+import { SiteFilesField } from '../components/SiteUpload';
+import { phpPlaceholder, setPendingUpload, siteSummary, type SiteFiles } from '../siteUpload';
 import {
   formatCores,
   formatMemory,
@@ -129,6 +131,10 @@ export function NewDeployment() {
   // The tag chosen per app, so switching back and forth keeps a choice.
   const [tags, setTags] = useState<Record<string, string>>({});
   const [withDatabase, setWithDatabase] = useState(false);
+  // The site's own files, sent once the new server runs (siteUpload.ts). The web
+  // root is emptied first unless unticked: a fresh one holds only the image's sample page.
+  const [siteFiles, setSiteFiles] = useState<SiteFiles | null>(null);
+  const [clearWebRoot, setClearWebRoot] = useState(true);
   const [engine, setEngine] = useState<DatabaseEngine>('mariadb');
   const [hostPort, setHostPort] = useState('auto');
   // With a proxy running, a website or app is reached by a domain and publishes
@@ -301,7 +307,16 @@ export function NewDeployment() {
           return;
         }
       }
+      // Files go up once it runs, from its own page. An empty PHP site gets a page
+      // saying where its files go, rather than a 403.
+      const webRoot = entry?.webRoot?.path;
+      const upload = webRoot && siteFiles ? { site: siteFiles, webRoot, clear: clearWebRoot } : webRoot && entry?.id === 'php-site' ? { site: phpPlaceholder(webRoot), webRoot, clear: false } : null;
       toast(`Deploying ${name}`, 'success');
+      if (upload) {
+        setPendingUpload(created.id, upload);
+        navigate(`/servers/${created.id}`);
+        return;
+      }
       navigate('/servers');
     } catch (err) {
       // A port outside the node's range: an administrator may continue anyway (#520).
@@ -482,6 +497,9 @@ export function NewDeployment() {
             );
           })()}
         </>
+      )}
+      {entry.webRoot && (
+        <SiteFilesField site={siteFiles} onChange={setSiteFiles} clear={clearWebRoot} onClearChange={setClearWebRoot} webRoot={entry.webRoot.path} />
       )}
       {entry.database && (
         <div className="wz-switchrow">
@@ -917,6 +935,15 @@ export function NewDeployment() {
               {engineInfo(chosenEngine).name}, reachable from this server only
             </span>
             <button type="button" className="link-button" onClick={() => edit(1)} aria-label="Edit database">Edit</button>
+          </>
+        )}
+        {entry?.webRoot && siteFiles && (
+          <>
+            <span className="k">Files</span>
+            <span>
+              <span className="mono">{siteFiles.label}</span> — {siteSummary(siteFiles)}
+            </span>
+            <button type="button" className="link-button" onClick={() => edit(1)} aria-label="Edit files">Edit</button>
           </>
         )}
         <span className="k">Name</span>

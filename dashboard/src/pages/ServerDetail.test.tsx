@@ -1139,3 +1139,38 @@ describe('ServerDetail Stats tab', () => {
     expect(screen.getByText('1.5 MB/s', { selector: 'td' })).toBeInTheDocument();
   });
 });
+
+describe('ServerDetail — a website\'s files', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens the Files tab at the web root, with folder and .zip uploads beside Upload', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      const path = String(url);
+      const body = path.endsWith('/apps')
+        ? [{ id: 'php-site', webRoot: { path: '/app' } }]
+        : path.endsWith('/deployments/dep-1')
+          ? { ...BASE, type: 'app:php-site', dockerImage: 'webdevops/php-nginx:8.6-alpine', role: 'owner' }
+          : [];
+      return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={['/servers/dep-1']}>
+        <ToastProvider>
+          <DialogProvider>
+            <Routes>
+              <Route path="/servers/:id" element={<ServerDetail />} />
+            </Routes>
+          </DialogProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'files' }));
+    expect(await screen.findByRole('button', { name: 'Upload folder' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload .zip' })).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/deployments/dep-1/files?path=%2Fapp'))).toBe(true));
+    // Never listed the container's root first.
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/files?path=%2F&') || String(u).endsWith('/files?path=%2F'))).toBe(false);
+    expect(screen.getByRole('button', { name: 'app' })).toBeInTheDocument();
+  });
+});
