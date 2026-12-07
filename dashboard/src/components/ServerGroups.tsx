@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { groupAction, type GroupAction, type GroupMember, type HealthStatus, type ServerGroup } from '../api';
+import { getGroup, groupAction, type GroupAction, type GroupMember, type HealthStatus, type ServerGroup } from '../api';
 import { inStartOrder, portsLabel, runLine, runningCount } from '../groupView';
 import { StatusBadge } from './StatusBadge';
 import { IconPlay, IconStop } from './Icons';
@@ -79,7 +79,7 @@ export function GroupButtons({ group, busy, run }: { group: ServerGroup; busy: b
   );
 }
 
-export function MemberLine({ member }: { member: GroupMember }) {
+export function MemberLine({ member, children }: { member: GroupMember; children?: ReactNode }) {
   const ports = portsLabel(member.ports);
   return (
     <li className="server-group__member">
@@ -92,6 +92,7 @@ export function MemberLine({ member }: { member: GroupMember }) {
       <StatusBadge status={member.status} />
       <HealthBadge health={member.health} />
       {ports && <span className="mono subtle wide-only server-group__ports">{ports}</span>}
+      {children}
     </li>
   );
 }
@@ -141,5 +142,25 @@ export function ServerGroups({ groups, nodeName, reload }: { groups: ServerGroup
         );
       })}
     </section>
+  );
+}
+
+/** "Member of <group> as <service>", on a member's own page; the group's name is asked for once. */
+export function MemberOfGroup({ groupId, serviceName }: { groupId: string; serviceName: string | null | undefined }) {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    void getGroup(groupId)
+      .then((g) => setName(g.name))
+      .catch(() => setName(null));
+  }, [groupId]);
+  return (
+    <div className="subtle" style={{ marginTop: 5, fontSize: '.85rem' }}>
+      Member of <Link to={`/groups/${groupId}`}>{name ?? 'a group'}</Link>
+      {serviceName && (
+        <>
+          {' '}as <span className="mono">{serviceName}</span>
+        </>
+      )}
+    </div>
   );
 }

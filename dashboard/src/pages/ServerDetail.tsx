@@ -87,6 +87,7 @@ import { Terminal } from '../components/Terminal';
 import { SftpDetails } from '../components/SftpDetails';
 import { FolderUploadButtons, PendingSiteUpload, useWebRoot } from '../components/SiteUpload';
 import { ResourcesEditor } from '../components/ResourcesEditor';
+import { HealthBadge, MemberOfGroup } from '../components/ServerGroups';
 import { ServerDomains } from '../components/ProxyCards';
 import { formatBytes, formatRelative, isGameServer, parsePathList } from '../format';
 import { Loading } from '../components/Loading';
@@ -211,10 +212,12 @@ export function ServerDetail() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <h1 style={{ fontSize: '1.5rem', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.name}</h1>
             <StatusBadge status={d.status} suspended={isSuspended(d)} />
+            {running && <HealthBadge health={d.health} />}
           </div>
           <div className="mono" style={{ marginTop: 5, fontSize: '.85rem', color: 'var(--color-text-subtle)' }}>
             {isGame ? 'game server' : 'application'} · {d.dockerImage}
           </div>
+          {d.groupId && <MemberOfGroup groupId={d.groupId} serviceName={d.serviceName} />}
           {suspensionNote(d) && (
             <p role="status" className="alert alert--warning" style={{ margin: '10px 0 0', fontSize: '.84rem' }}>
               {suspensionNote(d)}
@@ -2055,7 +2058,8 @@ function SettingsTab({
       {/* Keyed on the ports: the Domains card can close one, and a form still holding it would open it again. */}
       {allows('server.edit') && <ConfigEditor key={JSON.stringify(deployment.ports ?? {})} deployment={deployment} onSaved={onSaved} />}
       {allows('server.edit') && <ResourcesEditor deployment={deployment} onSaved={onSaved} />}
-      <MigrateCard deployment={deployment} onMoved={onSaved} />
+      {/* A group's servers all run on its node; moving one alone is refused. */}
+      {deployment.groupId ? null : <MigrateCard deployment={deployment} onMoved={onSaved} />}
       <ServerDomains deployment={deployment} onSaved={onSaved} />
       <div className="card" style={{ padding: '20px 22px', marginBottom: 18 }}>
         <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 6 }}>

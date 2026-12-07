@@ -260,6 +260,17 @@ describe('ServerDetail Settings tab', () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => vi.unstubAllGlobals());
 
+  it('says which container group a server is in, and its health', async () => {
+    renderDetail('owner', { groupId: 'g1', serviceName: 'db', health: 'healthy' });
+    expect(await screen.findByText(/Member of/)).toHaveTextContent('Member of a group as db');
+    expect(screen.getByRole('link', { name: 'a group' })).toHaveAttribute('href', '/groups/g1');
+    expect(screen.getByText('healthy')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'settings' }));
+    // A group's servers move together; one alone cannot.
+    await screen.findByText('Share with a team');
+    expect(screen.queryByText(/Currently on/)).not.toBeInTheDocument();
+  });
+
   // The Reinstall button only ever fired a "Not wired yet" toast, and could not
   // mean anything: Start already recreates the container from the saved config
   // (#219). Offering no button beats offering one that does nothing.
