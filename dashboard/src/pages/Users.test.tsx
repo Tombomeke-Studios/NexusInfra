@@ -238,6 +238,7 @@ describe('Users — roles', () => {
   const CATALOG = [
     { id: 'servers.create', group: 'servers', label: 'Create servers of their own' },
     { id: 'nodes.view', group: 'nodes', label: 'See nodes whole' },
+    { id: 'nodes.stats', group: 'nodes', label: 'Node stats', requires: 'nodes.view' },
     { id: 'accounts.view', group: 'accounts', label: 'See the accounts' },
     { id: 'billing.admin', group: 'other', label: 'Billing administration' },
   ];
@@ -344,7 +345,16 @@ describe('Users — roles', () => {
     expect(user.queryByRole('button', { name: /: Other$/ })).not.toBeInTheDocument();
     await userEvent.click(user.getByRole('button', { name: 'Save' }));
     const call = fetchMock.mock.calls.find(([u, o]) => String(u).endsWith('/roles/user') && o?.method === 'PATCH');
-    expect(JSON.parse(call![1].body as string)).toEqual({ permissions: ['nodes.view', 'accounts.view'] });
+    expect(JSON.parse(call![1].body as string)).toEqual({ permissions: ['nodes.view', 'nodes.stats', 'accounts.view'] });
+  });
+
+  it('ticks what a permission adds to, and unticks what adds to one taken away', async () => {
+    renderUsers();
+    const user = within(await screen.findByTestId('role-user'));
+    await userEvent.click(user.getByLabelText('Node stats'));
+    expect(user.getByLabelText('See nodes whole')).toBeChecked();
+    await userEvent.click(user.getByLabelText('See nodes whole'));
+    expect(user.getByLabelText('Node stats')).not.toBeChecked();
   });
 
   it('creates a role from a name and the permissions ticked', async () => {

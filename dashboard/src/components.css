@@ -2132,6 +2132,11 @@ summary.domain-group__head::before {
   opacity: 0.55;
   cursor: default;
 }
+/* A permission that only adds to the one above it (node stats and addresses
+   on top of seeing the nodes): indented under it. */
+.role-perm--adds {
+  padding-left: 1.4em;
+}
 /* Select all / Clear all: small text buttons, one for the whole list above
    it and one on each group's heading line. */
 .role-perms__all-line {

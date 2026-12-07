@@ -11,6 +11,8 @@ export type PlatformPermission =
   | 'servers.all.manage'
   | 'servers.importDirectory'
   | 'nodes.view'
+  | 'nodes.stats'
+  | 'nodes.network'
   | 'nodes.manage'
   | 'proxy.view'
   | 'proxy.manage'

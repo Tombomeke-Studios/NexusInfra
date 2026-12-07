@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { PermissionInfo, PlatformRoleInfo } from './api';
 import type { PlatformPermission } from './platformAccess';
-import { accountCount, canOwnServers, groupPermissions, permissionCount, permissionLock, replacementChoices, roleName, selectAllToggle } from './rolesView';
+import { accountCount, canOwnServers, groupPermissions, permissionCount, permissionLock, replacementChoices, roleName, selectAllToggle, withBases } from './rolesView';
 
 const role = (slug: string, permissions: PlatformRoleInfo['permissions'], extra: Partial<PlatformRoleInfo> = {}): PlatformRoleInfo => ({
   slug,
@@ -86,6 +86,19 @@ describe('rolesView', () => {
     // Nothing it may tick: no button.
     expect(selectAllToggle(catalog, catalog.slice(3), [], lockOf)).toBeNull();
     expect(selectAllToggle(catalog, catalog, [], (p) => permissionLock(role('x', [], { editable: false }), p, ['nodes.view']))).toBeNull();
+  });
+
+  it('keeps a permission that adds to another with that one', () => {
+    const catalog: PermissionInfo[] = [
+      { id: 'nodes.view', group: 'nodes', label: 'See nodes' },
+      { id: 'nodes.stats', group: 'nodes', label: 'Stats', requires: 'nodes.view' },
+      { id: 'nodes.network', group: 'nodes', label: 'Addresses', requires: 'nodes.view' },
+    ];
+    // Ticking stats ticks what it adds to.
+    expect(withBases(catalog, [], ['nodes.stats'])).toEqual(['nodes.view', 'nodes.stats']);
+    // Unticking the base unticks what adds to it.
+    expect(withBases(catalog, ['nodes.view', 'nodes.stats', 'nodes.network'], ['nodes.stats', 'nodes.network'])).toEqual([]);
+    expect(withBases(catalog, ['nodes.view'], ['nodes.view', 'nodes.network'])).toEqual(['nodes.view', 'nodes.network']);
   });
 
   it('offers as replacements only other roles below admin that you hold all of', () => {

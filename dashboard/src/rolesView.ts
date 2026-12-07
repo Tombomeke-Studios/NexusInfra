@@ -56,6 +56,21 @@ export function permissionLock(role: Pick<PlatformRoleInfo, 'editable' | 'forbid
 }
 
 /**
+ * Keep a permission that only adds to another (`requires`, e.g. node stats on
+ * top of seeing the nodes) together with that one: ticking it ticks its base,
+ * unticking the base unticks it. `before` is the list before the change.
+ */
+export function withBases(catalog: readonly PermissionInfo[], before: readonly PlatformPermission[], after: readonly PlatformPermission[]): PlatformPermission[] {
+  const next = new Set(after);
+  for (const p of catalog) {
+    if (!p.requires || !next.has(p.id) || next.has(p.requires)) continue;
+    if (before.includes(p.id)) next.delete(p.id);
+    else next.add(p.requires);
+  }
+  return catalog.map((c) => c.id).filter((id) => next.has(id));
+}
+
+/**
  * "Select all" / "Clear all" over some of the permissions — the whole list or
  * one group (Liam: tick everything, then untick what the role should not get).
  * It only touches the boxes that may be ticked: one greyed out (not yours to
@@ -71,8 +86,8 @@ export function selectAllToggle(
 ): { label: 'Select all' | 'Clear all'; next: PlatformPermission[] } | null {
   const free = within.map((p) => p.id).filter((p) => !lockOf(p));
   if (!free.length) return null;
-  if (free.every((p) => picked.includes(p))) return { label: 'Clear all', next: picked.filter((p) => !free.includes(p)) };
-  return { label: 'Select all', next: catalog.map((c) => c.id).filter((p) => picked.includes(p) || free.includes(p)) };
+  if (free.every((p) => picked.includes(p))) return { label: 'Clear all', next: withBases(catalog, picked, picked.filter((p) => !free.includes(p))) };
+  return { label: 'Select all', next: withBases(catalog, picked, catalog.map((c) => c.id).filter((p) => picked.includes(p) || free.includes(p))) };
 }
 
 /** The roles a deleted role's accounts may move to: another one below admin that you hold all of. */

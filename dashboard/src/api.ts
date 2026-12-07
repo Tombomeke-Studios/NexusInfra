@@ -43,6 +43,15 @@ export interface NodeView {
    * from live usage.
    */
   capacity?: NodeCapacity;
+  /**
+   * Where the node is — only for `nodes.network` (absent otherwise): its
+   * address, its agent's URL, how the control plane reaches it, and whether an
+   * outbound node's link is up.
+   */
+  ipAddress?: string | null;
+  agentUrl?: string | null;
+  connection?: 'direct' | 'outbound';
+  linked?: boolean;
 }
 
 /** One GPU on a node. A figure the driver cannot report is absent, never 0. */
@@ -609,6 +618,8 @@ export interface PermissionInfo {
   id: PlatformPermission;
   group: PermissionGroup;
   label: string;
+  /** A permission this one only adds to: a role holds it only with that one too. */
+  requires?: PlatformPermission;
 }
 
 /** A platform role as `GET /roles` lists it, with what the caller may do to it. */

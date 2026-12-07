@@ -5,7 +5,7 @@ import { useToast } from './Toast';
 import { useDialog } from './Dialog';
 import { InfoHint } from './InfoHint';
 import { DangerZone } from './DangerZone';
-import { USER_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices, selectAllToggle } from '../rolesView';
+import { USER_ROLE_WARNING, accountCount, groupPermissions, permissionCount, permissionLock, replacementChoices, selectAllToggle, withBases } from '../rolesView';
 
 // The Roles list on the Accounts page: one line per platform role — name, how
 // many permissions, how many accounts — folded open to its permissions,
@@ -226,7 +226,8 @@ function PermissionPicker({
   lockOf: (p: PlatformPermission) => string | null;
   idPrefix: string;
 }) {
-  const toggle = (p: PlatformPermission, on: boolean) => onChange(on ? catalog.map((c) => c.id).filter((id) => id === p || picked.includes(id)) : picked.filter((x) => x !== p));
+  const toggle = (p: PlatformPermission, on: boolean) => onChange(withBases(catalog, picked, on ? [...picked, p] : picked.filter((x) => x !== p)));
+  const labelOf = (id: PlatformPermission) => catalog.find((c) => c.id === id)?.label ?? id;
   // A small text button: tick every box it may, or clear them — the greyed ones stay as they are.
   const allButton = (within: PermissionInfo[], what: string) => {
     const all = selectAllToggle(catalog, within, picked, lockOf);
@@ -252,8 +253,10 @@ function PermissionPicker({
             {g.permissions.map((p) => {
               const lock = lockOf(p.id);
               const id = `${idPrefix}-${p.id}`;
+              // One that only adds to another sits under it, indented, and says so on hover.
+              const adds = p.requires ? ` — adds to “${labelOf(p.requires)}”` : '';
               return (
-                <label key={p.id} htmlFor={id} className={`role-perm${lock ? ' role-perm--locked' : ''}`} title={lock ?? p.id}>
+                <label key={p.id} htmlFor={id} className={`role-perm${lock ? ' role-perm--locked' : ''}${p.requires ? ' role-perm--adds' : ''}`} title={lock ?? `${p.id}${adds}`}>
                   <input id={id} type="checkbox" checked={picked.includes(p.id)} disabled={Boolean(lock)} onChange={(e) => toggle(p.id, e.target.checked)} />
                   {p.label}
                 </label>
