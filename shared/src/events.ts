@@ -1,3 +1,4 @@
+import type { HealthStatus, RunOptions } from './runOptions.js';
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
 
 // ── Event contract ────────────────────────────────────────────────────────────
@@ -53,6 +54,9 @@ export type NexusInfraEvent =
   | { type: 'server.started'; payload: { deploymentId: string; containerId: string; nodeId: string } }
   | { type: 'server.stopped'; payload: { deploymentId: string; containerId: string } }
   | { type: 'server.crashed'; payload: { deploymentId: string; containerId: string; reason: string } }
+  // What Docker's healthcheck says of a server's container (container groups):
+  // a group's ordered start waits for a member to be healthy.
+  | { type: 'server.health'; payload: { deploymentId: string; containerId: string; health: HealthStatus } }
   // The outcome of a server.update (#239). A failed pull leaves the server as it was.
   | { type: 'server.image-updated'; payload: { deploymentId: string; image: string; digest: string | null; recreated: boolean } }
   | { type: 'server.update-failed'; payload: { deploymentId: string; image: string; reason: string } }
@@ -89,6 +93,18 @@ export interface ServerStartPayload {
   dataMount?: { hostPath: string; containerPath: string };
   /** Container directories kept in named volumes owned by the deployment (#324). */
   persistPaths?: string[];
+  /** Seconds to shut down before Docker kills it (stopTimeout.ts). */
+  stopTimeoutSec?: number;
+  /**
+   * Command, entrypoint, user, working directory and healthcheck (runOptions.ts).
+   * An agent from before these existed ignores them and runs the image as it is.
+   */
+  run?: RunOptions;
+  /**
+   * The container group this server belongs to: it joins the group's network
+   * under `alias` (its service name), so the other members reach it by that name.
+   */
+  group?: { id: string; alias: string };
 }
 
 /**
