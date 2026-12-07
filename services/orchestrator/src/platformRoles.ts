@@ -6,9 +6,10 @@
 // The rules (Liam, 2026-12-07): owner and admin are locked; observer and user
 // keep their names and cannot be deleted, but their permissions can change;
 // you only put permissions you hold into a role, and only edit or delete a
-// role whose permissions you all hold; on the hosted edition the user role —
-// the one every new customer gets — never holds account, role or billing
-// administration.
+// role whose permissions you all hold; on the hosted edition the default role
+// — the one every new customer gets, `user` unless changed — never holds
+// account, role or billing administration. Owner and admin are never the
+// default, and the default is never deleted.
 
 import {
   PLATFORM_PERMISSIONS,
@@ -25,12 +26,12 @@ import {
 /** How many roles an administrator may add beside the built-ins. */
 export const MAX_CUSTOM_ROLES = 50;
 
-/** What the user role can never hold on the hosted edition, where every customer signs up with it. */
-export const HOSTED_USER_FORBIDDEN: readonly PlatformPermission[] = ['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin'];
+/** What the default role can never hold on the hosted edition, where every customer signs up with it. */
+export const HOSTED_DEFAULT_FORBIDDEN: readonly PlatformPermission[] = ['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin'];
 
-/** The permissions `slug` may not be given at all here, whoever asks. */
-export function forbiddenPermissions(slug: string, hosted: boolean): PlatformPermission[] {
-  return hosted && slug === 'user' ? [...HOSTED_USER_FORBIDDEN] : [];
+/** The permissions `slug` may not be given at all here, whoever asks: on hosted, the default role's. */
+export function forbiddenPermissions(slug: string, hosted: boolean, table: RoleTable): PlatformPermission[] {
+  return hosted && slug === table.defaultRole ? [...HOSTED_DEFAULT_FORBIDDEN] : [];
 }
 
 /** Why `name` cannot be a role's name, or null. Shown beside every account, so plain text. */
@@ -96,8 +97,25 @@ export function roleChangeProblem(input: RoleChangeInput): { status: number; err
   if (alone.length) return { status: 400, error: alone.map((m) => `${m.permission} adds to ${m.requires}: give that too`).join('; ') };
   const beyond = permissions.filter((p) => !canOnPlatform(actor, p, table));
   if (beyond.length) return { status: 403, error: `you can only give permissions you hold yourself: ${beyond.join(', ')}` };
-  const forbidden = permissions.filter((p) => forbiddenPermissions(slug ?? '', hosted).includes(p));
-  if (forbidden.length) return { status: 400, error: `every new account gets the User role here, so it cannot hold ${forbidden.join(', ')}` };
+  const forbidden = slug === null ? [] : permissions.filter((p) => forbiddenPermissions(slug, hosted, table).includes(p));
+  if (forbidden.length) return { status: 400, error: `every new account gets this role here, so it cannot hold ${forbidden.join(', ')}` };
+  return null;
+}
+
+/**
+ * Why the caller may not make `slug` the role every new account gets, with
+ * the HTTP status; null when they may. Never owner or admin; only a role whose
+ * permissions you all hold (the subset rule); on hosted, never one holding
+ * what the default may not (`HOSTED_DEFAULT_FORBIDDEN`).
+ */
+export function defaultRoleProblem(input: { actor: string; slug: string; hosted: boolean; table: RoleTable }): { status: number; error: string } | null {
+  const { actor, slug, hosted, table } = input;
+  const role = table.get(slug);
+  if (!role) return { status: 404, error: 'role not found' };
+  if (isLockedRole(slug)) return { status: 400, error: 'Owner and Admin can never be the role new accounts get' };
+  if (!holdsEveryPermissionOf(actor, slug, table)) return { status: 403, error: 'you can only make a role whose permissions you all hold the default' };
+  const forbidden = hosted ? role.permissions.filter((p) => HOSTED_DEFAULT_FORBIDDEN.includes(p)) : [];
+  if (forbidden.length) return { status: 400, error: `every new account would get this role here, so it cannot hold ${forbidden.join(', ')}` };
   return null;
 }
 

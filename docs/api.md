@@ -231,13 +231,14 @@ the account's billing records stay with the Billing Bridge.
 ### `GET /roles` · `POST /roles`  *(`accounts.view` or `roles.manage` · `roles.manage`)*
 
 Every platform role and every permission, so the panel keeps no copy of either:
-`{ permissions: [{ id, group, label }], roles: [...], canCreate }`. A permission's `group` is `servers`,
+`{ permissions: [{ id, group, label }], roles: [...], canCreate, defaultRole }` — `defaultRole` is the
+slug of the role every new account gets. A permission's `group` is `servers`,
 `nodes`, `proxy`, `accounts`, `system` or `other`. A permission that only adds to another carries
 `requires` — `nodes.stats` and `nodes.network` require `nodes.view` — and a role given it without that one is
 `400`. Each role has `slug` (what accounts point at; never
 changes), `name`, `builtIn`, `locked` (owner and admin), `permissions`, `accounts` (how many have it),
-`editable` and `deletable` (for the caller), and `forbidden` — permissions it can never be given here.
-Built-ins come first.
+`editable` and `deletable` (for the caller), `forbidden` — permissions it can never be given here —
+`isDefault`, and `canMakeDefault` (for the caller). Built-ins come first.
 
 `POST /roles` makes one: `{ "name": "Support", "permissions": ["accounts.view"] }` → `201` with the
 role; its slug comes from the name. A name is 1–32 characters of plain text, unique whatever the case
@@ -249,7 +250,7 @@ roles besides the built-ins.
 `PATCH` renames a role or replaces its permissions (`{ name?, permissions? }`), for every account with it
 on its next request. Owner and admin cannot change (`409`); observer and user keep their names (`400`) but
 their permissions may change. You edit only a role whose permissions you all hold, and give only
-permissions you hold (`403`). On the hosted edition the user role — every new customer's — never holds
+permissions you hold (`403`). On the hosted edition the default role — every new customer's — never holds
 `accounts.*`, `roles.manage` or `billing.admin` (`400`). Taking `servers.create` from a role whose
 accounts own servers is `409` with `servers`, the count; taking `notify.privateWebhooks` stops those
 accounts' webhooks reaching private addresses. Answers the role.
@@ -259,6 +260,16 @@ made the default). Its accounts move, in the same transaction, to
 `{ "replacement": "<slug>" }` — the default role when absent — which must be another existing role below admin
 (`400`) whose permissions you all hold (`403`); a replacement that cannot own servers, for accounts that
 own some, is `409`. Answers `{ accountsMoved }`.
+
+### `PUT /roles/default`  *(`roles.manage`)*
+
+Make a role the one every new account gets — a hosted sign-up, and an account made without a role:
+`{ "slug": "member" }` → `200` with the role. Accounts that exist keep their roles. There is always
+exactly one default (`user` until changed); two changes at once leave the later one. Owner and admin
+can never be it (`400`); a role that does not exist is `404`; you make the default only a role whose
+permissions you all hold (`403`). On the hosted edition a role holding `accounts.*`, `roles.manage` or
+`billing.admin` cannot be made the default (`400`). Making the current default the default again
+changes nothing.
 
 ### `POST /users/:id/password`  *(`accounts.manage`)*
 

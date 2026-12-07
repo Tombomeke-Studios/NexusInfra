@@ -20,6 +20,7 @@ import {
 } from './platform.js';
 import {
   MAX_CUSTOM_ROLES,
+  defaultRoleProblem,
   forbiddenPermissions,
   parsePermissions,
   roleChangeProblem,
@@ -31,7 +32,7 @@ import type { Repository, UserRecord } from './types.js';
 
 export interface RoleRouterDeps {
   repo: Repository;
-  /** The edition decides what the user role may hold; the process's when absent. */
+  /** The edition decides what the default role may hold; the process's when absent. */
   hosted?: boolean;
 }
 
@@ -60,9 +61,12 @@ export function createRoleRouter(deps: RoleRouterDeps): Router {
       permissions: role.permissions,
       accounts,
       editable,
-      deletable: editable && !isBuiltInRole(role.slug),
-      // What this role can never be given here (the user role on hosted).
-      forbidden: forbiddenPermissions(role.slug, hosted),
+      deletable: editable && !isBuiltInRole(role.slug) && role.slug !== table.defaultRole,
+      // What this role can never be given here (the default role on hosted).
+      forbidden: forbiddenPermissions(role.slug, hosted, table),
+      // Whether every new account gets it, and whether the caller may make it so.
+      isDefault: role.slug === table.defaultRole,
+      canMakeDefault: manages && role.slug !== table.defaultRole && !defaultRoleProblem({ actor, slug: role.slug, hosted, table }),
     };
   }
 
@@ -92,7 +96,35 @@ export function createRoleRouter(deps: RoleRouterDeps): Router {
       permissions: PLATFORM_PERMISSIONS.map((id) => ({ id, ...PERMISSION_INFO[id] })),
       roles: [...table.values()].map((r) => view(r, counts.get(r.slug) ?? 0, actor.platformRole, manages, table)),
       canCreate: manages && [...table.keys()].filter((s) => !isBuiltInRole(s)).length < MAX_CUSTOM_ROLES,
+      defaultRole: table.defaultRole,
     });
+  });
+
+  /**
+   * Make a role the one every new account gets (`{ "slug": "…" }`). One
+   * stored row names it, so two changes at once leave the later one — never
+   * two defaults, never none. Accounts that exist keep their roles.
+   */
+  router.put('/roles/default', requirePlatformPermission('roles.manage'), async (req: Request, res: Response) => {
+    const actor = principalOf(req);
+    const table = activeRoleTable();
+    const slug = typeof req.body?.slug === 'string' ? req.body.slug : '';
+    const refused = defaultRoleProblem({ actor: actor.platformRole, slug, hosted, table });
+    if (refused) return res.status(refused.status).json({ error: refused.error });
+
+    if (slug !== table.defaultRole) {
+      let set: boolean;
+      try {
+        set = await repo.setDefaultPlatformRole(slug);
+      } finally {
+        await reload();
+      }
+      if (!set) return res.status(404).json({ error: 'role not found' });
+    }
+    const now = activeRoleTable();
+    const role = now.get(slug);
+    if (!role) return res.status(404).json({ error: 'role not found' });
+    return res.json(view(role, (await accountsWith(slug)).length, actor.platformRole, true, now));
   });
 
   router.post('/roles', requirePlatformPermission('roles.manage'), async (req: Request, res: Response) => {

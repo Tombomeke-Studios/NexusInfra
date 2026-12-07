@@ -123,15 +123,18 @@ the table has been read, only the built-ins exist, so a custom role holds nothin
 `roles.manage` — makes roles from the same permissions. Owner and admin cannot be changed; observer and
 user keep their names and cannot be deleted, but their permissions can change. The subset rule holds
 here too: you put into a role only permissions you hold, and edit or delete only a role whose
-permissions you all hold, so nobody makes a role stronger than their own. On the hosted edition the user
-role — the one every customer signs up with — can never hold `accounts.*`, `roles.manage` or
-`billing.admin`, checked by the API whatever the panel shows. Deleting a role moves its accounts to a
+permissions you all hold, so nobody makes a role stronger than their own. On the hosted edition the
+default role — the one every customer signs up with — can never hold `accounts.*`, `roles.manage` or
+`billing.admin`, checked by the API whatever the panel shows: the default role cannot be given them, and
+a role that holds any of them cannot be made the default. Deleting a role moves its accounts to a
 replacement below admin in the same transaction, so no account is left pointing at a role that is gone.
 Server roles stay fixed.
 
 **The default role** is the one every new account gets: a hosted sign-up, and an account an
 administrator makes without naming a role. It is `user` until changed, stored as a single row, so there
-is always exactly one; the first-run owner is still made an owner. The default role cannot be deleted
+is always exactly one; the first-run owner is still made an owner. Changing it (`roles.manage`) follows
+the subset rule — you make the default only a role whose permissions you all hold — and owner and admin
+can never be it, so no sign-up is ever handed administration of the installation. The default role cannot be deleted
 — the database refuses it too — until another role is made the default, and it is where a deleted
 role's accounts go when no replacement is named.
 

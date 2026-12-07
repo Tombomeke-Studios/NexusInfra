@@ -36,6 +36,7 @@ describe('platform roles over HTTP', () => {
     post: (path: string, body: object) => request(app).post(path).set('authorization', `Bearer ${token}`).send(body),
     patch: (path: string, body: object) => request(app).patch(path).set('authorization', `Bearer ${token}`).send(body),
     delete: (path: string, body: object = {}) => request(app).delete(path).set('authorization', `Bearer ${token}`).send(body),
+    put: (path: string, body: object) => request(app).put(path).set('authorization', `Bearer ${token}`).send(body),
   });
   async function ownServer(userId: string) {
     const config = await repo.createServerConfig({ userId, name: 'mine', dockerImage: 'nginx' });
@@ -287,6 +288,85 @@ describe('platform roles over HTTP', () => {
       await loadRoleTable(fresh);
       await createUserService({ repo: fresh }).bootstrapOwner({ email: 'first@local', password: 'admin123!' });
       expect((await fresh.getUserByEmail('first@local'))?.platformRole).toBe('owner');
+    });
+  });
+  describe('choosing the default role', () => {
+    type Row = { slug: string; isDefault: boolean; canMakeDefault: boolean; deletable: boolean; forbidden: string[] };
+    const rows = async (token: string) => (await as(token).get('/roles')).body.roles as Row[];
+
+    beforeEach(async () => {
+      await as(owner).post('/roles', { name: 'Member', permissions: ['servers.create'] });
+    });
+
+    it('says which role is the default and which the caller may make it', async () => {
+      const res = await as(owner).get('/roles');
+      expect(res.body.defaultRole).toBe('user');
+      expect((res.body.roles as Row[]).map((r) => [r.slug, r.isDefault, r.canMakeDefault])).toEqual([
+        ['owner', false, false],
+        ['admin', false, false],
+        ['observer', false, true],
+        ['user', true, false],
+        ['member', false, true],
+      ]);
+    });
+
+    it('makes another role the default: new accounts get it, existing ones keep theirs', async () => {
+      const ada = await makeAccount('ada@example.com');
+      const res = await as(owner).put('/roles/default', { slug: 'member' });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ slug: 'member', isDefault: true, canMakeDefault: false, deletable: false });
+      expect((await as(owner).get('/roles')).body.defaultRole).toBe('member');
+      expect((await as(owner).post('/users', { email: 'bob@example.com', password: 'a-password' })).body.platformRole).toBe('member');
+      expect((await repo.getUser(ada.id))?.platformRole).toBe('user');
+      // The old default can now be deleted like any role, and the new one cannot.
+      expect((await as(owner).delete('/roles/member')).status).toBe(409);
+      expect((await as(owner).put('/roles/default', { slug: 'member' })).status).toBe(200);
+    });
+
+    it('never makes Owner or Admin the default, nor a role that does not exist', async () => {
+      expect((await as(owner).put('/roles/default', { slug: 'owner' })).status).toBe(400);
+      expect((await as(owner).put('/roles/default', { slug: 'admin' })).status).toBe(400);
+      expect((await as(owner).put('/roles/default', { slug: 'nope' })).status).toBe(404);
+      expect((await as(owner).put('/roles/default', {})).status).toBe(404);
+      expect((await as(owner).get('/roles')).body.defaultRole).toBe('user');
+    });
+
+    it('needs roles.manage and every permission of the role', async () => {
+      await makeAccount('watcher@example.com', 'observer');
+      expect((await as(await tokenFor('watcher@example.com')).put('/roles/default', { slug: 'member' })).status).toBe(403);
+
+      await as(owner).post('/roles', { name: 'Helpdesk', permissions: ['accounts.view', 'roles.manage', 'servers.create'] });
+      await makeAccount('help@example.com', 'helpdesk');
+      const helpdesk = await tokenFor('help@example.com');
+      expect((await rows(helpdesk)).filter((r) => r.canMakeDefault).map((r) => r.slug)).toEqual(['member', 'helpdesk']);
+      expect((await as(helpdesk).put('/roles/default', { slug: 'observer' })).status).toBe(403);
+      expect((await as(helpdesk).put('/roles/default', { slug: 'member' })).status).toBe(200);
+    });
+
+    it('leaves exactly one default when two changes arrive at once', async () => {
+      await as(owner).post('/roles', { name: 'Guest', permissions: [] });
+      const answers = await Promise.all([as(owner).put('/roles/default', { slug: 'member' }), as(owner).put('/roles/default', { slug: 'guest' })]);
+      expect(answers.map((a) => a.status)).toEqual([200, 200]);
+      expect((await rows(owner)).filter((r) => r.isDefault)).toHaveLength(1);
+      expect((await repo.listPlatformRoles()).filter((r) => r.isDefault)).toHaveLength(1);
+    });
+
+    it('on hosted, moves the account-administration rule to whichever role is the default', async () => {
+      app = buildApp(users, repo, true);
+      await as(owner).post('/roles', { name: 'Support', permissions: ['accounts.view'] });
+      expect((await rows(owner)).find((r) => r.slug === 'support')?.canMakeDefault).toBe(false);
+      const refused = await as(owner).put('/roles/default', { slug: 'support' });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toMatch(/accounts\.view/);
+
+      expect((await as(owner).put('/roles/default', { slug: 'member' })).status).toBe(200);
+      const list = await rows(owner);
+      expect(list.find((r) => r.slug === 'member')?.forbidden).toEqual(['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin']);
+      expect(list.find((r) => r.slug === 'user')?.forbidden).toEqual([]);
+      expect((await as(owner).patch('/roles/member', { permissions: ['servers.create', 'accounts.view'] })).status).toBe(400);
+      expect((await as(owner).patch('/roles/user', { permissions: ['servers.create', 'accounts.view'] })).status).toBe(200);
+      // A sign-up gets the new default.
+      expect((await request(app).post('/auth/register').send({ email: 'ada@example.com', password: 'a-password' })).body.user.platformRole).toBe('member');
     });
   });
 });

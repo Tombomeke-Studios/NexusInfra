@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { roleTable } from './platform.js';
-import { forbiddenPermissions, parsePermissions, roleChangeProblem, roleDeleteProblem, roleNameProblem, slugFor } from './platformRoles.js';
+import { defaultRoleProblem, forbiddenPermissions, parsePermissions, roleChangeProblem, roleDeleteProblem, roleNameProblem, slugFor } from './platformRoles.js';
 
 const table = roleTable([
   { slug: 'helpdesk', name: 'Helpdesk', permissions: ['accounts.view', 'accounts.manage', 'roles.manage', 'servers.create'] },
@@ -56,13 +56,49 @@ describe('changing a role', () => {
     expect(change('admin', null, ['nodes.view', 'nodes.stats', 'nodes.network'])).toBeNull();
   });
 
-  it('keeps account, role and billing administration out of the user role on hosted only', () => {
-    expect(forbiddenPermissions('user', true)).toEqual(['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin']);
-    expect(forbiddenPermissions('user', false)).toEqual([]);
-    expect(forbiddenPermissions('observer', true)).toEqual([]);
+  it('keeps account, role and billing administration out of the default role on hosted only', () => {
+    expect(forbiddenPermissions('user', true, table)).toEqual(['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin']);
+    expect(forbiddenPermissions('user', false, table)).toEqual([]);
+    expect(forbiddenPermissions('observer', true, table)).toEqual([]);
     expect(change('owner', 'user', ['servers.create', 'billing.admin'], true)?.status).toBe(400);
     expect(change('owner', 'user', ['servers.create', 'billing.admin'], false)).toBeNull();
     expect(change('owner', null, ['billing.admin'], true)).toBeNull();
+  });
+
+  it('moves that rule to whichever role is the default', () => {
+    const t = roleTable([
+      { slug: 'ops', name: 'Ops', permissions: ['nodes.manage'], isDefault: true },
+      { slug: 'helpdesk', name: 'Helpdesk', permissions: [] },
+    ]);
+    expect(forbiddenPermissions('ops', true, t)).toEqual(['accounts.view', 'accounts.manage', 'accounts.roles', 'roles.manage', 'billing.admin']);
+    expect(forbiddenPermissions('user', true, t)).toEqual([]);
+    const refused = roleChangeProblem({ actor: 'owner', slug: 'ops', permissions: ['accounts.view'], hosted: true, table: t });
+    expect(refused).toEqual({ status: 400, error: 'every new account gets this role here, so it cannot hold accounts.view' });
+    expect(roleChangeProblem({ actor: 'owner', slug: 'user', permissions: ['accounts.view'], hosted: true, table: t })).toBeNull();
+  });
+});
+
+describe('the default role', () => {
+  const make = (actor: string, slug: string, hosted = false) => defaultRoleProblem({ actor, slug, hosted, table });
+
+  it('is never Owner or Admin, and must exist', () => {
+    expect(make('owner', 'owner')?.status).toBe(400);
+    expect(make('owner', 'admin')?.status).toBe(400);
+    expect(make('owner', 'gone')?.status).toBe(404);
+    expect(make('owner', 'observer')).toBeNull();
+  });
+
+  it('is only a role whose permissions the caller all holds', () => {
+    expect(make('helpdesk', 'ops')).toEqual({ status: 403, error: 'you can only make a role whose permissions you all hold the default' });
+    expect(make('helpdesk', 'user')).toBeNull();
+    expect(make('helpdesk', 'helpdesk')).toBeNull();
+  });
+
+  it('on hosted, never holds account, role or billing administration', () => {
+    expect(make('owner', 'helpdesk', true)).toEqual({ status: 400, error: 'every new account would get this role here, so it cannot hold accounts.view, accounts.manage, roles.manage' });
+    expect(make('owner', 'observer', true)?.status).toBe(400);
+    expect(make('owner', 'ops', true)).toBeNull();
+    expect(make('owner', 'helpdesk', false)).toBeNull();
   });
 });
 
