@@ -451,7 +451,8 @@ The app catalogue the New Deployment wizard offers besides game servers: the two
 (`static-site`, `php-site`), popular self-hosted apps, and databases on their own port. Each entry has
 `id`, `name`, `kind` (`website`/`app`), `category` (`web`/`tools`/`database`/`admin`), `logo`,
 `description`, `image`, `port` (the container's), `database` (`{ engines, required }` or `null`),
-`versions` and `defaultTag`. The recipe itself — variables, data directories, generated secrets —
+`webRoot` (`{ path }` where uploaded site files go — the static and PHP sites, nginx and Apache — or
+`null`), `versions` and `defaultTag`. The recipe itself — variables, data directories, generated secrets —
 stays on the server.
 
 `versions` are **looked up, not typed** (`imageVersions.ts`): the tags the image has on Docker Hub,

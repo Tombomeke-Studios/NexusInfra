@@ -3187,6 +3187,10 @@ describe('the app catalogue (New Deployment wizard)', () => {
     expect(byId.mysql.defaultTag).toBe('9.7');
     // The recipe stays on the server.
     expect(byId['php-site'].env).toBeUndefined();
+    // Where uploads go, without who owns them.
+    expect(byId['php-site'].webRoot).toEqual({ path: '/app' });
+    expect(byId['static-site'].webRoot).toEqual({ path: '/usr/share/nginx/html' });
+    expect(byId.wordpress.webRoot).toBeNull();
   });
 
   it('creates a PHP website from the catalogue and starts it at once without a database', async () => {

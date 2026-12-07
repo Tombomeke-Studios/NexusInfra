@@ -1384,6 +1384,8 @@ export function createApiRouter(deps: ApiDeps): Router {
         image: a.image,
         port: a.port,
         database: a.database ? { engines: a.database.engines, required: a.database.required } : null,
+        // Where uploaded site files go; the owner stays here (uploadOwnerFor).
+        webRoot: a.webRoot ? { path: a.webRoot.path } : null,
         versions: versions[i],
         defaultTag: defaultVersion(versions[i])?.tag ?? null,
       }))

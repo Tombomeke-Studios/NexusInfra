@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { APPS, AppValidationError, buildAppDeployment, databaseEnvFor, getApp, IMAGE_TAG } from './catalogue.js';
+import { APPS, AppValidationError, buildAppDeployment, databaseEnvFor, getApp, IMAGE_TAG, uploadOwnerFor } from './catalogue.js';
 import { versionsFromTags } from './imageVersions.js';
 
 const creds = { engine: 'mariadb' as const, host: 'blog_db1', port: 3306, name: 'blog_db1', user: 'u_blog_ab12cd', password: 'pw' };
@@ -26,6 +26,27 @@ describe('the app catalogue', () => {
 
   it('offers the two website kinds', () => {
     expect(APPS.filter((a) => a.kind === 'website').map((a) => a.id)).toEqual(['static-site', 'php-site']);
+  });
+});
+
+describe('web roots', () => {
+  it('are on the static and PHP sites, nginx and Apache — never WordPress', () => {
+    expect(APPS.filter((a) => a.webRoot).map((a) => a.id).sort()).toEqual(['apache', 'nginx', 'php-site', 'static-site']);
+    for (const app of APPS.filter((a) => a.webRoot)) expect(app.persistPaths, app.id).toContain(app.webRoot!.path);
+  });
+
+  it('own a PHP site\'s uploads as the image\'s application user, inside its web root only', () => {
+    expect(uploadOwnerFor('app:php-site', '/app')).toEqual({ uid: 1000, gid: 1000 });
+    expect(uploadOwnerFor('app:php-site', '/app/public/')).toEqual({ uid: 1000, gid: 1000 });
+    expect(uploadOwnerFor('app:php-site', '/application')).toBeNull();
+    expect(uploadOwnerFor('app:php-site', '/app/../etc')).toBeNull();
+    expect(uploadOwnerFor('app:php-site', '/tmp')).toBeNull();
+  });
+
+  it('leave everything else root\'s', () => {
+    expect(uploadOwnerFor('app:static-site', '/usr/share/nginx/html')).toBeNull();
+    expect(uploadOwnerFor('app:wordpress', '/var/www/html')).toBeNull();
+    expect(uploadOwnerFor('minecraft-java', '/data')).toBeNull();
   });
 });
 
