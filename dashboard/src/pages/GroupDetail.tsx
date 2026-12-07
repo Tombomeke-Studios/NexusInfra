@@ -58,12 +58,14 @@ export function GroupDetail() {
     return () => clearInterval(t);
   }, [load]);
 
+  // The node's name, asked once per node rather than on every poll.
+  const nodeId = group?.nodeId;
   useEffect(() => {
-    if (!group) return;
+    if (!nodeId) return;
     void listNodes()
-      .then((nodes) => setNodeName(nodes.find((n) => n.id === group.nodeId)?.name ?? null))
+      .then((nodes) => setNodeName(nodes.find((n) => n.id === nodeId)?.name ?? null))
       .catch(() => undefined);
-  }, [group?.nodeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nodeId]);
 
   const { busy, run } = useGroupAction(() => void load());
 
