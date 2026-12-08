@@ -14,7 +14,7 @@ import {
   type GroupMember,
   type ServerGroup,
 } from '../api';
-import { describeStartAfter, inStartOrder, runLine, runningCount, SERVICE_NAME, suggestServiceName } from '../groupView';
+import { describeStartAfter, groupTabs, inStartOrder, runLine, runningCount, SERVICE_NAME, suggestServiceName, type GroupTab } from '../groupView';
 import { GroupButtons, GroupStatusBadge, MemberLine, useGroupAction } from '../components/ServerGroups';
 import { StartAfterPicker } from '../components/StartAfterPicker';
 import { DangerAction, DangerZone } from '../components/DangerZone';
@@ -23,10 +23,12 @@ import { Loading } from '../components/Loading';
 import { useDialog } from '../components/Dialog';
 import { useToast } from '../components/Toast';
 
-// A container group's page (`/groups/:id`): its members in start order, each
-// with its hostname and what it starts after; adding a server, a new one or
-// one that exists; and the danger zone — delete the group with its servers,
-// or ungroup them. What the caller may do comes from the group's `allowed`.
+// A container group's page (`/groups/:id`), in tabs like a server's: Servers
+// (its members in start order, each with its hostname and what it starts
+// after; adding a server, a new one or one that exists; and the danger zone —
+// delete the group with its servers, or ungroup them), then Stats, Logs,
+// Backups, Schedules and Environment for the whole group. Which tabs show, and
+// what each offers, comes from the group's `allowed`.
 
 const POLL_MS = 3000;
 
@@ -40,6 +42,7 @@ export function GroupDetail() {
   const [error, setError] = useState<string | null>(null);
   const [nodeName, setNodeName] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [tab, setTab] = useState<GroupTab>('servers');
 
   const load = useCallback(async () => {
     try {
@@ -86,6 +89,8 @@ export function GroupDetail() {
 
   const members = inStartOrder(group.members);
   const line = runLine(group.run);
+  const tabs = groupTabs(group);
+  const activeTab = tabs.includes(tab) ? tab : 'servers';
 
   const rename = async () => {
     const name = await prompt({ title: 'Rename group', label: 'Name', initialValue: group.name, confirmLabel: 'Rename', validate: (v) => (v.trim() ? null : 'A name is required') });
@@ -150,70 +155,84 @@ export function GroupDetail() {
         {line && <> · <span role="status">{line}</span></>}
       </p>
 
-      <h2 style={{ fontSize: '1rem', margin: '0 0 8px' }}>
-        Servers, in start order <InfoHint text="A start goes down this list: each server after the ones it waits for. A stop goes back up. Each server reaches the others by their hostnames." />
-      </h2>
-      <div className="table-wrap server-groups">
-        {members.length === 0 && <p className="subtle" style={{ margin: '10px 0' }}>No servers yet.</p>}
-        <ul className="server-group__members server-group__members--page">
-          {members.map((m) =>
-            editing === m.id ? (
-              <MemberForm
-                key={m.id}
-                member={m}
-                members={group.members}
-                onCancel={() => setEditing(null)}
-                onSave={async (patch) => {
-                  if (await change(() => updateGroupMember(group.id, m.id, patch), `${patch.serviceName ?? m.serviceName} saved`)) setEditing(null);
-                }}
-              />
-            ) : (
-              <MemberLine key={m.id} member={m}>
-                {m.startAfter.length > 0 && <span className="subtle" style={{ fontSize: '.82rem' }}>after {describeStartAfter(m.startAfter)}</span>}
-                {group.allowed.edit && (
-                  <span className="server-group__actions">
-                    <button className="btn btn--ghost btn--sm" onClick={() => setEditing(m.id)} aria-label={`Change ${m.serviceName}`}>
-                      Change
-                    </button>
-                    <button className="btn btn--ghost btn--sm" onClick={() => void removeMember(m)} aria-label={`Take ${m.serviceName} out`}>
-                      Take out
-                    </button>
-                  </span>
-                )}
-              </MemberLine>
-            )
-          )}
-        </ul>
-      </div>
-
-      {group.allowed.edit && (
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', margin: '12px 0 24px' }}>
-          <Link className="btn btn--secondary btn--sm" to={`/new?group=${encodeURIComponent(group.id)}`}>
-            New server in this group
-          </Link>
-          <AddExisting group={group} onAdd={(input) => change(() => addGroupMember(group.id, input), `${input.serviceName} added`)} />
+      {tabs.length > 1 && (
+        <div role="tablist" aria-label="Group" style={{ display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--color-border)', marginBottom: 18 }}>
+          {tabs.map((t) => (
+            <button key={t} role="tab" aria-selected={activeTab === t} data-ripple onClick={() => setTab(t)} className={`tab${activeTab === t ? ' is-active' : ''}`}>
+              {t}
+            </button>
+          ))}
         </div>
       )}
 
-      {(group.allowed.delete || group.allowed.edit) && (
-        <DangerZone>
-          {group.allowed.delete && (
-            <DangerAction
-              title={group.members.length ? `Delete group and its ${group.members.length} server${group.members.length === 1 ? '' : 's'}` : 'Delete group'}
-              description="Each server is deleted as from its own page: container, files, databases and backups."
-              label="Delete"
-              onClick={() => void destroy('delete')}
-            />
+      {activeTab === 'servers' && (
+        <>
+          <h2 style={{ fontSize: '1rem', margin: '0 0 8px' }}>
+            Servers, in start order <InfoHint text="A start goes down this list: each server after the ones it waits for. A stop goes back up. Each server reaches the others by their hostnames." />
+          </h2>
+          <div className="table-wrap server-groups">
+            {members.length === 0 && <p className="subtle" style={{ margin: '10px 0' }}>No servers yet.</p>}
+            <ul className="server-group__members server-group__members--page">
+              {members.map((m) =>
+                editing === m.id ? (
+                  <MemberForm
+                    key={m.id}
+                    member={m}
+                    members={group.members}
+                    onCancel={() => setEditing(null)}
+                    onSave={async (patch) => {
+                      if (await change(() => updateGroupMember(group.id, m.id, patch), `${patch.serviceName ?? m.serviceName} saved`)) setEditing(null);
+                    }}
+                  />
+                ) : (
+                  <MemberLine key={m.id} member={m}>
+                    {m.startAfter.length > 0 && <span className="subtle" style={{ fontSize: '.82rem' }}>after {describeStartAfter(m.startAfter)}</span>}
+                    {group.allowed.edit && (
+                      <span className="server-group__actions">
+                        <button className="btn btn--ghost btn--sm" onClick={() => setEditing(m.id)} aria-label={`Change ${m.serviceName}`}>
+                          Change
+                        </button>
+                        <button className="btn btn--ghost btn--sm" onClick={() => void removeMember(m)} aria-label={`Take ${m.serviceName} out`}>
+                          Take out
+                        </button>
+                      </span>
+                    )}
+                  </MemberLine>
+                )
+              )}
+            </ul>
+          </div>
+
+          {group.allowed.edit && (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', margin: '12px 0 24px' }}>
+              <Link className="btn btn--secondary btn--sm" to={`/new?group=${encodeURIComponent(group.id)}`}>
+                New server in this group
+              </Link>
+              <AddExisting group={group} onAdd={(input) => change(() => addGroupMember(group.id, input), `${input.serviceName} added`)} />
+            </div>
           )}
-          {group.allowed.edit && group.members.length > 0 && (
-            <DangerAction
-              title="Ungroup"
-              description="The servers stay, each on its own; their group hostnames stop working."
-              label="Ungroup"
-              onClick={() => void destroy('ungroup')}
-            />
+
+          {(group.allowed.delete || group.allowed.edit) && (
+            <DangerZone>
+              {group.allowed.delete && (
+                <DangerAction
+                  title={group.members.length ? `Delete group and its ${group.members.length} server${group.members.length === 1 ? '' : 's'}` : 'Delete group'}
+                  description="Each server is deleted as from its own page: container, files, databases and backups."
+                  label="Delete"
+                  onClick={() => void destroy('delete')}
+                />
+              )}
+              {group.allowed.edit && group.members.length > 0 && (
+                <DangerAction
+                  title="Ungroup"
+                  description="The servers stay, each on its own; their group hostnames stop working."
+                  label="Ungroup"
+                  onClick={() => void destroy('ungroup')}
+                />
+              )}
+            </DangerZone>
           )}
-        </DangerZone>
+        </>
       )}
     </div>
   );

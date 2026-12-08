@@ -11,7 +11,7 @@ import { DialogProvider } from '../components/Dialog';
 const member = (id: string, serviceName: string, status: string, extra = {}) => ({
   id, name: `${serviceName}-server`, serviceName, startAfter: [], status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1', ...extra,
 });
-const ALL = { start: true, stop: true, restart: true, edit: true, delete: true };
+const ALL = { start: true, stop: true, restart: true, edit: true, delete: true, stats: true, logs: true, backups: true, schedules: true };
 const GROUP = {
   id: 'g1', name: 'Fluxer', userId: 'u1', nodeId: 'n1', createdAt: '', status: 'partial', allowed: ALL,
   run: { action: 'start', state: 'failed', step: 'web', error: 'web was not running within 120 s', startedAt: '', finishedAt: '' },
@@ -132,5 +132,12 @@ describe('GroupDetail', () => {
     expect(screen.queryByRole('button', { name: 'Rename' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Change/ })).not.toBeInTheDocument();
     expect(screen.queryByText('Danger zone')).not.toBeInTheDocument();
+  });
+
+  it('opens in tabs like a server page: only the ones allowed says', async () => {
+    renderPage();
+    const tabs = await screen.findByRole('tablist', { name: 'Group' });
+    expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['servers', 'stats', 'logs', 'backups', 'schedules', 'environment']);
+    expect(within(tabs).getByRole('tab', { name: 'servers' })).toHaveAttribute('aria-selected', 'true');
   });
 });

@@ -44,10 +44,27 @@ export function healthLabel(health: HealthStatus | null | undefined): string {
 /** What the last group run did, in one line; null when there is nothing to say. */
 export function runLine(run: GroupRunState | null): string | null {
   if (!run) return null;
-  const verb = { start: 'Starting', stop: 'Stopping', restart: 'Restarting' }[run.action];
+  const [verb, noun] = { start: ['Starting', 'Start'], stop: ['Stopping', 'Stop'], restart: ['Restarting', 'Restart'], restore: ['Restoring', 'Restore'] }[run.action];
   if (run.state === 'running') return run.step ? `${verb}: ${run.step}…` : `${verb}…`;
-  if (run.state === 'failed') return `${verb.replace(/ing$/, '')} stopped: ${run.error ?? 'failed'}`;
+  if (run.state === 'failed') return `${noun} stopped: ${run.error ?? 'failed'}`;
   return null;
+}
+
+export type GroupTab = 'servers' | 'stats' | 'logs' | 'backups' | 'schedules' | 'environment';
+
+/** The group page's tabs the caller may open, in order; the API's `allowed` decides. */
+export function groupTabs(group: Pick<ServerGroup, 'allowed' | 'envKeys' | 'members'>): GroupTab[] {
+  const { allowed } = group;
+  const has = group.members.length > 0;
+  return [
+    'servers' as const,
+    ...(has && allowed.stats ? (['stats'] as const) : []),
+    ...(has && allowed.logs ? (['logs'] as const) : []),
+    ...(has && allowed.backups ? (['backups'] as const) : []),
+    ...(allowed.schedules ? (['schedules'] as const) : []),
+    // Names for anyone who sees the group; values and changes with edit.
+    ...(allowed.edit || (group.envKeys?.length ?? 0) > 0 ? (['environment'] as const) : []),
+  ];
 }
 
 /** A member's hostname rule, as the API has it. */

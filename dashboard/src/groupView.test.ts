@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { GroupMember } from './api';
-import { describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
+import { groupTabs, describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
 
 const member = (id: string, serviceName: string, startAfter: GroupMember['startAfter'] = [], status: GroupMember['status'] = 'stopped'): GroupMember => ({
   id, name: id, serviceName, startAfter, status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1',
@@ -33,6 +33,8 @@ describe('group wording', () => {
     expect(runLine({ ...base, action: 'start', state: 'running', step: 'db' })).toBe('Starting: db…');
     expect(runLine({ ...base, action: 'start', state: 'failed', error: 'db was not healthy within 120 s' })).toBe('Start stopped: db was not healthy within 120 s');
     expect(runLine({ ...base, action: 'stop', state: 'done' })).toBeNull();
+    expect(runLine({ ...base, action: 'restore', state: 'running', step: 'web' })).toBe('Restoring: web…');
+    expect(runLine({ ...base, action: 'restore', state: 'failed', error: 'web could not be restored' })).toBe('Restore stopped: web could not be restored');
   });
 
   it('suggests a hostname from a name', () => {
@@ -59,5 +61,21 @@ describe('run options form', () => {
     expect(runOptionsOf(form, undefined)).toEqual({ healthcheck: { test: ['CMD-SHELL', 'curl -f http://localhost/'], intervalSec: 10 } });
     expect(runOptionsOf({ ...form, retries: 'two' }, undefined)).toHaveProperty('error');
     expect(runOptionsOf(runFormOf(undefined), undefined)).toEqual({});
+  });
+});
+
+describe('groupTabs (group extras)', () => {
+  const allowed = { start: true, stop: true, restart: true, edit: true, delete: true, stats: true, logs: true, backups: true, schedules: true };
+  const members = [{ id: 'm1' }] as never[];
+  it('offers every tab to someone allowed everything', () => {
+    expect(groupTabs({ allowed, members })).toEqual(['servers', 'stats', 'logs', 'backups', 'schedules', 'environment']);
+  });
+  it('offers only what allowed says, and environment names to a viewer when there are some', () => {
+    const viewer = { start: false, stop: false, restart: false, edit: false, delete: false, stats: true, logs: true };
+    expect(groupTabs({ allowed: viewer, members })).toEqual(['servers', 'stats', 'logs']);
+    expect(groupTabs({ allowed: viewer, members, envKeys: ['TZ'] })).toEqual(['servers', 'stats', 'logs', 'environment']);
+  });
+  it('has nothing to chart, tail or back up in an empty group', () => {
+    expect(groupTabs({ allowed, members: [] })).toEqual(['servers', 'schedules', 'environment']);
   });
 });

@@ -1417,14 +1417,32 @@ export interface ServerGroup {
   /** running, partial, stopped — or empty with no members. */
   status: 'empty' | 'running' | 'partial' | 'stopped';
   /** What the caller may do to it: every member has to allow it. */
-  allowed: { start: boolean; stop: boolean; restart: boolean; edit: boolean; delete: boolean };
+  allowed: GroupAllowed;
+  /** Variables every member starts with: the names for everyone, values only with `edit`. */
+  envKeys?: string[];
+  env?: Record<string, string>;
+  secretEnvKeys?: string[];
   /** Its current or last start/stop, since the orchestrator started. */
   run: GroupRunState | null;
   members: GroupMember[];
 }
 
+/** What the caller may do to a group; each needs that permission on every member (older orchestrators send only the first five). */
+export interface GroupAllowed {
+  start: boolean;
+  stop: boolean;
+  restart: boolean;
+  edit: boolean;
+  delete: boolean;
+  stats?: boolean;
+  logs?: boolean;
+  backups?: boolean;
+  schedules?: boolean;
+}
+
 export interface GroupRunState {
-  action: GroupAction;
+  /** A control, or restoring a group backup. */
+  action: GroupAction | 'restore';
   state: 'running' | 'done' | 'failed';
   step: string | null;
   error: string | null;
