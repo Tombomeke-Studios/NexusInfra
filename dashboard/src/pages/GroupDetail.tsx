@@ -22,7 +22,6 @@ import { InfoHint } from '../components/InfoHint';
 import { Loading } from '../components/Loading';
 import { useDialog } from '../components/Dialog';
 import { useToast } from '../components/Toast';
-import { IconRestart } from '../components/Icons';
 
 // A container group's page (`/groups/:id`): its members in start order, each
 // with its hostname and what it starts after; adding a server, a new one or
@@ -144,14 +143,7 @@ export function GroupDetail() {
             Rename
           </button>
         )}
-        <span style={{ flex: 1 }} />
-        <GroupButtons group={group} busy={busy === group.id} run={(g, a) => void run(g, a)} />
-        {group.allowed.restart && group.members.some((m) => m.status === 'running') && (
-          <button className="btn btn--secondary btn--sm" disabled={busy === group.id || group.run?.state === 'running'} onClick={() => void run(group, 'restart')} aria-label={`Restart group ${group.name}`}>
-            <IconRestart size={15} />
-            <span className="btn__label">Restart</span>
-          </button>
-        )}
+        <GroupButtons group={group} busy={busy === group.id} run={(g, a) => void run(g, a)} withRestart className="group-page__actions" />
       </div>
       <p className="subtle" style={{ margin: '0 0 18px', fontSize: '.88rem' }}>
         {runningCount(group)} · on {nodeName ?? group.nodeId}

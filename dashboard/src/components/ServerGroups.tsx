@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { getGroup, groupAction, type GroupAction, type GroupMember, type HealthStatus, type ServerGroup } from '../api';
 import { inStartOrder, portsLabel, runLine, runningCount } from '../groupView';
 import { StatusBadge } from './StatusBadge';
-import { IconPlay, IconStop } from './Icons';
+import { IconPlay, IconRestart, IconStop } from './Icons';
 import { useToast } from './Toast';
 
 // Container groups in the Servers list: one folded line per group —
@@ -57,16 +57,24 @@ export function useGroupAction(after: () => void) {
   return { busy, run };
 }
 
-export function GroupButtons({ group, busy, run }: { group: ServerGroup; busy: boolean; run: (group: ServerGroup, action: GroupAction) => void }) {
+/** Start / Stop for a group; `withRestart` adds Restart between them and keeps
+ *  the labels on a phone (the group's own page), `className` places the row. */
+export function GroupButtons({ group, busy, run, withRestart = false, className = 'actions server-actions' }: { group: ServerGroup; busy: boolean; run: (group: ServerGroup, action: GroupAction) => void; withRestart?: boolean; className?: string }) {
   const working = busy || group.run?.state === 'running';
   const anyUp = group.members.some((m) => m.status === 'running' || m.status === 'pending');
   const allUp = group.members.length > 0 && group.members.every((m) => m.status === 'running');
   return (
-    <span className="actions server-actions">
+    <span className={className}>
       {group.allowed.start && !allUp && group.members.length > 0 && (
         <button className="btn btn--secondary btn--sm" disabled={working} onClick={() => run(group, 'start')} aria-label={`Start group ${group.name}`}>
           {working ? <span className="spinner" /> : <IconPlay size={15} />}
           <span className="btn__label">Start</span>
+        </button>
+      )}
+      {withRestart && group.allowed.restart && group.members.some((m) => m.status === 'running') && (
+        <button className="btn btn--secondary btn--sm" disabled={working} onClick={() => run(group, 'restart')} aria-label={`Restart group ${group.name}`}>
+          <IconRestart size={15} />
+          <span className="btn__label">Restart</span>
         </button>
       )}
       {group.allowed.stop && anyUp && (

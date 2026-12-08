@@ -3132,3 +3132,5 @@ summary.server-group__head::before {
 .server-group__members--page { padding: 0; margin: 0; }
 .server-group__members--page > .server-group__member { padding: 6px 0; }
 .server-group__members--page > .server-group__member + .server-group__member { border-top: 1px solid var(--color-border); }
+/* A group page's Start / Restart / Stop: one row, together, at the end of the title line. */
+.group-page__actions { display: inline-flex; gap: var(--space-2); margin-left: auto; }
