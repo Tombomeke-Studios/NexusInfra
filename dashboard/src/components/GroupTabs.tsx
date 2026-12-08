@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { streamStats, type GroupMember, type ServerGroup } from '../api';
-import { inStartOrder, LIVE_STATS_CAP, sumLiveStats, type LiveSample } from '../groupView';
+import { useEffect, useRef, useState } from 'react';
+import { streamLogs, streamStats, type GroupMember, type ServerGroup } from '../api';
+import { chipColor, inStartOrder, LIVE_STATS_CAP, LOG_LINES_KEPT, sumLiveStats, type LiveSample } from '../groupView';
 import { cpuCard, memoryCard, networkCard, type StatCard } from '../statsView';
 import { GroupHistoryCard } from './HistoryChart';
 import { InfoHint } from './InfoHint';
@@ -103,5 +103,78 @@ function Stat({ label, card }: { label: string; card: StatCard | null }) {
       <div className="group-stat__value tnum">{card?.value ?? '—'}</div>
       {card?.note && <div className="group-stat__note tnum">{card.note}</div>}
     </div>
+  );
+}
+
+// ── Logs ────────────────────────────────────────────────────────────────────
+
+interface GroupLogLine {
+  seq: number;
+  member: string;
+  text: string;
+}
+
+/**
+ * The running members' own log streams (at most LIVE_STATS_CAP), merged as they
+ * arrive, each line tagged with its server. A box per server shows or hides its
+ * lines; the streams stay open, so turning one back on shows what came meanwhile.
+ */
+export function GroupLogsTab({ group }: { group: ServerGroup }) {
+  const ordered = inStartOrder(group.members);
+  const watched = ordered.filter(running).slice(0, LIVE_STATS_CAP);
+  const ids = watched.map((m) => m.id).join(',');
+  const [lines, setLines] = useState<GroupLogLine[]>([]);
+  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const seq = useRef(0);
+  const box = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setLines([]);
+    if (!ids) return;
+    const ctrl = new AbortController();
+    const add = (member: string, text: string) => setLines((ls) => [...ls, { seq: seq.current++, member, text }].slice(-LOG_LINES_KEPT));
+    for (const id of ids.split(',')) {
+      streamLogs(id, (text) => add(id, text), ctrl.signal)
+        .then(() => !ctrl.signal.aborted && add(id, '— its log stream ended —'))
+        .catch(() => !ctrl.signal.aborted && add(id, '— its log stream is unavailable —'));
+    }
+    return () => ctrl.abort();
+  }, [ids]);
+
+  const shown = lines.filter((l) => !hidden.has(l.member));
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [shown.length]);
+
+  const colorOf = new Map(ordered.map((m, i) => [m.id, chipColor(i)]));
+  const nameOf = new Map(ordered.map((m) => [m.id, m.serviceName ?? m.name]));
+  const toggle = (id: string) =>
+    setHidden((h) => {
+      const next = new Set(h);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  if (!watched.length) return <p className="subtle" style={{ fontSize: '.88rem' }}>No server in this group is running, so there is no output to stream.</p>;
+  return (
+    <>
+      <div role="group" aria-label="Servers shown" style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', marginBottom: 8, fontSize: '.86rem' }}>
+        {watched.map((m) => (
+          <label key={m.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <input type="checkbox" checked={!hidden.has(m.id)} onChange={() => toggle(m.id)} />
+            <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: 2, background: colorOf.get(m.id) }} />
+            <span className="mono">{m.serviceName}</span>
+          </label>
+        ))}
+      </div>
+      <div ref={box} tabIndex={0} role="log" aria-label="Group output" aria-live="off" style={{ background: '#0a0e16', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: '10px 12px', fontFamily: 'var(--font-mono)', fontSize: '.8rem', lineHeight: 1.6, height: 380, overflowY: 'auto' }}>
+        {shown.map((l) => (
+          <div key={l.seq} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#c9d1d9' }}>
+            <span style={{ color: colorOf.get(l.member) }}>{nameOf.get(l.member)}</span> {l.text}
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

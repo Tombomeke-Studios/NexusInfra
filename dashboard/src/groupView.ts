@@ -215,3 +215,12 @@ export function sumLiveStats(samples: LiveSample[]): { cpuPercent: number; cpuLi
     txKb: sum((s) => s.sample.txKb),
   };
 }
+
+/** How many log lines the group's Logs tab keeps, all servers together. */
+export const LOG_LINES_KEPT = 500;
+
+/** A member's colour in the group's log, by its place in start order; readable on the console's dark ground. */
+const CHIP_COLORS = ['#79c0ff', '#7ee787', '#e3b341', '#d2a8ff', '#ffa657', '#56d4dd', '#ff7b72', '#a5d6ff'];
+export function chipColor(index: number): string {
+  return CHIP_COLORS[((index % CHIP_COLORS.length) + CHIP_COLORS.length) % CHIP_COLORS.length];
+}
