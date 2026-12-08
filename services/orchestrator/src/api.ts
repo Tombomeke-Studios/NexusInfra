@@ -15,7 +15,7 @@ import { can, isGrantableRole, resolveRole, type Permission } from './access.js'
 import { createServerTeamRouter } from './teams.js';
 import { EGGS, getEgg, buildEggDeployment, EggValidationError, type Egg } from './eggs.js';
 import { containerMemoryMb, derivedHeapMb, formatHeapMb, heapBudgetProblem, parseMemoryMb } from './memory.js';
-import { nodeCapacity, availableRamMb, availableCpuCores, isOverCommitted } from './capacity.js';
+import { nodeCapacity, availableRamMb, availableCpuCores, isOverCommitted, isOverReserved } from './capacity.js';
 import { parsePersistPaths, startCommandFor } from './startCommand.js';
 import { requestImageUpdate } from './imageUpdate.js';
 import { BackupPathMissingError, enforceRetention, takeBackup, type Snapshot } from './backups.js';
@@ -1573,7 +1573,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     // Each node carries what it has, what it has already promised, and what it is
     // using — three different numbers (#275). "How much can I still give a new
     // server" is answered by committed; the form used to answer it with live
-    // usage, which is wrong in both directions.
+    // usage, which is wrong in both directions. Committed counts the servers that
+    // hold capacity now; reserved adds the stopped ones.
     const deployments = await repo.listDeployments();
     res.json(
       nodes.map((n) => {
@@ -1590,6 +1591,7 @@ export function createApiRouter(deps: ApiDeps): Router {
             ramAvailableMb: availableRamMb(capacity),
             cpuCoresAvailable: availableCpuCores(capacity),
             overCommitted: isOverCommitted(capacity),
+            overReserved: isOverReserved(capacity),
           },
         };
         return nodeViewFor(view, sight);

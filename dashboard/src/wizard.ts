@@ -36,28 +36,37 @@ export function formatCores(cores: number): string {
 }
 
 /**
- * One cell of the CPU preview: how much of it other servers hold and how much
- * this one would, each from 0 to 1. Cells are cores, or groups of cores on a
- * machine too big to draw one per core.
+ * One cell of the CPU preview: how much of it other active servers hold, how much
+ * stopped servers would take if started (drawn, not counted), and how much this
+ * one would, each from 0 to 1. Cells are cores, or groups of cores on a machine
+ * too big to draw one per core.
  */
 export interface CpuCell {
   other: number;
+  stopped: number;
   mine: number;
 }
 
 const MAX_CELLS = 16;
 
-export function cpuCells(total: number, committed: number, requested: number): { cells: CpuCell[]; coresPerCell: number } {
+/**
+ * Cells in order: other active servers, then this server, then stopped ones.
+ * Stopped servers are not counted, so they only get the room this server leaves:
+ * a request that fits is never pushed off the end by them.
+ */
+export function cpuCells(total: number, committed: number, requested: number, stopped = 0): { cells: CpuCell[]; coresPerCell: number } {
   if (!(total > 0)) return { cells: [], coresPerCell: 1 };
   const coresPerCell = total <= MAX_CELLS ? 1 : Math.ceil(total / MAX_CELLS);
   const count = Math.ceil(total / coresPerCell);
   const other = Math.max(0, committed) / coresPerCell;
   const mine = Math.max(0, requested) / coresPerCell;
+  const idle = Math.max(0, Math.min(stopped, total - committed - requested)) / coresPerCell;
   const cells: CpuCell[] = [];
   for (let i = 0; i < count; i++) {
     const o = clamp01(other - i);
     const m = clamp01(other + mine - i) - o;
-    cells.push({ other: round2(o), mine: round2(Math.max(0, m)) });
+    const s = clamp01(other + mine + idle - i) - o - m;
+    cells.push({ other: round2(o), stopped: round2(Math.max(0, s)), mine: round2(Math.max(0, m)) });
   }
   return { cells, coresPerCell };
 }

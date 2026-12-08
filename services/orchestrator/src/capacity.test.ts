@@ -6,6 +6,8 @@ import {
   availableRamMb,
   availableCpuCores,
   isOverCommitted,
+  isOverReserved,
+  holdsCapacity,
 } from './capacity.js';
 import type { DeploymentView, NodeRecord } from './types.js';
 
@@ -102,10 +104,27 @@ describe('nodeCapacity', () => {
     expect(capacity.ramCommittedMb).toBe(2048);
   });
 
-  it('counts a stopped server, which keeps its cap', () => {
-    // Starting it again must not need capacity given away in the meantime.
-    const stopped = { ...server('a', { ramMb: 2048 }), status: 'stopped' as const };
-    expect(nodeCapacity(node(), [stopped]).ramCommittedMb).toBe(2048);
+  it('does not count a stopped server, but shows it as reserved', () => {
+    // A stopped server uses nothing; the panel shows it beside committed instead.
+    const stopped = { ...server('a', { ramMb: 2048, cpuCores: 2 }), status: 'stopped' as const };
+    const capacity = nodeCapacity(node(), [stopped, server('b', { ramMb: 1024, cpuCores: 1 })]);
+    expect(capacity.ramCommittedMb).toBe(1024);
+    expect(capacity.cpuCoresCommitted).toBe(1);
+    expect(capacity.ramReservedMb).toBe(3072);
+    expect(capacity.cpuCoresReserved).toBe(3);
+    expect(availableRamMb(capacity)).toBe(8192 - 1024);
+  });
+
+  it('counts a server that is still starting', () => {
+    const pending = { ...server('a', { ramMb: 2048 }), status: 'pending' as const };
+    expect(nodeCapacity(node(), [pending]).ramCommittedMb).toBe(2048);
+  });
+
+  it('is over reserved but not over committed when only stopped servers overflow', () => {
+    const stopped = { ...server('a', { ramMb: 6144 }), status: 'stopped' as const };
+    const capacity = nodeCapacity(node(), [stopped, server('b', { ramMb: 4096 })]);
+    expect(isOverCommitted(capacity)).toBe(false);
+    expect(isOverReserved(capacity)).toBe(true);
   });
 
   it('reports nothing committed on an empty node', () => {
@@ -118,6 +137,31 @@ describe('nodeCapacity', () => {
     const capacity = nodeCapacity(node({ ramTotalMb: null, cpuCores: null }), []);
     expect(capacity.ramTotalMb).toBeNull();
     expect(capacity.cpuCoresTotal).toBeNull();
+  });
+});
+
+describe('holdsCapacity', () => {
+  const as = (status: DeploymentView['status'], restartPolicy?: 'no' | 'on-failure' | 'always') => ({
+    ...server('a', { ramMb: 1024, ...(restartPolicy ? { restartPolicy } : {}) }),
+    status,
+  });
+
+  it('holds for running and starting servers', () => {
+    expect(holdsCapacity(as('running'))).toBe(true);
+    expect(holdsCapacity(as('pending'))).toBe(true);
+  });
+
+  it('never holds for stopped or failed servers, whatever the policy', () => {
+    expect(holdsCapacity(as('stopped', 'always'))).toBe(false);
+    expect(holdsCapacity(as('failed', 'always'))).toBe(false);
+  });
+
+  it('holds for a crashed server only when something will restart it', () => {
+    expect(holdsCapacity(as('crashed', 'always'))).toBe(true);
+    expect(holdsCapacity(as('crashed', 'on-failure'))).toBe(true);
+    expect(holdsCapacity(as('crashed', 'no'))).toBe(false);
+    expect(holdsCapacity(as('crashed'))).toBe(false); // no policy is Docker's default, no
+    expect(holdsCapacity({ ...as('crashed'), autoRestart: true })).toBe(true);
   });
 });
 

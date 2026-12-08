@@ -1816,11 +1816,15 @@ a.appbar__brand:focus-visible {
 .wz-hw__top { display: flex; justify-content: space-between; gap: 8px; font-size: .8rem; margin-bottom: 7px; }
 .wz-hw__top > span:first-child { font-weight: 600; }
 .wz-cells { display: flex; gap: 4px; }
-.wz-cells span { flex: 1; height: 18px; border-radius: 4px; border: 1px solid var(--color-border); background: var(--color-surface-2); }
+.wz-cells span { flex: 1; height: 18px; border-radius: 4px; border: 1px solid var(--color-border); background: var(--color-surface-2); display: flex; overflow: hidden; }
+.wz-cells i { height: 100%; }
 .wz-bar { height: 18px; border-radius: 4px; display: flex; overflow: hidden; background: var(--color-surface-2); border: 1px solid var(--color-border); }
 .wz-bar > span { transition: width 380ms cubic-bezier(.22, 1, .36, 1); }
 .wz-hw__other { background: var(--color-border-strong); }
 .wz-hw__mine { background: var(--color-primary-solid); }
+/* Stopped servers: drawn, not counted. Hatched grey after the active ones. */
+.wz-hw__stopped { background: repeating-linear-gradient(135deg, var(--color-border-strong) 0 2px, transparent 2px 5px); }
+.wz-hw__note { font-size: .76rem; color: var(--color-text-subtle); margin-top: 8px; }
 .wz-hw__over { background: var(--color-danger-solid); }
 .wz-key { display: flex; flex-wrap: wrap; gap: 14px; font-size: .74rem; color: var(--color-text-subtle); margin-top: 10px; }
 .wz-key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
