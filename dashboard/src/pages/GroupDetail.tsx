@@ -14,8 +14,9 @@ import {
   type GroupMember,
   type ServerGroup,
 } from '../api';
-import { formatStartAfter, inStartOrder, parseStartAfterText, runLine, runningCount, SERVICE_NAME, suggestServiceName } from '../groupView';
+import { describeStartAfter, inStartOrder, runLine, runningCount, SERVICE_NAME, suggestServiceName } from '../groupView';
 import { GroupButtons, GroupStatusBadge, MemberLine, useGroupAction } from '../components/ServerGroups';
+import { StartAfterPicker } from '../components/StartAfterPicker';
 import { DangerAction, DangerZone } from '../components/DangerZone';
 import { InfoHint } from '../components/InfoHint';
 import { Loading } from '../components/Loading';
@@ -29,7 +30,6 @@ import { IconRestart } from '../components/Icons';
 // or ungroup them. What the caller may do comes from the group's `allowed`.
 
 const POLL_MS = 3000;
-const START_AFTER_HINT = 'Members this one starts after, by hostname: "db" waits until db runs, "db:healthy" until its healthcheck passes. Separate with commas.';
 
 export function GroupDetail() {
   const { id = '' } = useParams();
@@ -163,12 +163,13 @@ export function GroupDetail() {
       </h2>
       <div className="table-wrap server-groups">
         {members.length === 0 && <p className="subtle" style={{ margin: '10px 0' }}>No servers yet.</p>}
-        <ul className="server-group__members" style={{ paddingLeft: 0, margin: 0 }}>
+        <ul className="server-group__members server-group__members--page">
           {members.map((m) =>
             editing === m.id ? (
               <MemberForm
                 key={m.id}
                 member={m}
+                members={group.members}
                 onCancel={() => setEditing(null)}
                 onSave={async (patch) => {
                   if (await change(() => updateGroupMember(group.id, m.id, patch), `${patch.serviceName ?? m.serviceName} saved`)) setEditing(null);
@@ -176,17 +177,16 @@ export function GroupDetail() {
               />
             ) : (
               <MemberLine key={m.id} member={m}>
-                {m.startAfter.length > 0 && <span className="subtle" style={{ fontSize: '.82rem' }}>after {formatStartAfter(m.startAfter)}</span>}
-                <span style={{ flex: 1 }} />
+                {m.startAfter.length > 0 && <span className="subtle" style={{ fontSize: '.82rem' }}>after {describeStartAfter(m.startAfter)}</span>}
                 {group.allowed.edit && (
-                  <>
+                  <span className="server-group__actions">
                     <button className="btn btn--ghost btn--sm" onClick={() => setEditing(m.id)} aria-label={`Change ${m.serviceName}`}>
                       Change
                     </button>
                     <button className="btn btn--ghost btn--sm" onClick={() => void removeMember(m)} aria-label={`Take ${m.serviceName} out`}>
                       Take out
                     </button>
-                  </>
+                  </span>
                 )}
               </MemberLine>
             )
@@ -227,21 +227,19 @@ export function GroupDetail() {
   );
 }
 
-function MemberForm({ member, onSave, onCancel }: { member: GroupMember; onSave: (patch: { serviceName?: string; startAfter?: GroupMember['startAfter'] }) => Promise<void>; onCancel: () => void }) {
+function MemberForm({ member, members, onSave, onCancel }: { member: GroupMember; members: GroupMember[]; onSave: (patch: { serviceName?: string; startAfter?: GroupMember['startAfter'] }) => Promise<void>; onCancel: () => void }) {
   const [serviceName, setServiceName] = useState(member.serviceName ?? '');
-  const [after, setAfter] = useState(formatStartAfter(member.startAfter));
-  const parsed = parseStartAfterText(after);
-  const problem = !SERVICE_NAME.test(serviceName) ? 'A hostname: lower-case letters, digits and dashes' : 'error' in parsed ? parsed.error : null;
+  const [after, setAfter] = useState(member.startAfter);
+  const problem = !SERVICE_NAME.test(serviceName) ? 'A hostname: lower-case letters, digits and dashes' : null;
   const save = () => {
-    if (problem || 'error' in parsed) return;
-    void onSave({ ...(serviceName !== member.serviceName ? { serviceName } : {}), startAfter: parsed.entries });
+    if (problem) return;
+    void onSave({ ...(serviceName !== member.serviceName ? { serviceName } : {}), startAfter: after });
   };
   return (
     <li className="server-group__member">
       <div role="form" aria-label={`Change ${member.serviceName}`} className="inline-form" onKeyDown={(e) => e.key === 'Enter' && save()}>
         <input className="input mono" aria-label="Hostname" value={serviceName} onChange={(e) => setServiceName(e.target.value)} />
-        <input className="input mono" aria-label="Starts after" placeholder="Starts after, e.g. db:healthy" value={after} onChange={(e) => setAfter(e.target.value)} />
-        <InfoHint text={START_AFTER_HINT} />
+        <StartAfterPicker members={members} self={member.serviceName} value={after} onChange={setAfter} />
         <button className="btn btn--primary btn--sm" disabled={Boolean(problem)} onClick={save}>
           Save
         </button>
@@ -260,7 +258,7 @@ function AddExisting({ group, onAdd }: { group: ServerGroup; onAdd: (input: { de
   const [candidates, setCandidates] = useState<DeploymentView[] | null>(null);
   const [pick, setPick] = useState('');
   const [serviceName, setServiceName] = useState('');
-  const [after, setAfter] = useState('');
+  const [after, setAfter] = useState<GroupMember['startAfter']>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -287,15 +285,14 @@ function AddExisting({ group, onAdd }: { group: ServerGroup; onAdd: (input: { de
       </span>
     );
   }
-  const parsed = parseStartAfterText(after);
-  const ready = pick && SERVICE_NAME.test(serviceName) && !('error' in parsed);
+  const ready = pick && SERVICE_NAME.test(serviceName);
   const add = async () => {
-    if (!ready || 'error' in parsed) return;
-    if (await onAdd({ deploymentId: pick, serviceName, startAfter: parsed.entries })) {
+    if (!ready) return;
+    if (await onAdd({ deploymentId: pick, serviceName, startAfter: after })) {
       setOpen(false);
       setPick('');
       setServiceName('');
-      setAfter('');
+      setAfter([]);
     }
   };
   return (
@@ -318,7 +315,7 @@ function AddExisting({ group, onAdd }: { group: ServerGroup; onAdd: (input: { de
         ))}
       </select>
       <input className="input mono" aria-label="Hostname" placeholder="hostname" value={serviceName} onChange={(e) => setServiceName(e.target.value)} />
-      <input className="input mono" aria-label="Starts after" placeholder="starts after (optional)" value={after} onChange={(e) => setAfter(e.target.value)} />
+      <StartAfterPicker members={group.members} self={serviceName} value={after} onChange={setAfter} />
       <button className="btn btn--primary btn--sm" disabled={!ready} onClick={() => void add()}>
         Add
       </button>

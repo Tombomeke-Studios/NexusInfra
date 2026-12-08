@@ -385,7 +385,7 @@ describe('NewDeployment — the wizard', () => {
 
 describe('NewDeployment — Add to group', () => {
   const fetchMock = vi.fn();
-  const GROUP = { id: 'g1', name: 'Fluxer', userId: 'u1', nodeId: 'n2', createdAt: '', status: 'running', run: null, members: [], allowed: { start: true, stop: true, restart: true, edit: true, delete: true } };
+  const GROUP = { id: 'g1', name: 'Fluxer', userId: 'u1', nodeId: 'n2', createdAt: '', status: 'running', run: null, members: [{ id: 'm1', name: 'Cache', serviceName: 'cache', startAfter: [], status: 'running', health: 'healthy', hasHealthcheck: true, ports: {}, nodeId: 'n2' }], allowed: { start: true, stop: true, restart: true, edit: true, delete: true } };
   const NODES = [
     { id: 'n1', name: 'emptiest', health: 'healthy' },
     { id: 'n2', name: 'group-box', health: 'healthy' },
@@ -430,16 +430,23 @@ describe('NewDeployment — Add to group', () => {
     expect(sent(fetchMock)).toMatchObject({ name: 'Main DB', nodeId: 'n2', groupId: 'g1', serviceName: 'db', startAfter: [] });
   });
 
-  it('will not leave Settings with a hostname a group cannot use', async () => {
+  it("picks when it starts from the group's servers", async () => {
     renderAt('/new');
     await next();
     await pickOwnImage('nginx');
     await next();
     await userEvent.type(screen.getByLabelText('Name'), 'web');
     await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Group' }), 'g1');
-    await userEvent.type(screen.getByRole('textbox', { name: 'Starts after' }), 'db:ready');
+    const starts = screen.getByRole('combobox', { name: 'Starts' });
+    expect(starts).toHaveValue('');
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(expect.arrayContaining(['Right away', 'After cache starts', 'After cache is healthy']));
+    await userEvent.selectOptions(starts, 'After cache is healthy');
+    // Only one other server in the group: nothing more to wait for.
+    expect(screen.queryByRole('button', { name: '+ and after…' })).not.toBeInTheDocument();
     await next();
-    expect(screen.getByRole('alert')).toHaveTextContent(/db:ready/);
+    await next();
+    await create();
+    expect(sent(fetchMock)).toMatchObject({ groupId: 'g1', serviceName: 'web', startAfter: [{ service: 'cache', condition: 'healthy' }] });
   });
 
   it('sends no group when none is chosen', async () => {

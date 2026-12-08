@@ -59,20 +59,36 @@ describe('GroupDetail', () => {
     renderPage();
     expect(await screen.findByRole('heading', { name: 'Fluxer' })).toBeInTheDocument();
     expect(screen.getAllByTitle('Its hostname in the group').map((el) => el.textContent)).toEqual(['db', 'web']);
-    expect(screen.getByText('after db:healthy')).toBeInTheDocument();
+    expect(screen.getByText('after db is healthy')).toBeInTheDocument();
     expect(screen.getByText('Start stopped: web was not running within 120 s')).toBeInTheDocument();
     expect(await screen.findByText(/on home-server/)).toBeInTheDocument();
   });
 
   it("changes a member's start order", async () => {
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: 'Change db' }));
-    const form = screen.getByRole('form', { name: 'Change db' });
-    await userEvent.type(within(form).getByRole('textbox', { name: 'Starts after' }), 'cache');
+    await userEvent.click(await screen.findByRole('button', { name: 'Change web' }));
+    const form = screen.getByRole('form', { name: 'Change web' });
+    const starts = within(form).getByRole('combobox', { name: 'Starts' });
+    expect(starts).toHaveValue('db|healthy');
+    // Not itself, and only a server with a healthcheck can be waited on to be healthy.
+    expect(within(starts).queryByRole('option', { name: /After web/ })).not.toBeInTheDocument();
+    await userEvent.selectOptions(starts, 'After db starts');
     await userEvent.click(within(form).getByRole('button', { name: 'Save' }));
     const patch = calls.find((c) => c.method === 'PATCH');
-    expect(patch?.url).toMatch(/\/groups\/g1\/members\/m2$/);
-    expect(patch?.body).toEqual({ startAfter: [{ service: 'cache', condition: 'started' }] });
+    expect(patch?.url).toMatch(/\/groups\/g1\/members\/m1$/);
+    expect(patch?.body).toEqual({ startAfter: [{ service: 'db', condition: 'started' }] });
+  });
+
+  it('waits on more than one server with "+ and after…", and drops one with ×', async () => {
+    group = { ...GROUP, members: [...GROUP.members, member('m3', 'cache', 'running')] };
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Change web' }));
+    const form = screen.getByRole('form', { name: 'Change web' });
+    await userEvent.click(within(form).getByRole('button', { name: '+ and after…' }));
+    expect(within(form).getByRole('combobox', { name: 'Also after (2)' })).toHaveValue('cache|started');
+    expect(within(form).queryByRole('button', { name: '+ and after…' })).not.toBeInTheDocument();
+    await userEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ startAfter: [{ service: 'db', condition: 'healthy' }, { service: 'cache', condition: 'started' }] });
   });
 
   it("adds an existing server of the owner's, suggesting its hostname", async () => {

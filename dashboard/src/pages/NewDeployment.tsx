@@ -17,6 +17,7 @@ import {
   type DatabaseEngine,
   type NodeView,
   type ServerGroup,
+  type StartAfterEntry,
   type Egg,
   type EggVariable,
 } from '../api';
@@ -29,7 +30,8 @@ import { useToast } from '../components/Toast';
 import { InfoHint } from '../components/InfoHint';
 import { LimitField } from '../components/LimitField';
 import { parsePathList } from '../format';
-import { parseStartAfterText, SERVICE_NAME, suggestServiceName } from '../groupView';
+import { SERVICE_NAME, suggestServiceName } from '../groupView';
+import { StartAfterPicker } from '../components/StartAfterPicker';
 import { VersionSelect } from '../components/VersionSelect';
 import { getDeploymentDefaults } from '../prefs';
 import { parseMemoryMb, jvmOverheadMb, derivedHeapMb, formatHeapMb } from '../memory';
@@ -179,7 +181,7 @@ export function NewDeployment() {
   const [groups, setGroups] = useState<ServerGroup[]>([]);
   const [groupId, setGroupId] = useState(params.get('group') ?? '');
   const [serviceName, setServiceName] = useState<string | null>(null);
-  const [startAfterText, setStartAfterText] = useState('');
+  const [startAfter, setStartAfter] = useState<StartAfterEntry[]>([]);
   // A size preset sets the limits in cores and MB; Custom shows the controls.
   const [size, setSize] = useState<SizeId | 'custom'>(defaults.size);
   const preset = defaults.size !== 'custom' ? defaults.sizes[defaults.size] : null;
@@ -301,13 +303,12 @@ export function NewDeployment() {
           ...(customLoginId && !hubImage ? { registryCredentialId: customLoginId } : {}),
         };
       }
-      const startAfter = parseStartAfterText(startAfterText);
       const created = await createDeployment({
         ...source,
         // 'auto' means "you pick"; anything else is a deliberate pin the API honours (#254).
         // A group member goes on the group's node.
         nodeId: group ? group.nodeId : placement === 'auto' ? undefined : placement,
-        ...(group ? { groupId: group.id, serviceName: hostname, startAfter: 'entries' in startAfter ? startAfter.entries : [] } : {}),
+        ...(group ? { groupId: group.id, serviceName: hostname, startAfter: startAfter.filter((e) => group.members.some((m) => m.serviceName === e.service)) } : {}),
         ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}),
         autoRestart: restart !== 'no',
         resourceLimits: {
@@ -373,10 +374,6 @@ export function NewDeployment() {
     if (s === 2) {
       if (!name.trim()) return 'Give it a name.';
       if (group && !SERVICE_NAME.test(hostname)) return 'Its hostname in the group: lower-case letters, digits and dashes.';
-      if (group) {
-        const order = parseStartAfterText(startAfterText);
-        if ('error' in order) return order.error;
-      }
       if (customImageChosen && Object.keys(envRowProblems(envRows)).length > 0) return 'Fix the environment variables marked in red.';
       if (byDomain) {
         const wanted = normalizeDomain(domain);
@@ -721,13 +718,13 @@ export function NewDeployment() {
             {group && (
               <>
                 <input className="input mono" aria-label="Hostname in the group" value={hostname} onChange={(e) => setServiceName(e.target.value)} placeholder="hostname" spellCheck={false} />
-                <input className="input mono" aria-label="Starts after" value={startAfterText} onChange={(e) => setStartAfterText(e.target.value)} placeholder="starts after, e.g. db:healthy" spellCheck={false} />
+                <StartAfterPicker members={group.members} self={hostname} value={startAfter.filter((e) => group.members.some((m) => m.serviceName === e.service))} onChange={setStartAfter} />
               </>
             )}
           </div>
           {group && (
             <span className="field__hint">
-              Others in {group.name} reach it as <span className="mono">{hostname || '…'}</span>. &quot;db&quot; waits until db runs, &quot;db:healthy&quot; until its healthcheck passes.
+              Others in {group.name} reach it as <span className="mono">{hostname || '…'}</span>.
             </span>
           )}
         </div>

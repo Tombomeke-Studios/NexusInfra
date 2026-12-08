@@ -26,22 +26,9 @@ export function inStartOrder(members: GroupMember[]): GroupMember[] {
   return out;
 }
 
-/** `db:healthy, cache` — how a start order is shown and typed. */
-export function formatStartAfter(entries: StartAfterEntry[]): string {
-  return entries.map((e) => (e.condition === 'healthy' ? `${e.service}:healthy` : e.service)).join(', ');
-}
-
-/** Reads `db:healthy, cache` back; the API checks the names. */
-export function parseStartAfterText(text: string): { entries: StartAfterEntry[] } | { error: string } {
-  const entries: StartAfterEntry[] = [];
-  for (const part of text.split(/[,\s]+/).filter(Boolean)) {
-    const [service, condition = 'started', extra] = part.split(':');
-    if (extra !== undefined || !service || (condition !== 'started' && condition !== 'healthy')) {
-      return { error: `"${part}" is not a service name, or a name followed by :healthy` };
-    }
-    if (!entries.some((e) => e.service === service)) entries.push({ service, condition });
-  }
-  return { entries };
+/** `db is healthy, cache starts` — a start order in words, as the dropdowns say it. */
+export function describeStartAfter(entries: StartAfterEntry[]): string {
+  return entries.map((e) => (e.condition === 'healthy' ? `${e.service} is healthy` : `${e.service} starts`)).join(', ');
 }
 
 /** Host → container ports, compact: `8080→80, 25565→25565/udp`. */

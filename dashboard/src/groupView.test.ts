@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { GroupMember } from './api';
-import { formatStartAfter, inStartOrder, joinArgs, parseStartAfterText, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
+import { describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
 
 const member = (id: string, serviceName: string, startAfter: GroupMember['startAfter'] = [], status: GroupMember['status'] = 'stopped'): GroupMember => ({
   id, name: id, serviceName, startAfter, status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1',
@@ -18,11 +18,8 @@ describe('group wording', () => {
     expect(cycle).toHaveLength(2);
   });
 
-  it('shows and reads a start order as text', () => {
-    expect(formatStartAfter([{ service: 'db', condition: 'healthy' }, { service: 'cache', condition: 'started' }])).toBe('db:healthy, cache');
-    expect(parseStartAfterText(' db:healthy, cache  cache')).toEqual({ entries: [{ service: 'db', condition: 'healthy' }, { service: 'cache', condition: 'started' }] });
-    expect(parseStartAfterText('db:ready')).toHaveProperty('error');
-    expect(parseStartAfterText('')).toEqual({ entries: [] });
+  it('says a start order the way the dropdowns do', () => {
+    expect(describeStartAfter([{ service: 'db', condition: 'healthy' }, { service: 'cache', condition: 'started' }])).toBe('db is healthy, cache starts');
   });
 
   it('writes ports compactly', () => {
