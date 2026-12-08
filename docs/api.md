@@ -618,13 +618,18 @@ Each node also carries a `capacity` block (#275) with **three distinct numbers**
 three different questions:
 
 - `ramTotalMb` / `cpuCoresTotal` — the hardware.
-- `ramCommittedMb` / `cpuCoresCommitted` — the sum of the caps already handed to servers placed here.
+- `ramCommittedMb` / `cpuCoresCommitted` — the sum of the caps of the servers placed here that hold
+  capacity now: running, starting (`pending`), or `crashed` with a restart policy other than `no`.
+  Stopped (including suspended) and failed servers are not counted.
+- `ramReservedMb` / `cpuCoresReserved` — the same sum over every server placed here, stopped ones
+  included: what the node would need if they all started.
 - `ramUsedMb` / `cpuUsedPercent` — what is being consumed right now.
 
 `ramAvailableMb` / `cpuCoresAvailable` derive from **committed**, never from usage: four idle servers
 capped at a quarter of the RAM each leave nothing to give away, and a node running nothing reports
 most of its memory used because Linux spends spare RAM on page cache. `overCommitted` says when a node
-has been promised more than it has, which is possible and worth knowing.
+has been promised more than it has (by its active servers), which is possible and worth knowing;
+`overReserved` says the same for the reserved figure.
 
 Nodes report `cpuCores` once their agent has beaten in (#261); it is `null` until then, and the
 panel shows nothing rather than a guess. `GET /deployments` rows carry their `resourceLimits`, which

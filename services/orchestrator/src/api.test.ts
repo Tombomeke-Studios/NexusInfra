@@ -773,6 +773,24 @@ describe('deployment API', () => {
       expect(node.capacity.overCommitted).toBe(true);
       expect(node.capacity.ramAvailableMb).toBe(0);
     });
+
+    it('shows a stopped server as reserved, not committed', async () => {
+      await seedNode();
+      const a = await request(app).post('/deployments').send({ name: 'a', dockerImage: 'nginx', resourceLimits: { ramMb: 6144, cpuCores: 2 } });
+      await request(app).post('/deployments').send({ name: 'b', dockerImage: 'nginx', resourceLimits: { ramMb: 4096, cpuCores: 1 } });
+      await repo.updateDeploymentStatus(a.body.id, { status: 'stopped', containerId: null });
+
+      const { capacity } = (await request(app).get('/nodes')).body[0];
+      expect(capacity).toMatchObject({
+        ramCommittedMb: 4096,
+        ramReservedMb: 10240,
+        cpuCoresCommitted: 1,
+        cpuCoresReserved: 3,
+        ramAvailableMb: 4096,
+        overCommitted: false,
+        overReserved: true,
+      });
+    });
   });
 
   it('stops a running deployment by emitting server.stop', async () => {
