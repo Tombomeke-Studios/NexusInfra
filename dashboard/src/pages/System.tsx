@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getSystemReport, ApiError, type SystemReport, type SystemFeature } from '../api';
+import { getCurrentUser, getSystemReport, ApiError, type CurrentUser, type SystemReport, type SystemFeature } from '../api';
+import { hasPermission } from '../platformAccess';
+import { RegistriesCard } from '../components/RegistriesCard';
 import { APP_VERSION } from '../appVersion';
 
 // System (#447) — what each part of this installation runs, and which optional
@@ -18,6 +20,7 @@ export function System() {
   const [report, setReport] = useState<SystemReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [me, setMe] = useState<CurrentUser | null>(null);
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -33,6 +36,7 @@ export function System() {
 
   useEffect(() => {
     void load();
+    void getCurrentUser().then(setMe).catch(() => undefined);
   }, [load]);
 
   const warnings = report?.features.filter((f) => f.state === 'warning') ?? [];
@@ -99,6 +103,9 @@ export function System() {
               </tbody>
             </table>
           </section>
+
+          {/* Private registry logins live here: the System page is where an administrator sets the panel up. */}
+          {hasPermission(me, 'registries.manage') && <RegistriesCard />}
 
           <section className="card" style={{ padding: '18px 22px' }}>
             <h2 style={{ fontSize: '1rem', marginTop: 0 }}>Features and settings</h2>

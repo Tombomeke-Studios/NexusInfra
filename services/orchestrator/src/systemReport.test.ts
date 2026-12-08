@@ -47,6 +47,17 @@ describe('featureChecklist (#447)', () => {
     expect(byId(featureChecklist({ FINVAULT_MERCHANT_NAME: 'NexusInfra', FINVAULT_MERCHANT_IBAN: 'BE89 3770 0771 9941' }, true))['qr-topup'].state).toBe('on');
   });
 
+  it('says whether registry logins can be stored, in community only', () => {
+    const key = 'ab'.repeat(32);
+    expect(byId(featureChecklist({}, false)).registries).toMatchObject({ state: 'warning', variables: ['SECRETS_KEY', 'SECRETS_KEY_PREVIOUS'] });
+    expect(byId(featureChecklist({}, false)).registries.summary).toMatch(/SECRETS_KEY is not set/);
+    expect(byId(featureChecklist({ SECRETS_KEY: 'short' }, false)).registries.summary).toMatch(/not a 32-byte key/);
+    expect(byId(featureChecklist({ SECRETS_KEY: key }, false)).registries.state).toBe('on');
+    expect(byId(featureChecklist({ SECRETS_KEY: key, SECRETS_KEY_PREVIOUS: 'cd'.repeat(32) }, false)).registries).toMatchObject({ state: 'warning', summary: expect.stringMatching(/mid-rotation/) });
+    expect(byId(featureChecklist({ SECRETS_KEY: key }, true)).registries).toBeUndefined();
+    expect(JSON.stringify(featureChecklist({ SECRETS_KEY: key }, false))).not.toContain(key);
+  });
+
   it('names variables, never their values', () => {
     const secret = 'super-secret-value-123';
     const text = JSON.stringify(featureChecklist({ JWT_SECRET: secret, INTERNAL_API_TOKEN: secret, SMTP_URL: `smtp://u:${secret}@m`, METRICS_TOKEN: secret, FINVAULT_MESSAGE_KEY: secret }, true));

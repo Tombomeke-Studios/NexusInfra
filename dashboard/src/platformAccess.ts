@@ -25,7 +25,9 @@ export type PlatformPermission =
   | 'databases.expose'
   | 'notify.nodeEvents'
   | 'notify.privateWebhooks'
-  | 'billing.admin';
+  | 'billing.admin'
+  | 'registries.manage'
+  | 'registries.use';
 
 /** Whether `me` holds `permission`. No account, or an answer without the list, holds nothing. */
 export function hasPermission(me: Pick<CurrentUser, 'permissions'> | null | undefined, permission: PlatformPermission): boolean {

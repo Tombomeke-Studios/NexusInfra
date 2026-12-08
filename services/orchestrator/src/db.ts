@@ -8,6 +8,11 @@ import { PortConflictError } from './portPool.js';
 import { ProxyDomainTakenError, ROUTE_PROTOCOLS, type ProxyRouteRecord, type RouteProtocol } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
+  CreateCredentialInput,
+  CredentialKind,
+  CredentialRecord,
+  CredentialTestResult,
+  UpdateCredentialInput,
   DeploymentDetail,
   DeploymentRecord,
   DeploymentStatus,
@@ -216,6 +221,25 @@ function toRememberedDeviceRecord(d: {
   };
 }
 
+const CREDENTIAL_KINDS_STORED: readonly CredentialKind[] = ['registry', 'git', 'dns'];
+const TEST_RESULTS: readonly CredentialTestResult[] = ['ok', 'unauthorized', 'unreachable'];
+
+function toCredentialRecord(c: {
+  id: string; label: string; kinds: string; host: string; username: string; secret: string;
+  createdBy: string; updatedBy: string | null; createdAt: Date; updatedAt: Date;
+  lastTestedAt: Date | null; lastTestResult: string | null; lastTestMessage: string | null; lastUsedAt: Date | null;
+}): CredentialRecord {
+  return {
+    ...c,
+    kinds: c.kinds.split(',').filter((k): k is CredentialKind => (CREDENTIAL_KINDS_STORED as readonly string[]).includes(k)),
+    createdAt: c.createdAt.toISOString(),
+    updatedAt: c.updatedAt.toISOString(),
+    lastTestedAt: iso(c.lastTestedAt),
+    lastTestResult: (TEST_RESULTS as readonly string[]).includes(c.lastTestResult ?? '') ? (c.lastTestResult as CredentialTestResult) : null,
+    lastUsedAt: iso(c.lastUsedAt),
+  };
+}
+
 function toApiTokenRecord(t: {
   id: string;
   userId: string;
@@ -348,6 +372,7 @@ function toConfigRecord(c: PrismaConfig): ServerConfigRecord {
     secretEnvKeys: parseStringList(c.secretEnvKeys),
     stopTimeoutSec: c.stopTimeoutSec ?? null,
     backupRetention: parseRetentionColumn(c.backupRetention),
+    registryCredentialId: c.registryCredentialId ?? null,
     type: c.type,
     createdAt: c.createdAt.toISOString(),
   };
@@ -864,6 +889,57 @@ export class PrismaRepository implements Repository {
     await this.client.apiToken.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
   }
 
+  // ── Stored logins (credentials.ts) ────────────────────────────────────────
+  async createCredential(input: CreateCredentialInput): Promise<CredentialRecord> {
+    const row = await this.client.credential.create({
+      data: { ...input, kinds: input.kinds.join(',') },
+    });
+    return toCredentialRecord(row);
+  }
+
+  async listCredentials(): Promise<CredentialRecord[]> {
+    const rows = await this.client.credential.findMany({ orderBy: { createdAt: 'asc' } });
+    return rows.map(toCredentialRecord);
+  }
+
+  async getCredential(id: string): Promise<CredentialRecord | null> {
+    const row = await this.client.credential.findUnique({ where: { id } });
+    return row ? toCredentialRecord(row) : null;
+  }
+
+  async updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null> {
+    const { lastTest, kinds, ...fields } = patch;
+    const data: Record<string, unknown> = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    if (kinds !== undefined) data.kinds = kinds.join(',');
+    if (Object.keys(data).length) data.updatedAt = new Date();
+    if (lastTest) Object.assign(data, { lastTestedAt: new Date(lastTest.at), lastTestResult: lastTest.result, lastTestMessage: lastTest.message });
+    const { count } = await this.client.credential.updateMany({ where: { id }, data });
+    return count ? this.getCredential(id) : null;
+  }
+
+  async deleteCredential(id: string): Promise<string[]> {
+    const detached = await this.listServersUsingCredential(id);
+    // One transaction: a login gone while a server still names it would be a pull that fails without saying why.
+    await this.client.$transaction([
+      this.client.serverConfig.updateMany({ where: { registryCredentialId: id }, data: { registryCredentialId: null } }),
+      this.client.credential.deleteMany({ where: { id } }),
+    ]);
+    return detached.map((s) => s.deploymentId);
+  }
+
+  async listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]> {
+    const rows = await this.client.deployment.findMany({
+      where: { serverConfig: { registryCredentialId: id } },
+      select: { id: true, serverConfig: { select: { name: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map((r) => ({ deploymentId: r.id, name: r.serverConfig.name }));
+  }
+
+  async touchCredential(id: string, at: string): Promise<void> {
+    await this.client.credential.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
+  }
+
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
   async setUserTotp(id: string, totp: { secret: string | null; enabledAt: string | null }): Promise<UserRecord | null> {
     try {
@@ -1008,6 +1084,7 @@ export class PrismaRepository implements Repository {
         persistPaths: JSON.stringify(input.persistPaths ?? []),
         secretEnvKeys: JSON.stringify(input.secretEnvKeys ?? []),
         stopTimeoutSec: input.stopTimeoutSec ?? null,
+        registryCredentialId: input.registryCredentialId ?? null,
         type: input.type ?? 'generic',
       },
     });
@@ -1109,6 +1186,7 @@ export class PrismaRepository implements Repository {
         ...(provided(patch.secretEnvKeys) ? { secretEnvKeys: JSON.stringify(patch.secretEnvKeys) } : {}),
         ...(provided(patch.stopTimeoutSec) ? { stopTimeoutSec: patch.stopTimeoutSec } : {}),
         ...(provided(patch.backupRetention) ? { backupRetention: JSON.stringify(patch.backupRetention) } : {}),
+        ...(provided(patch.registryCredentialId) ? { registryCredentialId: patch.registryCredentialId } : {}),
       },
     });
     return toConfigRecord(updated);
@@ -1503,6 +1581,7 @@ export class PrismaRepository implements Repository {
       secretEnvKeys: config.secretEnvKeys,
       stopTimeoutSec: config.stopTimeoutSec,
       backupRetention: config.backupRetention,
+      registryCredentialId: config.registryCredentialId,
       events: d.events.map((e) => ({
         id: e.id,
         deploymentId: e.deploymentId,

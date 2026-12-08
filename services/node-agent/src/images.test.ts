@@ -70,4 +70,15 @@ describe('image router', () => {
   it('needs an image', async () => {
     await request(app).get('/images/status').expect(400);
   });
+
+  it('asks a private registry with a login sent in the body, never the query (private registries)', async () => {
+    const seen: unknown[] = [];
+    const withAuth = express()
+      .use(express.json())
+      .use(createImageRouter({ imageFacts: async (image: string, _c?: string, auth?: unknown) => (seen.push(auth), { image, remoteDigest: A, localRepoDigests: [`x@${A}`], localImageId: 'i', containerImageId: null }) } as unknown as ContainerRuntime));
+    const auth = { username: 'bot', password: 'fake-token', serveraddress: 'ghcr.io' };
+    const res = await request(withAuth).post('/images/status').send({ image: 'ghcr.io/me/app:1', auth });
+    expect(res.body.status).toBe('current');
+    expect(seen).toEqual([auth]);
+  });
 });

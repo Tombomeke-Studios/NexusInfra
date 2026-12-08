@@ -56,7 +56,11 @@ export type PlatformPermission =
   /** Send webhooks to private addresses (the LAN, the panel's own network). */
   | 'notify.privateWebhooks'
   /** The provider's billing pages: plans, every account's credit (hosted). */
-  | 'billing.admin';
+  | 'billing.admin'
+  /** Add, test, change and remove the panel's private registry logins. */
+  | 'registries.manage'
+  /** Attach one of the panel's registry logins to a server, so its image is pulled with it. */
+  | 'registries.use';
 
 export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'servers.create',
@@ -79,6 +83,8 @@ export const PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
   'notify.nodeEvents',
   'notify.privateWebhooks',
   'billing.admin',
+  'registries.manage',
+  'registries.use',
 ];
 
 /** How the Roles editor groups the permissions. */
@@ -111,6 +117,8 @@ export const PERMISSION_INFO: Record<PlatformPermission, { group: PermissionGrou
   'notify.nodeEvents': { group: 'other', label: 'Be told when a node goes down' },
   'notify.privateWebhooks': { group: 'other', label: 'Send webhooks to private addresses' },
   'billing.admin': { group: 'other', label: 'Billing administration (hosted)' },
+  'registries.manage': { group: 'other', label: 'Add, test and remove private registry logins' },
+  'registries.use': { group: 'other', label: "Pull a server's image with a registry login" },
 };
 
 /** The roles every installation has. Owner and admin are locked; observer and user can be edited, never deleted. */
@@ -303,6 +311,7 @@ const ADMIN_SCOPED: ReadonlySet<PlatformPermission> = new Set<PlatformPermission
   'system.view',
   'databases.expose',
   'billing.admin',
+  'registries.manage',
 ]);
 
 export function needsAdminScope(permission: PlatformPermission): boolean {

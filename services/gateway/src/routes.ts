@@ -40,6 +40,8 @@ export function defaultRoutes(orchestrator: string): RouteRule[] {
     { prefix: '/nodes', target: orchestrator },
     // The cluster's reverse proxy at a glance (administrators; the orchestrator decides).
     { prefix: '/proxy', target: orchestrator },
+    // Private registry logins (administrators; the orchestrator decides).
+    { prefix: '/registries', target: orchestrator },
     { prefix: '/monitoring', target: orchestrator },
     { prefix: '/billing', target: orchestrator },
   ];

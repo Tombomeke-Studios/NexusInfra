@@ -94,6 +94,7 @@ import { ServerHistoryCard } from '../components/HistoryChart';
 import { EnvEditor } from '../components/EnvEditor';
 import { envRowProblems, rowsFromEnv, rowsToEnv, type EnvRow } from '../envFile';
 import { hasPermission } from '../platformAccess';
+import { RegistryLoginSelect, useRegistryLogins } from '../components/RegistryLoginSelect';
 
 // Server detail — ported from the redesign, and now backed end to end: header
 // actions, live stats, logs, terminal, files, databases, backups, schedules,
@@ -1704,6 +1705,9 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
   const outsideRange = useOutsideRangeOverride();
   const [name, setName] = useState(deployment.name);
   const [image, setImage] = useState(deployment.dockerImage);
+  const storedLogin = deployment.registryCredentialId ?? null;
+  const [loginId, setLoginId] = useState<string | null>(storedLogin);
+  const logins = useRegistryLogins();
   const [ports, setPorts] = useState(() => JSON.stringify(deployment.ports ?? {}, null, 2));
   const [autoRestart, setAutoRestart] = useState(Boolean(deployment.autoRestart));
   const [persist, setPersist] = useState(() => (deployment.persistPaths ?? []).join(', '));
@@ -1766,6 +1770,8 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
         // anyway, and offering them would suggest otherwise. The environment of
         // any other server is edited on the Startup tab, so it is not sent here.
         ...(egg ? { eggValues } : { dockerImage: image.trim() }),
+        // Sent only when changed: keeping a login needs no permission (R6).
+        ...(!egg && loginId !== storedLogin ? { registryCredentialId: loginId } : {}),
         // Only the first mapping has a control; the rest are carried through
         // untouched. Rewriting the map from that one field would silently drop
         // the others — Valheim publishes a second port for the Steam query, and
@@ -1845,6 +1851,7 @@ function ConfigEditor({ deployment, onSaved }: { deployment: DeploymentDetail; o
             <label className="field__label" htmlFor="cfg-image">Docker image</label>
             <input id="cfg-image" className="input mono" value={image} onChange={(e) => setImage(e.target.value)} />
           </div>
+          <RegistryLoginSelect logins={logins} image={image} value={loginId} onChange={setLoginId} id="cfg-login" />
           <div className="field">
             <label className="field__label" htmlFor="cfg-ports">Ports <span className="subtle" style={{ fontWeight: 400 }}>(host : container, as JSON)</span></label>
             <textarea id="cfg-ports" className="input mono" rows={3} value={ports} onChange={(e) => setPorts(e.target.value)} style={{ resize: 'vertical' }} />

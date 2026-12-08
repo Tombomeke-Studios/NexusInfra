@@ -413,6 +413,27 @@ else, and for an API token without the `admin` scope.
   the built-in `INTERNAL_API_TOKEN`, plaintext FinVault events) or a feature on that should not be
   (billing test tools). `variables` are **names**; no value is ever returned.
 
+### Private registry logins  *(`registries.manage` · community edition)*
+
+Panel-wide logins for private container registries, kept by administrators. **The password or token
+is write-only**: no answer ever contains it, only `hasSecret: true`. Off without a valid `SECRETS_KEY`
+(adding answers `503` with `code: "secrets_key_missing"`; the list says `available: false` and why). Not
+mounted in the hosted edition (`404`). Managing needs the `admin` scope on an API token.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /registries` | `registries.manage` or `registries.use` | `{ available, problem, items }`. Managers get each login whole (label, host, username, who added/changed it, last test and its result, last use) and `servers` — `{ deploymentId, name }` of every server that pulls with it; someone who may only attach logins gets `{ id, label, host }` |
+| `POST /registries` | `registries.manage` | `{ label?, host, username, secret }` → `201 { credential, test }`. The login is tested first (Registry v2 handshake from the orchestrator): a clear refusal is `400` and nothing is saved; a registry that cannot be reached is saved, and `test.result` is `unreachable` |
+| `PATCH /registries/:id` | `registries.manage` | Any of `label`, `host`, `username`, `secret` (blank keeps the stored one). A new host, username or secret is tested again, as on add |
+| `POST /registries/:id/test` | `registries.manage` | Tests the stored login and records the answer |
+| `DELETE /registries/:id` | `registries.manage` | `204`. Servers that pulled with it keep running; their attachment is cleared and each gets an activity line |
+| `GET /registries/:id/tags?image=` | `registries.use` | The image's tags on its registry, asked with this login: `{ reachable, unauthorized, tags, message? }` (`latest` first, at most 100). `400` when the login is for another registry than the image's |
+
+`host` is stored normalized: no scheme or path, lower case, and every Docker Hub name is `docker.io`.
+An image's registry follows Docker's rule: the first part of its name is a registry when it has a dot,
+a port or is `localhost`; otherwise it is Docker Hub. A login fits an image when the two hosts match.
+A login sealed with a key this installation no longer has answers `409` — type its secret again.
+
 ### `GET /eggs`
 
 The catalogue the panel builds its form from: for each egg, the image, ports, data path and the
@@ -681,9 +702,23 @@ two or more nodes it could describe a machine the server was never going to land
 ### `PATCH /deployments/:id`
 
 Change an existing server's configuration (#220). Body may carry any of `name`, `dockerImage`,
-`ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324); **an omitted field is left alone**, so a partial
+`ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324), `registryCredentialId`; **an omitted field is left alone**, so a partial
 edit never blanks the rest. Requires `server.edit` (server admin and up — an operator may run a
 server but not redefine it).
+
+**A private registry's login** (`registryCredentialId`, community edition): the id of a login from
+`GET /registries`, or `null` for none. Attaching or changing one needs the platform permission
+`registries.use` (`403` without), a valid `SECRETS_KEY` (`503`), and a login for the image's own
+registry (`400`). A new `dockerImage` while a login is attached is checked the same way. Keeping a
+login while editing anything else, or removing it, needs nothing more than `server.edit`. The change
+is written to the server's activity ("login changed"). On create, `POST /deployments` takes the
+same field with the same checks.
+
+A server with a login has its image pulled with it **before** each start — create, start, the
+automatic restart after a node comes back, and a move to another node — through the node agent's
+`POST /images/pull` ([architecture.md](architecture.md)), never in the start command, which travels over the broker. A pull that
+fails marks the server `failed` with the reason in its activity; an agent from before this feature
+answers that the node agent must be updated. A successful pull adds "pulled … with login …".
 
 `env` is checked on create and on edit: at most 200 variables; names are letters, digits, `_` and
 `.`, not starting with a digit (at most 128 characters); values are text (a number or boolean is taken
@@ -1052,8 +1087,8 @@ Proxied to the owning Node Agent's internal `GET /query?protocol=&port=` (host p
 
 | Method + path | Purpose |
 |---|---|
-| `GET /deployments/:id/image` | Ask the owning node whether the registry has a newer image for the server's tag. Needs `server.view`. |
-| `POST /deployments/:id/update` | Pull the tag afresh; a running server is **recreated** from the new image, a stopped one uses it on its next start. Needs `server.edit`. `202 { status: "updating", recreate }` |
+| `GET /deployments/:id/image` | Ask the owning node whether the registry has a newer image for the server's tag. Needs `server.view`. A server with a registry login asks with it (`POST /images/status` on the agent, the login in the body). |
+| `POST /deployments/:id/update` | Pull the tag afresh; a running server is **recreated** from the new image, a stopped one uses it on its next start. Needs `server.edit`. `202 { status: "updating", recreate }`. With a registry login the pull is done first, with the login, in the background; `server.update` then goes out with `prePulled: true`. A failed pull leaves the server unchanged and says so in its activity |
 
 `GET …/image` answers `{ image, status, remoteDigest, localDigest, checkedAt }`, where `status` is:
 

@@ -192,6 +192,26 @@ agent's import (a created-never-started container of the server's own image carr
 no helper image is needed), then the backup tars, then switches the record, then cleans the source.
 Start never moves a server by itself (#329) — it starts on the node that has the data.
 
+**Stored logins.** Logins the panel keeps for something outside it live in one store in the
+orchestrator's database — private container registries today; Git hosts and a DNS provider later share
+it, and one token may serve several purposes. They are panel-wide and kept by administrators; the
+password or token is sealed with `SECRETS_KEY` (see [security.md](security.md#stored-secrets-secrets_key))
+and never returned by the API. Each add or change is tested against the registry from the orchestrator
+first. The hosted edition does not offer them.
+
+**Pulling with a login.** A server may name one registry login (`registryCredentialId`, cleared when
+the login is removed). Commands on the broker are stored by it, so a login never rides in one. Before
+any start of such a server (create, start, the reconciler's restart, a move's target), the orchestrator
+opens the login in memory and asks the node agent over its internal HTTP API to pull the image with it:
+`POST /images/pull { image, auth, ifMissing }` answers `202` with a job (or `200` when `ifMissing`
+finds the image already there) and `GET /images/pull/:id` is asked every two seconds until it is done.
+The agent hands the login to Docker for that one pull and keeps nothing of it; jobs are forgotten ten
+minutes after they finish. Only then does `server.start` go out. An update pulls with the login first
+and sends `server.update` with `prePulled: true`, so the agent uses the image it has instead of pulling
+without the login. `POST /images/status { image, containerId, auth }` is the update check's version
+with a login. An agent too old to have these routes answers `404`, which the panel reports as "update
+the node agent".
+
 **Game status (#382).** A running container says nothing about whether anybody can join, so the panel
 asks the game itself, in the game's own protocol: Minecraft Java's Server List Ping (TCP), Bedrock's
 RakNet unconnected ping (UDP) and Steam's A2S_INFO (UDP, answering the challenge Valve added in 2020).

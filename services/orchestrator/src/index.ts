@@ -44,6 +44,9 @@ import { backfillPortAllocations } from './portAllocation.js';
 import { BackupPathMissingError, sweepRetention, takeBackup, type BackupDeps, type Snapshot } from './backups.js';
 import { fetchEntitlements } from './entitlements.js';
 import { createReconcileHandler } from './reconcile.js';
+import { secretsKeyProblem, secretsKeyState } from './secretBox.js';
+import { createEnsureImage } from './registryPull.js';
+import { createRegistryRouter, rewrapCredentials } from './registryRoutes.js';
 
 // ── Orchestrator ────────────────────────────────────────────────────────────
 // Turns deployment requests into running containers. It keeps a node registry
@@ -122,6 +125,24 @@ async function agentUrlFor(nodeId: string | null): Promise<string> {
   return resolveAgentUrl(node, NODE_AGENT_URL);
 }
 
+// Secrets the panel gives back later (secretBox.ts): registry logins, community
+// only. Without a valid SECRETS_KEY the feature is off and the System page says
+// why. After a rotation, logins still under SECRETS_KEY_PREVIOUS move to the new key.
+const registriesOn = !isHosted();
+const secrets = secretsKeyState(process.env);
+const secretBox = registriesOn && secrets.state === 'ok' ? secrets.box : null;
+if (registriesOn && secrets.state !== 'ok') console.warn(`[Orchestrator] ${secretsKeyProblem(secrets)}`);
+if (secrets.state === 'ok' && secrets.previousInvalid) console.warn('[Orchestrator] SECRETS_KEY_PREVIOUS is not a 32-byte key and is ignored');
+if (secretBox?.rotating) {
+  await rewrapCredentials(repo, secretBox).then(
+    ({ moved, unreadable }) => {
+      if (moved) console.log(`[Orchestrator] ${moved} registry login(s) sealed again with the new SECRETS_KEY; SECRETS_KEY_PREVIOUS can be removed`);
+      if (unreadable) console.warn(`[Orchestrator] ${unreadable} registry login(s) open with neither key and must be typed again`);
+    },
+    (err: unknown) => console.error('[Orchestrator] could not move registry logins to the new SECRETS_KEY:', err instanceof Error ? err.message : err)
+  );
+}
+
 const users = createUserService({ repo });
 const registry = createNodeRegistry(repo, liveNodes);
 // Resource history: node minutes written once a minute, samples older than
@@ -129,7 +150,8 @@ const registry = createNodeRegistry(repo, liveNodes);
 const history = createHistoryRecorder(repo);
 setInterval(() => void history.flushNodes().catch((err) => console.error('[Orchestrator] Writing node history failed:', err)), 60_000).unref();
 setInterval(() => void history.sweep().catch(() => undefined), 60 * 60 * 1000).unref();
-const reconcile = createReconcileHandler({ repo, publish: countedPublish });
+const ensureImage = createEnsureImage({ repo, box: secretBox, fetch: agentFetch });
+const reconcile = createReconcileHandler({ repo, publish: countedPublish, ensureImage, agentUrlFor });
 // The built-in reverse proxy (proxyRoutes.ts), community only for now: every
 // node's proxy is handed the cluster's routes on a change, when an agent
 // starts, when a routed server starts somewhere, and every few minutes, so a
@@ -194,7 +216,7 @@ const scheduleActions: ScheduleActions = {
     await repo.appendDeploymentEvent(detail.id, 'schedule-restart', 'restarted by schedule');
   },
   async update(deploymentId) {
-    const outcome = await requestImageUpdate({ repo, publish: countedPublish }, deploymentId, 'schedule');
+    const outcome = await requestImageUpdate({ repo, publish: countedPublish, ensureImage, agentUrlFor }, deploymentId, 'schedule');
     if (outcome.status >= 300) throw new Error(outcome.body.error ?? 'scheduled update failed');
   },
   async backup(deploymentId) {
@@ -275,9 +297,11 @@ app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
 app.use(catchAsync(createRoleRouter({ repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
-app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
+app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy, ensureImage, ...(registriesOn ? { registryBox: secretBox } : {}) })));
 // After the deployment router: its access guard answers for /deployments/:id first.
 if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync, hostPortsInUse: async (nodeId) => defaultHostPortsInUse(await agentUrlFor(nodeId)) })));
+// Private registry logins (registryRoutes.ts), community only.
+if (registriesOn) app.use(catchAsync(createRegistryRouter({ repo, box: secretBox, keyProblem: secrets.state === 'ok' ? null : secretsKeyProblem(secrets) })));
 // Authenticated billing proxy → Billing Bridge (hosted edition; injects the JWT user id).
 app.use(
   catchAsync(

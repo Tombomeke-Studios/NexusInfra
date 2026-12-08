@@ -109,6 +109,8 @@ if (-not $skipEnv) {
   $env_ = Set-Var $env_ 'ADMIN_PASSWORD' $adminPassword
   $env_ = Set-Var $env_ 'JWT_SECRET' (New-Secret)
   $env_ = Set-Var $env_ 'INTERNAL_API_TOKEN' (New-Secret)
+  # Encrypts stored registry logins (community). The hosted example has no such line, so nothing changes there.
+  $env_ = Set-Var $env_ 'SECRETS_KEY' (New-Secret)
   # The broker gets a user of its own (#410). RabbitMQ refuses guest from any
   # other machine, so with guest/guest no node agent elsewhere could connect.
   # The example lists both commented out, so they are appended, not replaced.

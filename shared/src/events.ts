@@ -35,8 +35,10 @@ export type NexusInfraEvent =
   // Pull the image afresh and, when `recreate`, replace the running container
   // with one from the new image (#239). The pull happens first, so a registry
   // that is down never takes a running server with it. Data survives the
-  // recreate because it lives in the server's volumes (#324).
-  | { type: 'server.update'; payload: ServerStartPayload & { recreate: boolean } }
+  // recreate because it lives in the server's volumes (#324). `prePulled`: the
+  // orchestrator already had the agent pull it with the server's registry login
+  // (over HTTP — a login never rides on the broker), so the agent uses that pull.
+  | { type: 'server.update'; payload: ServerStartPayload & { recreate: boolean; prePulled?: boolean } }
   | { type: 'server.stop'; payload: { deploymentId: string; nodeId: string; containerId: string } }
   // Force-terminate rather than ask: SIGKILL, for a container that will not stop
   // gracefully. Distinct from server.stop so the audit trail records which it was (#253).

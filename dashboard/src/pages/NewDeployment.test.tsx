@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NewDeployment } from './NewDeployment';
@@ -72,7 +72,7 @@ type Json = unknown;
 /** Answers the wizard's reads; anything else is the create, which answers 201. */
 function serve(
   fetchMock: ReturnType<typeof vi.fn>,
-  over: { nodes?: Json; placement?: string | null; eggs?: Json; apps?: Json; create?: () => Response; hub?: (url: string) => Json; tags?: Json } = {}
+  over: { nodes?: Json; placement?: string | null; eggs?: Json; apps?: Json; create?: () => Response; hub?: (url: string) => Json; tags?: Json; registries?: Json; registryTags?: Json } = {}
 ) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const path = String(url);
@@ -84,6 +84,8 @@ function serve(
     if (path.includes('/apps')) return json(over.apps ?? APPS);
     if (path.includes('/images/search')) return json(over.hub ? over.hub(path) : { reachable: true, results: [] });
     if (path.includes('/images/tags')) return json(over.tags ?? { reachable: true, tags: [] });
+    if (path.includes('/registries/') && path.includes('/tags')) return json(over.registryTags ?? { reachable: true, unauthorized: false, tags: [] });
+    if (path.endsWith('/registries')) return over.registries ? json(over.registries) : json({ error: 'forbidden' }, 403);
     return json({});
   });
 }
@@ -747,6 +749,64 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     await userEvent.click(within(form).getByRole('button', { name: 'Use this image' }));
     expect(screen.getByText('Your own image')).toBeInTheDocument();
     expect(document.querySelector('.wz-line .mono')).toHaveTextContent('myregistry.lan:5000/team/app:1.4');
+  });
+
+  it('offers the login for a private registry, picks the only one, lists its tags and sends it', async () => {
+    serve(fetchMock, {
+      registries: { available: true, problem: null, items: [{ id: 'r1', label: 'GHCR', host: 'ghcr.io' }, { id: 'r2', label: 'LAN', host: 'registry.lan' }] },
+      registryTags: { reachable: true, unauthorized: false, tags: ['latest', '2.0'] },
+    });
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'me/app');
+    const login = await within(form).findByLabelText('Registry login');
+    expect(login).toHaveValue('r1');
+    expect(within(login).queryByText('LAN')).not.toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/registries/r1/tags?image=ghcr.io%2Fme%2Fapp'))).toBe(true));
+    expect(await within(form).findByTestId('registry-tags')).toBeInTheDocument();
+    await userEvent.click(within(form).getByRole('button', { name: 'Use this image' }));
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'priv');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({ dockerImage: 'ghcr.io/me/app:latest', registryCredentialId: 'r1' });
+  });
+
+  it('offers the login for a private image typed in the search too, and points to the System page when none fits', async () => {
+    serve(fetchMock, {
+      registries: { available: true, problem: null, items: [{ id: 'r1', label: 'GHCR', host: 'ghcr.io' }] },
+    });
+    renderForm();
+    await next();
+    await pickOwnImage('quay.io/me/app');
+    expect(screen.queryByLabelText('Registry login')).not.toBeInTheDocument();
+    expect(screen.getByText(/A private image on quay.io\? Its login is added on the System page/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await userEvent.clear(screen.getByLabelText('Search apps or type an image'));
+    await userEvent.type(screen.getByLabelText('Search apps or type an image'), 'ghcr.io/me/app');
+    await userEvent.click(screen.getByRole('button', { name: 'use “ghcr.io/me/app” as the image' }));
+    expect(await screen.findByLabelText('Registry login')).toHaveValue('r1');
+    expect(screen.queryByText(/Its login is added on the System page/)).not.toBeInTheDocument();
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'priv');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({ dockerImage: 'ghcr.io/me/app', registryCredentialId: 'r1' });
+  });
+
+  it('shows no login field to someone who may not attach logins', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'me/app');
+    expect(within(form).queryByLabelText('Registry login')).not.toBeInTheDocument();
   });
 
   it('never puts a form inside the wizard\'s form', async () => {

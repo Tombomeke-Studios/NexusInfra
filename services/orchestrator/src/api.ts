@@ -38,7 +38,11 @@ import { committedRamMb } from './capacity.js';
 import { createQueryCache, emptyQuery, fromAgentAnswer, queryTargetFor, type QueryProtocol, type QueryTarget } from './playerQuery.js';
 import type { DatabaseEngine, DeploymentDetail, NodeRecord, Repository, ServerConfigRecord, UpdateServerConfigInput } from './types.js';
 import type { ResourceLimits } from 'shared';
-import { canOnPlatform } from './platform.js';
+import { canOnPlatform, holdsPlatformPermission } from './platform.js';
+import { credentialFits } from './credentials.js';
+import { openCredentialSecret } from './registryRoutes.js';
+import { createEnsureImage, RegistryPullError, type EnsureImage } from './registryPull.js';
+import type { SecretBox } from './secretBox.js';
 
 const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
 
@@ -181,7 +185,14 @@ export type PurgeDeploymentDataFn = (agentUrl: string, deploymentId: string) => 
 export type { MigrationTransport };
 
 /** Ask the owning node whether a newer image exists for a server's tag (#239). */
-export type ImageStatusFn = (req: { agentUrl: string; image: string; containerId: string | null }) => Promise<Record<string, unknown>>;
+export type ImageStatusFn = (req: { agentUrl: string; image: string; containerId: string | null; auth?: RegistryAuth }) => Promise<Record<string, unknown>>;
+
+/** A registry login as the agent takes it (dockerode's authconfig). */
+export interface RegistryAuth {
+  username: string;
+  password: string;
+  serveraddress: string;
+}
 
 /**
  * Disk used on a node (#347): one server's (`deploymentId`) or all of them. The
@@ -267,6 +278,13 @@ export interface ApiDeps {
   runMigration?: (run: () => Promise<void>) => void;
   /** The agent links up right now (#416); the process's own registry by default. */
   links?: LinkRegistry;
+  /**
+   * Private registry logins: the secret box (null when SECRETS_KEY is missing).
+   * Left out (hosted), a server cannot have a login attached.
+   */
+  registryBox?: SecretBox | null;
+  /** Pulls a server's image with its login before a start (registryPull.ts); injected in tests. */
+  ensureImage?: EnsureImage;
 }
 
 // Default quota check: in the community edition everything is allowed (no
@@ -328,7 +346,15 @@ const defaultPurgeDeploymentData: PurgeDeploymentDataFn = async (agentUrl, deplo
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `the node refused (${r.status})`);
 };
 
-const defaultImageStatus: ImageStatusFn = async ({ agentUrl, image, containerId }) => {
+const defaultImageStatus: ImageStatusFn = async ({ agentUrl, image, containerId, auth }) => {
+  if (auth) {
+    // With a login: in the body, never in a URL. An agent from before logins
+    // answers 404, and is asked the old way — "unknown" rather than an error.
+    const r = await agentFetch(`${agentUrl}/images/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image, containerId, auth }) });
+    const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (r.ok) return body;
+    if (r.status !== 404) throw new Error(typeof body.error === 'string' ? body.error : `the node refused (${r.status})`);
+  }
   const query = new URLSearchParams({ image, ...(containerId ? { containerId } : {}) });
   const r = await agentFetch(`${agentUrl}/images/status?${query}`);
   const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -465,6 +491,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   const gameQueryCache = createQueryCache({ ttlMs: deps.gameQueryTtlMs });
   const migrationTransport = deps.migrationTransport ?? defaultMigrationTransport;
   const links = deps.links ?? agentLinks;
+  const ensureImage = deps.ensureImage ?? createEnsureImage({ repo, box: deps.registryBox ?? null, fetch: agentFetch });
   const runMigration =
     deps.runMigration ??
     ((run: () => Promise<void>) => {
@@ -478,6 +505,44 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   const emit = (routingKey: string, event: NexusInfraEvent) =>
     publish(routingKey, buildEnvelope('orchestrator', event));
+
+  /**
+   * Why `credentialId` may not be attached to a server pulling `image`, or null.
+   * Attaching or changing a login needs `registries.use`; keeping one does not (R6).
+   */
+  const registryLoginProblem = async (req: Request, credentialId: unknown, image: string): Promise<{ status: number; error: string } | null> => {
+    if (deps.registryBox === undefined) return { status: 400, error: 'this panel does not offer registry logins' };
+    if (typeof credentialId !== 'string' || !credentialId) return { status: 400, error: 'registryCredentialId must be a login id or null' };
+    if (!holdsPlatformPermission(principalOf(req), 'registries.use')) return { status: 403, error: 'your account may not attach registry logins' };
+    if (!deps.registryBox) return { status: 503, error: 'SECRETS_KEY is not set, so the panel cannot use registry logins' };
+    const credential = await repo.getCredential(credentialId);
+    if (!credential) return { status: 400, error: 'no such registry login' };
+    if (!credentialFits(credential, image)) return { status: 400, error: `the login ${credential.label} is for ${credential.host}, not for this image's registry` };
+    return null;
+  };
+
+  /** A server's login, opened for one call to its agent; undefined when it has none or it cannot be opened. */
+  const registryAuthFor = async (credentialId: string | null | undefined): Promise<RegistryAuth | undefined> => {
+    if (!credentialId || !deps.registryBox) return undefined;
+    const credential = await repo.getCredential(credentialId);
+    const password = credential ? openCredentialSecret(deps.registryBox, credential) : null;
+    return credential && password !== null ? { username: credential.username, password, serveraddress: credential.host } : undefined;
+  };
+
+  /** Pull a server's image with its login before it starts; on failure, the server is marked failed with the reason. */
+  const pullBeforeStart = async (deploymentId: string, nodeId: string, config: Pick<ServerConfigRecord, 'dockerImage' | 'registryCredentialId'>): Promise<boolean> => {
+    if (!config.registryCredentialId) return true;
+    try {
+      await ensureImage({ agentUrl: await agentUrlFor(nodeId), deploymentId, image: config.dockerImage, registryCredentialId: config.registryCredentialId });
+      return true;
+    } catch (err) {
+      const reason = err instanceof RegistryPullError ? err.message : 'the image could not be pulled';
+      if (!(err instanceof RegistryPullError)) console.error('[orchestrator] pulling with a registry login crashed:', err);
+      await repo.appendDeploymentEvent(deploymentId, 'failed', `could not pull its image: ${reason}`);
+      await repo.updateDeploymentStatus(deploymentId, { status: 'failed' });
+      return false;
+    }
+  };
 
   // The databases an account has across all of its servers, for its plan's quota.
   const databaseCountOf = async (userId: string): Promise<number> => {
@@ -528,7 +593,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
   router.post('/deployments', requirePlatformPermission('servers.create'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database, allowPortsOutsideRange } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database, allowPortsOutsideRange, registryCredentialId } = req.body ?? {};
     const override = portRangeOverride(req, allowPortsOutsideRange);
     if ('error' in override) return res.status(override.status).json({ error: override.error });
     if (typeof name !== 'string' || !name) {
@@ -730,6 +795,13 @@ export function createApiRouter(deps: ApiDeps): Router {
     if (!portPlan.ok) return res.status(portPlan.status).json(portRefusal(portPlan));
     spec.ports = portPlan.ports;
 
+    // A private registry's login to pull the image with: the image is final here.
+    const loginId = registryCredentialId === undefined || registryCredentialId === null || registryCredentialId === '' ? null : registryCredentialId;
+    if (loginId !== null) {
+      const problem = await registryLoginProblem(req, loginId, spec.dockerImage);
+      if (problem) return res.status(problem.status).json({ error: problem.error });
+    }
+
     const config = await repo.createServerConfig({
       userId,
       name,
@@ -743,6 +815,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       resourceLimits: limits,
       autoRestart: Boolean(autoRestart),
       type: spec.type,
+      registryCredentialId: loginId as string | null,
     });
     const deployment = await repo.createDeployment(config.id, node.id);
     const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external, { allowOutsideRange: override.allow });
@@ -757,25 +830,31 @@ export function createApiRouter(deps: ApiDeps): Router {
     await emit('infra.deployment.created', { type: 'deployment.created', payload: { deploymentId: deployment.id, userId: config.userId, resourceLimits: config.resourceLimits } });
     const start = () => emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, deployment.id, node.id) });
 
-    if (databaseEngine && databaseCreds) {
+    if ((databaseEngine && databaseCreds) || config.registryCredentialId) {
       // The database first: the server joins its network when it starts (#490),
       // and an app that finds no database on its first start may set itself up
       // without one. The variables already name it, so nothing is stored twice.
+      // Then a private image is pulled with its login, which a start command
+      // must never carry.
       const engine = databaseEngine;
       const creds = databaseCreds;
       const placedOn = node.id;
       runBeforeStart(async () => {
-        try {
-          const made = await provisionDatabase({ agentUrl: await agentUrlFor(placedOn), engine, ...creds, deploymentId: deployment.id, expose: false });
-          await repo.createDatabase({ deploymentId: deployment.id, engine, ...creds, host: made.host, port: made.port, lanHost: null, lanPort: null, containerId: made.containerId });
-          await repo.appendDeploymentEvent(deployment.id, 'database', `${engine} database ${creds.name} ready`);
-        } catch (err) {
-          const reason = err instanceof Error ? err.message : 'database provisioning failed';
-          await repo.appendDeploymentEvent(deployment.id, 'failed', `its database could not be made: ${reason}`);
-          await repo.updateDeploymentStatus(deployment.id, { status: 'failed' });
-          return;
+        if (engine && creds) {
+          try {
+            const made = await provisionDatabase({ agentUrl: await agentUrlFor(placedOn), engine, ...creds, deploymentId: deployment.id, expose: false });
+            await repo.createDatabase({ deploymentId: deployment.id, engine, ...creds, host: made.host, port: made.port, lanHost: null, lanPort: null, containerId: made.containerId });
+            await repo.appendDeploymentEvent(deployment.id, 'database', `${engine} database ${creds.name} ready`);
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : 'database provisioning failed';
+            await repo.appendDeploymentEvent(deployment.id, 'failed', `its database could not be made: ${reason}`);
+            await repo.updateDeploymentStatus(deployment.id, { status: 'failed' });
+            return;
+          }
         }
-        // Gone while the database was being made: nothing to start.
+        // Gone while the database was being made or the image pulled: nothing to start.
+        if (!(await repo.getDeployment(deployment.id))) return;
+        if (!(await pullBeforeStart(deployment.id, placedOn, config))) return;
         if (await repo.getDeployment(deployment.id)) await start();
       });
     } else {
@@ -866,7 +945,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // silently restarted someone's server would be a worse surprise than one that
   // waits; the panel says the change lands on the next start.
   router.patch('/deployments/:id', requirePermission('server.edit'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths, allowPortsOutsideRange } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths, allowPortsOutsideRange, registryCredentialId } = req.body ?? {};
     const patch: UpdateServerConfigInput = {};
     const override = portRangeOverride(req, allowPortsOutsideRange);
     if ('error' in override) return res.status(override.status).json({ error: override.error });
@@ -982,6 +1061,26 @@ export function createApiRouter(deps: ApiDeps): Router {
 
     // New ports are claimed on the server's node before they are stored (#233),
     // so a config can never name a port that another server there holds.
+    // The registry login (R2, R6): attaching or changing one needs `registries.use`,
+    // and so does a new image while one is attached — the login must fit it.
+    // Removing one, or keeping it while editing anything else, does not.
+    let loginLine: string | null = null;
+    const nextImage = patch.dockerImage ?? existing.dockerImage;
+    if (registryCredentialId !== undefined && (registryCredentialId ?? null) !== (existing.registryCredentialId ?? null)) {
+      if (registryCredentialId === null || registryCredentialId === '') {
+        patch.registryCredentialId = null;
+        loginLine = 'login changed: this server now pulls without a registry login';
+      } else {
+        const problem = await registryLoginProblem(req, registryCredentialId, nextImage);
+        if (problem) return res.status(problem.status).json({ error: problem.error });
+        patch.registryCredentialId = registryCredentialId as string;
+        loginLine = `login changed: pulls with ${(await repo.getCredential(registryCredentialId as string))!.label}`;
+      }
+    } else if (patch.dockerImage && patch.dockerImage !== existing.dockerImage && existing.registryCredentialId) {
+      const problem = await registryLoginProblem(req, existing.registryCredentialId, nextImage);
+      if (problem) return res.status(problem.status).json({ error: `${problem.error} — choose another login or none` });
+    }
+
     if (patch.ports && node) {
       const allocated = await allocatePorts(repo, req.params.id, node, patch.ports, await externalPortsOn(node.id), { allowOutsideRange: override.allow });
       if (!allocated.ok) return res.status(allocated.status).json(portRefusal(allocated));
@@ -1008,6 +1107,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     // Which variables, by name — a value never goes into the activity log.
     const envLine = patch.env ? envChangeSummary(envChanges(existing.env, patch.env)) : null;
     if (envLine) await repo.appendDeploymentEvent(req.params.id, 'env-updated', envLine);
+    if (loginLine) await repo.appendDeploymentEvent(req.params.id, 'registry-login', loginLine);
     const detail = await repo.getDeployment(req.params.id);
     return res.json({ ...(detail && withEnvFor(detail, true)), role: accessOf(req).role });
   });
@@ -1121,7 +1221,17 @@ export function createApiRouter(deps: ApiDeps): Router {
         suspendedReason: null,
       });
       await repo.appendDeploymentEvent(detail.id, 'start-requested', home ? `starting on node ${node.id}` : `placed on node ${node.id}`);
-      await emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, detail.id, node.id) });
+      const command = startCommandFor(config, detail.id, node.id);
+      if (config.registryCredentialId) {
+        // A private image is pulled with its login first, in the background: a
+        // large image outlasts a proxy's patience. A failure marks the server failed.
+        const placedOn = node.id;
+        runBeforeStart(async () => {
+          if (await pullBeforeStart(detail.id, placedOn, config)) await emit(KEY_START, { type: 'server.start', payload: command });
+        });
+      } else {
+        await emit(KEY_START, { type: 'server.start', payload: command });
+      }
       return { status: 202, body: { status: 'starting', deploymentId: detail.id } };
     },
 
@@ -1260,6 +1370,8 @@ export function createApiRouter(deps: ApiDeps): Router {
         agentUrl: await agentUrlFor(deployment.nodeId),
         image: deployment.dockerImage,
         containerId: isRunning(deployment) ? deployment.containerId : null,
+        // A private image's registry is asked with the server's login.
+        auth: await registryAuthFor(deployment.registryCredentialId),
       });
       return res.json(status);
     } catch (err) {
@@ -1272,7 +1384,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // server admin's call rather than an operator's.
   router.post('/deployments/:id/update', requirePermission('server.edit'), async (req: Request, res: Response) => {
     if (isMigrating(req.params.id)) return res.status(409).json({ error: 'this server is being moved to another node' });
-    const outcome = await requestImageUpdate({ repo, publish }, req.params.id, 'user');
+    const outcome = await requestImageUpdate({ repo, publish, ensureImage, agentUrlFor, runInBackground: runBeforeStart }, req.params.id, 'user');
     return res.status(outcome.status).json(outcome.body);
   });
 
@@ -1286,7 +1398,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     const override = portRangeOverride(req, req.body?.allowPortsOutsideRange);
     if ('error' in override) return res.status(override.status).json({ error: override.error });
     const me = await repo.getUser(principalOf(req).id);
-    const plan = await planMigration({ repo, transport: migrationTransport, agentUrlFor }, req.params.id, nodeId, Date.now(), {
+    const plan = await planMigration({ repo, transport: migrationTransport, agentUrlFor, ensureImage }, req.params.id, nodeId, Date.now(), {
       allowOutsideRange: override.allow,
       allowedBy: me?.displayName || me?.email || principalOf(req).id,
     });

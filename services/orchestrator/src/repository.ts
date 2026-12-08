@@ -17,6 +17,9 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   RegisterNodeInput,
   SessionRecord,
   ApiTokenRecord,
+  CredentialRecord,
+  CreateCredentialInput,
+  UpdateCredentialInput,
   CreateApiTokenInput,
   CreateRememberedDeviceInput,
   RememberedDeviceRecord,
@@ -491,6 +494,69 @@ export class InMemoryRepository implements Repository {
     if (token) this.apiTokens.set(id, { ...token, lastUsedAt: at });
   }
 
+  // ── Stored logins (credentials.ts) ────────────────────────────────────────
+  private credentials = new Map<string, CredentialRecord>();
+
+  async createCredential(input: CreateCredentialInput): Promise<CredentialRecord> {
+    const now = new Date().toISOString();
+    const row: CredentialRecord = {
+      ...input,
+      kinds: [...input.kinds],
+      updatedBy: null,
+      createdAt: now,
+      updatedAt: now,
+      lastTestedAt: null,
+      lastTestResult: null,
+      lastTestMessage: null,
+      lastUsedAt: null,
+    };
+    this.credentials.set(row.id, row);
+    return { ...row };
+  }
+
+  async listCredentials(): Promise<CredentialRecord[]> {
+    return [...this.credentials.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((c) => ({ ...c }));
+  }
+
+  async getCredential(id: string): Promise<CredentialRecord | null> {
+    const row = this.credentials.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null> {
+    const row = this.credentials.get(id);
+    if (!row) return null;
+    const { lastTest, ...fields } = patch;
+    const changed = Object.values(fields).some((v) => v !== undefined);
+    const next: CredentialRecord = {
+      ...row,
+      ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
+      ...(changed ? { updatedAt: new Date().toISOString() } : {}),
+      ...(lastTest ? { lastTestedAt: lastTest.at, lastTestResult: lastTest.result, lastTestMessage: lastTest.message } : {}),
+    };
+    this.credentials.set(id, next);
+    return { ...next };
+  }
+
+  async deleteCredential(id: string): Promise<string[]> {
+    const detached = await this.listServersUsingCredential(id);
+    for (const config of this.configs.values()) if (config.registryCredentialId === id) this.configs.set(config.id, { ...config, registryCredentialId: null });
+    this.credentials.delete(id);
+    return detached.map((s) => s.deploymentId);
+  }
+
+  async listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]> {
+    return [...this.deployments.values()]
+      .map((d) => ({ d, config: this.configs.get(d.serverConfigId) }))
+      .filter(({ config }) => config?.registryCredentialId === id)
+      .map(({ d, config }) => ({ deploymentId: d.id, name: config!.name }));
+  }
+
+  async touchCredential(id: string, at: string): Promise<void> {
+    const row = this.credentials.get(id);
+    if (row) this.credentials.set(id, { ...row, lastUsedAt: at });
+  }
+
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
   private recoveryCodes = new Map<string, { userId: string; codeHash: string }>();
 
@@ -632,6 +698,7 @@ export class InMemoryRepository implements Repository {
       secretEnvKeys: input.secretEnvKeys ?? [],
       stopTimeoutSec: input.stopTimeoutSec ?? null,
       backupRetention: {},
+      registryCredentialId: input.registryCredentialId ?? null,
       type: input.type ?? 'generic',
       createdAt: new Date().toISOString(),
     };
@@ -724,6 +791,7 @@ export class InMemoryRepository implements Repository {
       secretEnvKeys: config.secretEnvKeys ?? [],
       stopTimeoutSec: config.stopTimeoutSec ?? null,
       backupRetention: config.backupRetention ?? {},
+      registryCredentialId: config.registryCredentialId ?? null,
     };
   }
 
@@ -761,6 +829,7 @@ export class InMemoryRepository implements Repository {
       secretEnvKeys: patch.secretEnvKeys ?? config.secretEnvKeys,
       stopTimeoutSec: patch.stopTimeoutSec === undefined ? config.stopTimeoutSec : patch.stopTimeoutSec,
       backupRetention: patch.backupRetention ?? config.backupRetention,
+      registryCredentialId: patch.registryCredentialId === undefined ? (config.registryCredentialId ?? null) : patch.registryCredentialId,
     };
     this.configs.set(config.id, next);
     return next;

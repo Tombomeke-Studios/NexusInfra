@@ -44,6 +44,21 @@ describe('platform permissions', () => {
     expect(accountActionProblem({ actor: admin, target: { id: 'u', platformRole: 'user' }, action: 'role', newRole: 'observer', ownerCount: 1 })).toBeNull();
   });
 
+  it('lets only an owner or admin keep and use registry logins; managing them needs the admin scope', () => {
+    for (const role of ['owner', 'admin']) {
+      expect(canOnPlatform(role, 'registries.manage')).toBe(true);
+      expect(canOnPlatform(role, 'registries.use')).toBe(true);
+    }
+    for (const role of ['user', 'observer']) {
+      expect(canOnPlatform(role, 'registries.manage')).toBe(false);
+      expect(canOnPlatform(role, 'registries.use')).toBe(false);
+    }
+    const deployToken = { platformRole: 'admin', scopes: ['write' as const] };
+    expect(holdsPlatformPermission(deployToken, 'registries.manage')).toBe(false);
+    // Attaching a login is server work: a deploy token may.
+    expect(holdsPlatformPermission(deployToken, 'registries.use')).toBe(true);
+  });
+
   it('gives an unknown or missing role nothing', () => {
     expect(platformPermissionsOf('superuser')).toEqual([]);
     expect(canOnPlatform(null, 'servers.create')).toBe(false);
@@ -68,7 +83,7 @@ describe('platform permissions', () => {
 
   it('gates every node, proxy, account, system and billing permission behind the admin scope', () => {
     for (const p of PLATFORM_PERMISSIONS) {
-      const panel = /^(nodes|proxy|accounts|roles|system|billing)\./.test(p) || p === 'databases.expose';
+      const panel = /^(nodes|proxy|accounts|roles|system|billing)\./.test(p) || p === 'databases.expose' || p === 'registries.manage';
       expect(needsAdminScope(p)).toBe(panel);
     }
   });

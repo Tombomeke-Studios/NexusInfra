@@ -1,6 +1,7 @@
 import { buildEnvelope, readPayload, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { startCommandFor } from './startCommand.js';
 import type { DeploymentView, Repository } from './types.js';
+import type { EnsureImage } from './registryPull.js';
 
 // Reconciling what a node actually runs with what we think it runs (#244).
 //
@@ -99,6 +100,9 @@ export type PublishFn = (routingKey: string, envelope: EventEnvelope) => Promise
 export interface ReconcileDeps {
   repo: Repository;
   publish: PublishFn;
+  /** Pulls a private image with the server's login before the start (registryPull.ts). */
+  ensureImage?: EnsureImage;
+  agentUrlFor?: (nodeId: string) => Promise<string>;
 }
 
 const KEY_START = 'infra.server.start';
@@ -139,6 +143,17 @@ export function createReconcileHandler(deps: ReconcileDeps) {
           if (!config) break;
           await repo.updateDeploymentStatus(action.deploymentId, { status: 'pending', containerId: null });
           await repo.appendDeploymentEvent(action.deploymentId, 'reconciled-restart', action.reason);
+          // A private image may have gone with the node (a new machine, a pruned
+          // cache): pull it with its login first, as every start does.
+          if (config.registryCredentialId && deps.ensureImage && deps.agentUrlFor) {
+            try {
+              await deps.ensureImage({ agentUrl: await deps.agentUrlFor(inventory.nodeId), deploymentId: action.deploymentId, image: config.dockerImage, registryCredentialId: config.registryCredentialId });
+            } catch (err) {
+              await repo.updateDeploymentStatus(action.deploymentId, { status: 'failed' });
+              await repo.appendDeploymentEvent(action.deploymentId, 'failed', `could not pull its image: ${err instanceof Error ? err.message : String(err)}`);
+              break;
+            }
+          }
           await emit(KEY_START, {
             type: 'server.start',
             // The shared builder (#324): this used to be a hand-written copy that

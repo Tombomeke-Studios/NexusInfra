@@ -180,6 +180,8 @@ export interface ServerConfigRecord {
   stopTimeoutSec: number | null;
   /** How many backups to keep and for how long (#232); empty keeps all. */
   backupRetention: BackupRetention;
+  /** The panel's registry login this server's image is pulled with; null for a public image. */
+  registryCredentialId: string | null;
   type: string;
   createdAt: string;
 }
@@ -458,6 +460,8 @@ export interface DeploymentDetail extends DeploymentView {
   secretEnvKeys: string[];
   stopTimeoutSec: number | null;
   backupRetention: BackupRetention;
+  /** The registry login the image is pulled with (registry logins); null for none. */
+  registryCredentialId: string | null;
 }
 
 export interface UpsertNodeInput {
@@ -491,6 +495,7 @@ export interface CreateServerConfigInput {
   persistPaths?: string[];
   secretEnvKeys?: string[];
   stopTimeoutSec?: number | null;
+  registryCredentialId?: string | null;
   type?: string;
 }
 
@@ -541,6 +546,8 @@ export interface UpdateServerConfigInput {
   secretEnvKeys?: string[];
   stopTimeoutSec?: number | null;
   backupRetention?: BackupRetention;
+  /** Attach a registry login, or with null detach it. */
+  registryCredentialId?: string | null;
 }
 
 /** One signed-in session (#227). A token names one; deleting it ends that login. */
@@ -596,6 +603,56 @@ export interface CreateRememberedDeviceInput {
   secretHash: string;
   label?: string | null;
   expiresAt: string;
+}
+
+/** What a stored login is for (credentials.ts). A set: one token may serve several. */
+export type CredentialKind = 'registry' | 'git' | 'dns';
+
+/** How the last test of a login went (registryAuth.ts). */
+export type CredentialTestResult = 'ok' | 'unauthorized' | 'unreachable';
+
+/**
+ * A login the panel holds for something outside it — a private registry today.
+ * `secret` is sealed (secretBox.ts) and never leaves the orchestrator: every
+ * answer goes through `publicCredential`.
+ */
+export interface CredentialRecord {
+  id: string;
+  label: string;
+  kinds: CredentialKind[];
+  /** Normalized registry host (and port); Docker Hub is `docker.io`. */
+  host: string;
+  username: string;
+  secret: string;
+  createdBy: string;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastTestedAt: string | null;
+  lastTestResult: CredentialTestResult | null;
+  lastTestMessage: string | null;
+  lastUsedAt: string | null;
+}
+
+export interface CreateCredentialInput {
+  /** Chosen by the caller: the sealed secret is bound to it. */
+  id: string;
+  label: string;
+  kinds: CredentialKind[];
+  host: string;
+  username: string;
+  secret: string;
+  createdBy: string;
+}
+
+export interface UpdateCredentialInput {
+  label?: string;
+  kinds?: CredentialKind[];
+  host?: string;
+  username?: string;
+  secret?: string;
+  updatedBy?: string;
+  lastTest?: { at: string; result: CredentialTestResult; message: string | null };
 }
 
 export interface CreateApiTokenInput {
@@ -746,6 +803,23 @@ export interface Repository {
   /** Forget every device of an account — the code is asked again everywhere. */
   deleteRememberedDevicesForUser(userId: string): Promise<void>;
   touchRememberedDevice(id: string, at: string): Promise<void>;
+
+  // ── Stored logins (credentials.ts) — panel-wide, kept by administrators ────
+  createCredential(input: CreateCredentialInput): Promise<CredentialRecord>;
+  /** Every login, oldest first. */
+  listCredentials(): Promise<CredentialRecord[]>;
+  getCredential(id: string): Promise<CredentialRecord | null>;
+  /** Changes what is given; `updatedAt` moves on every change except a test result alone. */
+  updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null>;
+  /**
+   * Remove a login and detach it from every server that pulls with it, in one
+   * go. Returns those servers' deployment ids, so each can say so in its activity.
+   */
+  deleteCredential(id: string): Promise<string[]>;
+  /** The servers that pull with a login: deployment id and name. */
+  listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]>;
+  /** Record that a login was just used to pull. */
+  touchCredential(id: string, at: string): Promise<void>;
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
   /** Store (or clear) a TOTP secret and whether it has been confirmed. */
