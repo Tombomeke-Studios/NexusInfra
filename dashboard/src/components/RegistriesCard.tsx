@@ -190,14 +190,15 @@ function AddLogin({ onDone, onAdded }: { onDone: () => void; onAdded: () => Prom
         <input className="input" style={{ flex: '1 1 120px' }} aria-label="Label (optional)" placeholder="Label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
       </div>
       {error && <p role="alert" className="alert alert--error" style={{ margin: '8px 0 0' }}>{error}</p>}
-      <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
-        <button className="btn btn--primary btn--sm" type="submit" disabled={busy}>
+      {/* Wraps: on a phone the hint goes under the buttons instead of squeezing them. */}
+      <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button className="btn btn--primary btn--sm" style={{ flex: 'none' }} type="submit" disabled={busy}>
           {busy ? 'Testing…' : 'Test and save'}
         </button>
-        <button className="btn btn--ghost btn--sm" type="button" onClick={onDone} disabled={busy}>
+        <button className="btn btn--ghost btn--sm" style={{ flex: 'none' }} type="button" onClick={onDone} disabled={busy}>
           Cancel
         </button>
-        <span className="subtle" style={{ fontSize: '.8rem' }}>Tested against the registry first; a refused login is not saved.</span>
+        <span className="subtle" style={{ fontSize: '.8rem', flex: '1 1 220px' }}>Tested against the registry first; a refused login is not saved.</span>
       </div>
     </form>
   );
