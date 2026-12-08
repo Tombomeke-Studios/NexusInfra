@@ -35,6 +35,8 @@ import { BILLING_INCLUDED } from '../buildEdition';
 import { useEdition } from '../edition';
 import { WizardFrame } from '../components/wizard/WizardFrame';
 import { ImagePicker } from '../components/wizard/ImagePicker';
+import { RegistryLoginSelect, useRegistryLogins } from '../components/RegistryLoginSelect';
+import { DOCKER_HUB, loginsFor, registryHostOf } from '../registryLogins';
 import { AppLogo } from '../components/wizard/AppLogo';
 import { HardwarePreview } from '../components/wizard/HardwarePreview';
 import { SiteFilesField } from '../components/SiteUpload';
@@ -120,6 +122,8 @@ export function NewDeployment() {
   const [customImage, setCustomImage] = useState('');
   // The private registry login an image from "Add another image" is pulled with.
   const [customLoginId, setCustomLoginId] = useState<string | null>(null);
+  // The registry logins this account may attach (null: none, or not allowed); offered for an image typed in the search too.
+  const registryLogins = useRegistryLogins();
   // An image found on Docker Hub: its name and, once asked, the tags to offer
   // (null while asking; empty when Docker Hub did not answer, so it is typed).
   const [hubImage, setHubImage] = useState<{ name: string; tags: string[] | null } | null>(null);
@@ -650,6 +654,14 @@ export function NewDeployment() {
             </span>
           </label>
         )}
+        {customImageChosen && !hubImage && (
+          <>
+            <RegistryLoginSelect logins={registryLogins} image={customImage} value={customLoginId} onChange={setCustomLoginId} id="wz-image-login" />
+            {registryLogins && registryHostOf(customImage) !== DOCKER_HUB && loginsFor(registryLogins, customImage).length === 0 && (
+              <span className="field__hint">A private image on {registryHostOf(customImage)}? Its login is added on the System page.</span>
+            )}
+          </>
+        )}
         {entry ? (
           <span className="field__hint">{entry.description}</span>
         ) : (
@@ -1012,7 +1024,9 @@ export function NewDeployment() {
               onPickImage={(image, loginId) => {
                 setPickedAppId(null);
                 setCustomImage(image);
-                setCustomLoginId(loginId ?? null);
+                // From the search (no login asked yet): the one login that fits this registry, if exactly one does.
+                const fitting = loginId === undefined && registryLogins ? loginsFor(registryLogins, image) : [];
+                setCustomLoginId(loginId !== undefined ? loginId : fitting.length === 1 ? fitting[0].id : null);
                 setHubImage(null);
                 setStepError(null);
                 setPickerOpen(false);

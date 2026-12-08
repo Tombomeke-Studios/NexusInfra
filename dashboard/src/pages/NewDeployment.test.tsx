@@ -776,6 +776,30 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     expect(sent(fetchMock)).toMatchObject({ dockerImage: 'ghcr.io/me/app:latest', registryCredentialId: 'r1' });
   });
 
+  it('offers the login for a private image typed in the search too, and points to the System page when none fits', async () => {
+    serve(fetchMock, {
+      registries: { available: true, problem: null, items: [{ id: 'r1', label: 'GHCR', host: 'ghcr.io' }] },
+    });
+    renderForm();
+    await next();
+    await pickOwnImage('quay.io/me/app');
+    expect(screen.queryByLabelText('Registry login')).not.toBeInTheDocument();
+    expect(screen.getByText(/A private image on quay.io\? Its login is added on the System page/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await userEvent.clear(screen.getByLabelText('Search apps or type an image'));
+    await userEvent.type(screen.getByLabelText('Search apps or type an image'), 'ghcr.io/me/app');
+    await userEvent.click(screen.getByRole('button', { name: 'use “ghcr.io/me/app” as the image' }));
+    expect(await screen.findByLabelText('Registry login')).toHaveValue('r1');
+    expect(screen.queryByText(/Its login is added on the System page/)).not.toBeInTheDocument();
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'priv');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({ dockerImage: 'ghcr.io/me/app', registryCredentialId: 'r1' });
+  });
+
   it('shows no login field to someone who may not attach logins', async () => {
     renderForm();
     await next();
