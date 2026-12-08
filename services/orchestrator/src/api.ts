@@ -1551,7 +1551,17 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // Container groups (groupRoutes.ts): start and stop through the members' own
   // controls, delete through their own delete.
-  const groupRunner = createGroupRunner({ repo, start: controls.start, stop: controls.stop, stepTimeoutMs: deps.groupStepTimeoutMs, pollMs: deps.groupPollMs });
+  const groupRunner = createGroupRunner({
+    repo,
+    start: controls.start,
+    stop: controls.stop,
+    restore: async (detail, part) => {
+      if (!detail.containerId) throw new Error('it is not running');
+      await restoreBackup({ agentUrl: await agentUrlFor(detail.nodeId), containerId: detail.containerId, ref: part.ref, path: part.path });
+    },
+    stepTimeoutMs: deps.groupStepTimeoutMs,
+    pollMs: deps.groupPollMs,
+  });
   router.use(
     createGroupRouter({
       repo,
@@ -1559,6 +1569,8 @@ export function createApiRouter(deps: ApiDeps): Router {
       network: deps.groupNetwork ?? defaultGroupNetwork,
       agentUrlFor,
       deleteServer,
+      // Read when a request comes in: the backup routes below define it.
+      backups: () => backupDeps(),
       runInBackground: deps.runGroupJob,
     })
   );

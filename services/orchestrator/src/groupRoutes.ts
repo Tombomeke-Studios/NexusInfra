@@ -16,6 +16,8 @@ import { canOnPlatform } from './platform.js';
 import { isMigrating } from './migrate.js';
 import { envChanges, envChangeSummary, envFor, parseEnv, parseSecretKeys } from './envVars.js';
 import { groupStatus, parseGroupName, parseServiceName, parseStartAfter, startAfterProblem } from './groups.js';
+import { deleteGroupBackup, groupBackupView, takeGroupBackup } from './groupBackups.js';
+import type { BackupDeps } from './backups.js';
 import { GROUP_ACTIONS, type ControlOutcome, type GroupAction, type GroupRunner } from './groupRun.js';
 import { ServiceNameTakenError, type DeploymentDetail, type Repository, type ServerGroupRecord, type StartAfterEntry } from './types.js';
 
@@ -33,6 +35,8 @@ export interface GroupRouterDeps {
   agentUrlFor(nodeId: string | null): Promise<string>;
   /** A member's own delete (api.ts), every step of it. */
   deleteServer(detail: DeploymentDetail): Promise<ControlOutcome>;
+  /** How backups are taken and removed (backups.ts), as the servers' own routes do it. */
+  backups: () => BackupDeps;
   /** Runs a planned start or stop; tests await it, production lets it run in the background. */
   runInBackground?: (run: () => Promise<void>) => void;
 }
@@ -71,7 +75,14 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     const roles = await Promise.all(members.map(async (m) => (await resolveAccess(repo, principal, m.id))?.role ?? null));
     const all = (permission: Permission) =>
       members.length ? roles.every((role) => can(role, permission)) : group.userId === principal.id || canOnPlatform(principal.platformRole, 'servers.all.manage');
-    return { start: all('control.start'), stop: all('control.stop'), restart: all('control.restart'), edit: all('server.edit'), delete: all('server.delete') };
+    return {
+      start: all('control.start'),
+      stop: all('control.stop'),
+      restart: all('control.restart'),
+      edit: all('server.edit'),
+      delete: all('server.delete'),
+      backups: all('backup.manage'),
+    };
   };
 
   const view = async (req: Request, group: ServerGroupRecord, members: DeploymentDetail[]) => {
@@ -278,6 +289,53 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
       return res.status(202).json({ status: action === 'stop' ? 'stopping' : action === 'start' ? 'starting' : 'restarting', groupId: found.group.id });
     });
   }
+
+  // Backups of the whole group (group extras): one per member, kept by the group.
+  router.get('/groups/:id/backups', async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return res.status(404).json({ error: 'group not found' });
+    if (!(await mayOnGroup(repo, principalOf(req), found.group, found.members, 'backup.manage'))) return refuse(res, 'backup.manage');
+    const backups = deps.backups();
+    return res.json(await Promise.all((await repo.listGroupBackups(found.group.id)).map((b) => groupBackupView(backups, b))));
+  });
+
+  router.post('/groups/:id/backups', async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return res.status(404).json({ error: 'group not found' });
+    if (!(await mayOnGroup(repo, principalOf(req), found.group, found.members, 'backup.manage'))) return refuse(res, 'backup.manage');
+    if (!found.members.length) return res.status(409).json({ error: 'this group has no servers' });
+    if (runner.isRunning(found.group.id)) return res.status(409).json({ error: 'this group is starting or stopping — wait for it to finish' });
+    const backups = deps.backups();
+    const backup = await takeGroupBackup(backups, found.group.id, found.members, { userId: principalOf(req).id });
+    return res.status(201).json(await groupBackupView(backups, backup));
+  });
+
+  // Restoring stops and starts the group, so it needs those too.
+  router.post('/groups/:id/backups/:backupId/restore', async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return res.status(404).json({ error: 'group not found' });
+    for (const permission of ['backup.manage', 'control.start', 'control.stop'] as Permission[]) {
+      if (!(await mayOnGroup(repo, principalOf(req), found.group, found.members, permission))) return refuse(res, permission);
+    }
+    const backup = await repo.getGroupBackup(req.params.backupId);
+    if (!backup || backup.groupId !== found.group.id) return res.status(404).json({ error: 'backup not found' });
+    if (backup.status === 'running') return res.status(409).json({ error: 'this backup is still being taken' });
+    const plan = await runner.plan(found.group.id, 'restore', { groupBackupId: backup.id });
+    if (!plan.ok) return res.status(plan.status).json({ error: plan.error });
+    runInBackground(plan.run);
+    return res.status(202).json({ status: 'restoring', groupId: found.group.id });
+  });
+
+  router.delete('/groups/:id/backups/:backupId', async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return res.status(404).json({ error: 'group not found' });
+    if (!(await mayOnGroup(repo, principalOf(req), found.group, found.members, 'backup.manage'))) return refuse(res, 'backup.manage');
+    const backup = await repo.getGroupBackup(req.params.backupId);
+    if (!backup || backup.groupId !== found.group.id) return res.status(404).json({ error: 'backup not found' });
+    if (runner.isRunning(found.group.id) && runner.stateOf(found.group.id)?.action === 'restore') return res.status(409).json({ error: 'this group is being restored' });
+    await deleteGroupBackup(deps.backups(), backup.id);
+    return res.status(204).end();
+  });
 
   // Delete (Liam, G5): with its servers — each by its own delete — or ungroup
   // them, which keeps them as standalone servers whose group hostnames stop working.

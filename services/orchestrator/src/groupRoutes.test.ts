@@ -24,6 +24,10 @@ let network: string[];
 let jobs: Promise<void>[];
 /** Per deployment id: what the fake agent does with a start. */
 let behaviour: Map<string, 'crash' | 'never-healthy' | 'stuck'>;
+/** What the fake agent did with backups, in order: `snap <container>`, `restore <container> <ref>`, `remove <ref>`. */
+let agentBackups: string[];
+/** Containers whose snapshot fails. */
+let snapshotFails: Set<string>;
 
 function app(who: Who = OWNER) {
   const server = express();
@@ -46,6 +50,13 @@ function app(who: Who = OWNER) {
       hostPortsInUse: async () => new Map(),
       purgeDeploymentData: async () => undefined,
       groupNetwork,
+      snapshotBackup: async ({ containerId, path }) => {
+        agentBackups.push(`snap ${containerId}`);
+        if (snapshotFails.has(containerId)) throw new Error('disk full');
+        return { ref: `bk-${containerId}-${agentBackups.length}`, sizeBytes: 10, path: path ?? '/data' };
+      },
+      restoreBackup: async ({ containerId, ref }) => void agentBackups.push(`restore ${containerId} ${ref}`),
+      removeBackup: async (_url, ref) => void agentBackups.push(`remove ${ref}`),
       groupStepTimeoutMs: 200,
       groupPollMs: 1,
       runGroupJob: (run) => void jobs.push(run()),
@@ -108,6 +119,8 @@ beforeEach(async () => {
   network = [];
   jobs = [];
   behaviour = new Map();
+  agentBackups = [];
+  snapshotFails = new Set();
   await seed();
 });
 
@@ -177,8 +190,8 @@ describe('who sees and acts on a group', () => {
     await request(app(OPERATOR)).patch(`/groups/${groupId}`).send({ name: 'mine' }).expect(403);
     await request(app(OPERATOR)).delete(`/groups/${groupId}`).expect(403);
     await request(app(OBSERVER)).post(`/groups/${groupId}/start`).expect(403);
-    expect((await request(app(OPERATOR)).get(`/groups/${groupId}`)).body.allowed).toEqual({ start: true, stop: true, restart: true, edit: false, delete: false });
-    expect((await request(app()).get(`/groups/${groupId}`)).body.allowed).toEqual({ start: true, stop: true, restart: true, edit: true, delete: true });
+    expect((await request(app(OPERATOR)).get(`/groups/${groupId}`)).body.allowed).toMatchObject({ start: true, stop: true, restart: true, edit: false, delete: false });
+    expect((await request(app()).get(`/groups/${groupId}`)).body.allowed).toMatchObject({ start: true, stop: true, restart: true, edit: true, delete: true, backups: true });
     expect((await request(app()).patch(`/groups/${groupId}`).send({ name: 'renamed' }).expect(200)).body.name).toBe('renamed');
   });
 });
@@ -350,5 +363,66 @@ describe("a group's shared variables (group extras)", () => {
     await settle();
     const start = published.find((p) => p.key === 'infra.server.start');
     expect(start?.payload.env).toEqual({ TZ: 'Europe/Brussels', PORT: '5432', TOKEN: 's3cret' });
+  });
+});
+
+describe("a whole group's backups (group extras)", () => {
+  async function running() {
+    const groupId = await makeGroup();
+    const ids = { db: await addMember(groupId, 'db'), web: await addMember(groupId, 'web', { startAfter: ['db'] }) };
+    return { groupId, ids };
+  }
+
+  it('takes one per member, kept by the group and not by member retention', async () => {
+    const { groupId, ids } = await running();
+    await repo.updateDeploymentConfig(ids.db, { backupRetention: { keepLast: 1 } });
+    const res = await request(app()).post(`/groups/${groupId}/backups`).expect(201);
+    expect(res.body).toMatchObject({ status: 'ready', note: null, sizeBytes: 20 });
+    expect(res.body.parts.map((p: { deploymentId: string }) => p.deploymentId).sort()).toEqual([ids.db, ids.web].sort());
+    // The server's own backup does not push the group's part out.
+    await request(app()).post(`/deployments/${ids.db}/backups`).expect(201);
+    await request(app()).post(`/deployments/${ids.db}/backups`).expect(201);
+    expect((await repo.listBackups(ids.db)).filter((b) => b.groupBackupId)).toHaveLength(1);
+    expect((await request(app()).get(`/groups/${groupId}/backups`)).body).toHaveLength(1);
+  });
+
+  it('marks it failed when one member fails, keeping the parts taken', async () => {
+    const { groupId, ids } = await running();
+    snapshotFails.add(`c-${ids.web}`);
+    const res = await request(app()).post(`/groups/${groupId}/backups`).expect(201);
+    expect(res.body.status).toBe('failed');
+    expect(res.body.note).toContain('web: disk full');
+    expect(res.body.parts).toHaveLength(1);
+  });
+
+  it('keeps the newest five, deleting the files of older ones', async () => {
+    const { groupId } = await running();
+    for (let i = 0; i < 6; i++) await request(app()).post(`/groups/${groupId}/backups`).expect(201);
+    expect((await request(app()).get(`/groups/${groupId}/backups`)).body).toHaveLength(5);
+    expect(agentBackups.filter((a) => a.startsWith('remove'))).toHaveLength(2);
+  });
+
+  it('restores every member, then restarts the group in order', async () => {
+    const { groupId, ids } = await running();
+    const backup = (await request(app()).post(`/groups/${groupId}/backups`).expect(201)).body;
+    agentBackups = [];
+    published = [];
+    await request(app()).post(`/groups/${groupId}/backups/${backup.id}/restore`).expect(202);
+    await settle();
+    expect(agentBackups.map((a) => a.split(' ').slice(0, 2).join(' '))).toEqual([`restore c-${ids.web}`, `restore c-${ids.db}`]);
+    expect(await stops()).toEqual(['web', 'db']);
+    expect(starts()).toEqual(['db', 'web']);
+    expect((await request(app()).get(`/groups/${groupId}`)).body.run).toMatchObject({ action: 'restore', state: 'done' });
+  });
+
+  it('needs backup.manage on every member, and deletes a backup with its parts', async () => {
+    const { groupId, ids } = await running();
+    await repo.createSubuser({ deploymentId: ids.db, email: OPERATOR.email, role: 'operator', userId: OPERATOR.id, status: 'active' });
+    await repo.createSubuser({ deploymentId: ids.web, email: OPERATOR.email, role: 'operator', userId: OPERATOR.id, status: 'active' });
+    await request(app(OPERATOR)).post(`/groups/${groupId}/backups`).expect(403);
+    const backup = (await request(app()).post(`/groups/${groupId}/backups`).expect(201)).body;
+    await request(app()).delete(`/groups/${groupId}/backups/${backup.id}`).expect(204);
+    expect(await repo.listBackups(ids.db)).toEqual([]);
+    expect(agentBackups.filter((a) => a.startsWith('remove'))).toHaveLength(2);
   });
 });

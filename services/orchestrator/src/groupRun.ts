@@ -10,12 +10,19 @@
 // Runs in the background like a migration (migrate.ts): the route answers once
 // the run is planned. One run per group at a time; a member's own controls are
 // not locked, and nothing a member does cascades to the others.
+//
+// A restore of a group backup (groupBackups.ts) is a run too: the agent restores
+// into a running container, so it starts what is not running (in order),
+// restores each member's part (in reverse order), then restarts the group so
+// every member comes up on its restored data in start order.
 
 import { DEFAULT_STEP_TIMEOUT_MS, isReady, readinessFor, startOrder, type OrderMember } from './groups.js';
-import type { DeploymentDetail, Repository } from './types.js';
+import type { DeploymentDetail, Repository, ServerBackupRecord } from './types.js';
 
 export type GroupAction = 'start' | 'stop' | 'restart';
 export const GROUP_ACTIONS: GroupAction[] = ['start', 'stop', 'restart'];
+/** What a run does: one of the controls, or restoring a group backup. */
+export type GroupRunAction = GroupAction | 'restore';
 
 export interface ControlOutcome {
   status: number;
@@ -27,6 +34,8 @@ export interface GroupRunDeps {
   /** The member's own start and stop (api.ts `controls`). */
   start(detail: DeploymentDetail): Promise<ControlOutcome>;
   stop(detail: DeploymentDetail): Promise<ControlOutcome>;
+  /** Restore one member's part of a group backup into its running container. */
+  restore?(detail: DeploymentDetail, part: ServerBackupRecord): Promise<void>;
   /** How long one start step waits; 120 s by default. */
   stepTimeoutMs?: number;
   pollMs?: number;
@@ -36,7 +45,7 @@ export interface GroupRunDeps {
 
 /** The last run of a group, for the panel: what it is doing, or how it ended. */
 export interface GroupRunState {
-  action: GroupAction;
+  action: GroupRunAction;
   state: 'running' | 'done' | 'failed';
   /** The member it is on, by service name. */
   step: string | null;
@@ -145,14 +154,37 @@ export function createGroupRunner(deps: GroupRunDeps) {
     }
   }
 
+  async function restoreAll(groupId: string, state: GroupRunState, groupBackupId: string): Promise<void> {
+    const parts = await repo.listGroupBackupParts(groupBackupId);
+    const all = await members(groupId);
+    const order = startOrder(all);
+    const ids = order.ok ? [...order.order].reverse() : all.map((m) => m.id);
+    for (const id of ids) {
+      const part = parts.find((p) => p.deploymentId === id);
+      if (!part) continue;
+      const member = all.find((m) => m.id === id)!;
+      const name = member.serviceName ?? member.name;
+      state.step = name;
+      const current = await repo.getDeployment(id);
+      if (!current) continue;
+      try {
+        await deps.restore!(current, part);
+      } catch (err) {
+        throw new StepFailed(`${name} could not be restored: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      await repo.appendDeploymentEvent(id, 'backup-restored', `restored from the group's backup of ${part.createdAt}`);
+    }
+  }
+
   /**
    * Check that a run can begin and hand it back, so the route can answer at once.
    * Refused while the group already runs one, or when it has nothing to act on.
    */
-  async function plan(groupId: string, action: GroupAction): Promise<GroupRunPlan> {
+  async function plan(groupId: string, action: GroupRunAction, opts: { groupBackupId?: string } = {}): Promise<GroupRunPlan> {
     if (runs.get(groupId)?.state === 'running') return { ok: false, status: 409, error: 'this group is already starting or stopping' };
     const all = await members(groupId);
     if (!all.length) return { ok: false, status: 409, error: 'this group has no servers' };
+    if (action === 'restore' && (!opts.groupBackupId || !deps.restore)) return { ok: false, status: 400, error: 'a restore names a group backup' };
     if (action !== 'stop') {
       const order = startOrder(all);
       if (!order.ok) return { ok: false, status: 409, error: `the start order is a cycle: ${order.cycle.join(', ')}` };
@@ -163,6 +195,10 @@ export function createGroupRunner(deps: GroupRunDeps) {
       ok: true,
       run: async () => {
         try {
+          if (action === 'restore') {
+            await startAll(groupId, state);
+            await restoreAll(groupId, state, opts.groupBackupId as string);
+          }
           if (action !== 'start') await stopAll(groupId, state);
           if (action !== 'stop') await startAll(groupId, state);
           state.state = 'done';
