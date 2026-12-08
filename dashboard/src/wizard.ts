@@ -50,7 +50,7 @@ export interface CpuCell {
 const MAX_CELLS = 16;
 
 /**
- * Cells in order: other active servers, then stopped ones, then this server.
+ * Cells in order: other active servers, then this server, then stopped ones.
  * Stopped servers are not counted, so they only get the room this server leaves:
  * a request that fits is never pushed off the end by them.
  */
@@ -64,8 +64,8 @@ export function cpuCells(total: number, committed: number, requested: number, st
   const cells: CpuCell[] = [];
   for (let i = 0; i < count; i++) {
     const o = clamp01(other - i);
-    const s = clamp01(other + idle - i) - o;
-    const m = clamp01(other + idle + mine - i) - o - s;
+    const m = clamp01(other + mine - i) - o;
+    const s = clamp01(other + mine + idle - i) - o - m;
     cells.push({ other: round2(o), stopped: round2(Math.max(0, s)), mine: round2(Math.max(0, m)) });
   }
   return { cells, coresPerCell };

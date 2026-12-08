@@ -21,12 +21,12 @@ describe('cpuCells', () => {
     expect(cells).toEqual([{ other: 1, stopped: 0, mine: 0 }, { other: 0, stopped: 0, mine: 1 }]);
   });
 
-  it('draws stopped servers after the active ones, then this server', () => {
+  it('draws the active servers, then this server, then the stopped ones', () => {
     expect(cpuCells(4, 1, 1, 1.5).cells).toEqual([
       { other: 1, stopped: 0, mine: 0 },
+      { other: 0, stopped: 0, mine: 1 },
       { other: 0, stopped: 1, mine: 0 },
-      { other: 0, stopped: 0.5, mine: 0.5 },
-      { other: 0, stopped: 0, mine: 0.5 },
+      { other: 0, stopped: 0.5, mine: 0 },
     ]);
   });
 

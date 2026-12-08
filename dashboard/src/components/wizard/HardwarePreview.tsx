@@ -57,8 +57,8 @@ export function HardwarePreview({
             {cells.map((c, i) => (
               <span key={i} style={{ borderColor: c.other + c.stopped + c.mine >= 1 ? 'transparent' : undefined }}>
                 {c.other > 0 && <i className="wz-hw__other" style={{ width: cut(c.other) }} />}
-                {c.stopped > 0 && <i className="wz-hw__stopped" style={{ width: cut(c.stopped) }} />}
                 {c.mine > 0 && <i className="wz-hw__mine" style={{ width: cut(c.mine) }} />}
+                {c.stopped > 0 && <i className="wz-hw__stopped" style={{ width: cut(c.stopped) }} />}
               </span>
             ))}
           </div>
@@ -74,16 +74,16 @@ export function HardwarePreview({
         {ramTotalMb != null && (
           <div className="wz-bar">
             <span className="wz-hw__other" style={{ width: pct(ramOther) }} />
-            <span className="wz-hw__stopped" style={{ width: pct(ramIdle) }} />
             <span className={ramLeft != null && ramLeft < 0 ? 'wz-hw__over' : 'wz-hw__mine'} style={{ width: pct(ramMine) }} />
+            <span className="wz-hw__stopped" style={{ width: pct(ramIdle) }} />
           </div>
         )}
       </div>
       {fitsUnlessStopped && <div className="wz-hw__note">Fits, unless its stopped servers start too.</div>}
       <div className="wz-key">
         <span><i className="wz-hw__other" />Other servers</span>
-        {(cpuStopped > 0 || ramStopped > 0) && <span><i className="wz-hw__stopped" />Stopped (not counted)</span>}
         <span><i className="wz-hw__mine" />This one</span>
+        {(cpuStopped > 0 || ramStopped > 0) && <span><i className="wz-hw__stopped" />Stopped (not counted)</span>}
         <span><i style={{ background: 'var(--color-surface-2)', border: '1px solid var(--color-border)' }} />Free</span>
       </div>
     </div>
