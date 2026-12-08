@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import { assertMigrated, isPostgresUrl, migrationsDirFor, parseRunOptions, shippedMigrations, type AppliedMigration, type HealthStatus, type RunOptions } from 'shared';
 import { parseRetention, type BackupRetention } from './retention.js';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, ROUTE_PROTOCOLS, ServiceNameTakenError, type ProxyRouteRecord, type RouteProtocol, type ServerGroupRecord, type StartAfterEntry } from './types.js';
+import { ProxyDomainTakenError, ROUTE_PROTOCOLS, ServiceNameTakenError, type ProxyRouteRecord, type RouteProtocol, type GroupBackupRecord, type GroupScheduleRecord, type ServerGroupRecord, type StartAfterEntry, type UpdateServerScheduleInput as ScheduleUpdate } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
   CreateCredentialInput,
@@ -347,8 +347,31 @@ function parseStartAfter(raw: string | null | undefined): StartAfterEntry[] {
 const HEALTH: HealthStatus[] = ['starting', 'healthy', 'unhealthy'];
 const asHealth = (value: string | null): HealthStatus | null => (HEALTH.includes(value as HealthStatus) ? (value as HealthStatus) : null);
 
-function toGroupRecord(g: { id: string; name: string; userId: string; nodeId: string; createdAt: Date }): ServerGroupRecord {
-  return { id: g.id, name: g.name, userId: g.userId, nodeId: g.nodeId, createdAt: g.createdAt.toISOString() };
+function toGroupRecord(g: { id: string; name: string; userId: string; nodeId: string; createdAt: Date; env: string; secretEnvKeys: string }): ServerGroupRecord {
+  return { id: g.id, name: g.name, userId: g.userId, nodeId: g.nodeId, createdAt: g.createdAt.toISOString(), env: parseJson(g.env), secretEnvKeys: parseStringList(g.secretEnvKeys) };
+}
+
+const GROUP_BACKUP_STATUS: GroupBackupRecord['status'][] = ['running', 'ready', 'failed'];
+
+function toGroupBackupRecord(b: { id: string; groupId: string; status: string; createdBy: string; note: string | null; createdAt: Date }): GroupBackupRecord {
+  const status = GROUP_BACKUP_STATUS.includes(b.status as GroupBackupRecord['status']) ? (b.status as GroupBackupRecord['status']) : 'failed';
+  return { id: b.id, groupId: b.groupId, status, createdBy: b.createdBy, note: b.note, createdAt: b.createdAt.toISOString() };
+}
+
+function toGroupScheduleRecord(s: { id: string; groupId: string; name: string; cron: string; timezone: string; action: string; enabled: boolean; lastRunAt: Date | null; createdAt: Date }): GroupScheduleRecord {
+  return { id: s.id, groupId: s.groupId, name: s.name, cron: s.cron, timezone: s.timezone, action: s.action, enabled: s.enabled, lastRunAt: iso(s.lastRunAt), createdAt: s.createdAt.toISOString() };
+}
+
+/** A schedule patch as Prisma data: only the fields given. */
+function scheduleData(patch: ScheduleUpdate) {
+  return {
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.cron !== undefined ? { cron: patch.cron } : {}),
+    ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+    ...(patch.action !== undefined ? { action: patch.action } : {}),
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.lastRunAt !== undefined ? { lastRunAt: patch.lastRunAt ? new Date(patch.lastRunAt) : null } : {}),
+  };
 }
 
 /** The unique (group, service name) index refusing a write. */
@@ -446,6 +469,7 @@ function toBackupRecord(b: PrismaBackup): ServerBackupRecord {
     status: b.status,
     createdAt: b.createdAt.toISOString(),
     offsite: b.offsite ?? null,
+    groupBackupId: b.groupBackupId ?? null,
   };
 }
 
@@ -1288,9 +1312,11 @@ export class PrismaRepository implements Repository {
   async getDeploymentConfig(deploymentId: string): Promise<ServerConfigRecord | null> {
     const d = await this.client.deployment.findUnique({
       where: { id: deploymentId },
-      include: { serverConfig: true },
+      include: { serverConfig: { include: { group: true } } },
     });
-    return d ? toConfigRecord(d.serverConfig) : null;
+    if (!d) return null;
+    const group = d.serverConfig.group;
+    return { ...toConfigRecord(d.serverConfig), ...(group ? { groupEnv: parseJson(group.env) } : {}) };
   }
 
   async deleteDeployment(id: string): Promise<void> {
@@ -1546,14 +1572,7 @@ export class PrismaRepository implements Repository {
     if (!exists) return null;
     const s = await this.client.serverSchedule.update({
       where: { id },
-      data: {
-        ...(patch.name !== undefined ? { name: patch.name } : {}),
-        ...(patch.cron !== undefined ? { cron: patch.cron } : {}),
-        ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
-        ...(patch.action !== undefined ? { action: patch.action } : {}),
-        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-        ...(patch.lastRunAt !== undefined ? { lastRunAt: patch.lastRunAt ? new Date(patch.lastRunAt) : null } : {}),
-      },
+      data: scheduleData(patch),
     });
     return toScheduleRecord(s);
   }
@@ -1676,11 +1695,76 @@ export class PrismaRepository implements Repository {
     return toGroupRecord(await this.client.serverGroup.update({ where: { id }, data: { name } }));
   }
 
+  async setGroupEnv(id: string, env: Record<string, string>, secretEnvKeys: string[]): Promise<ServerGroupRecord | null> {
+    if (!(await this.client.serverGroup.findUnique({ where: { id } }))) return null;
+    return toGroupRecord(await this.client.serverGroup.update({ where: { id }, data: { env: JSON.stringify(env), secretEnvKeys: JSON.stringify(secretEnvKeys) } }));
+  }
+
+  async createGroupBackup(input: { groupId: string; createdBy: string }): Promise<GroupBackupRecord> {
+    return toGroupBackupRecord(await this.client.groupBackup.create({ data: { id: randomUUID(), ...input } }));
+  }
+
+  async updateGroupBackup(id: string, patch: { status: GroupBackupRecord['status']; note?: string | null }): Promise<GroupBackupRecord | null> {
+    if (!(await this.client.groupBackup.findUnique({ where: { id } }))) return null;
+    return toGroupBackupRecord(await this.client.groupBackup.update({ where: { id }, data: { status: patch.status, ...(patch.note !== undefined ? { note: patch.note } : {}) } }));
+  }
+
+  async listGroupBackups(groupId: string): Promise<GroupBackupRecord[]> {
+    return (await this.client.groupBackup.findMany({ where: { groupId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] })).map(toGroupBackupRecord);
+  }
+
+  async getGroupBackup(id: string): Promise<GroupBackupRecord | null> {
+    const b = await this.client.groupBackup.findUnique({ where: { id } });
+    return b ? toGroupBackupRecord(b) : null;
+  }
+
+  async listGroupBackupParts(groupBackupId: string): Promise<ServerBackupRecord[]> {
+    return (await this.client.serverBackup.findMany({ where: { groupBackupId }, orderBy: { createdAt: 'asc' } })).map(toBackupRecord);
+  }
+
+  async deleteGroupBackup(id: string): Promise<void> {
+    await this.client.$transaction([
+      this.client.serverBackup.updateMany({ where: { groupBackupId: id }, data: { groupBackupId: null } }),
+      this.client.groupBackup.deleteMany({ where: { id } }),
+    ]);
+  }
+
+  async createGroupSchedule(input: { groupId: string; name: string; cron: string; action: string; timezone?: string; enabled?: boolean }): Promise<GroupScheduleRecord> {
+    return toGroupScheduleRecord(await this.client.groupSchedule.create({ data: { id: randomUUID(), ...input } }));
+  }
+
+  async listGroupSchedules(groupId: string): Promise<GroupScheduleRecord[]> {
+    return (await this.client.groupSchedule.findMany({ where: { groupId }, orderBy: { createdAt: 'asc' } })).map(toGroupScheduleRecord);
+  }
+
+  async listAllGroupSchedules(): Promise<GroupScheduleRecord[]> {
+    return (await this.client.groupSchedule.findMany()).map(toGroupScheduleRecord);
+  }
+
+  async getGroupSchedule(id: string): Promise<GroupScheduleRecord | null> {
+    const s = await this.client.groupSchedule.findUnique({ where: { id } });
+    return s ? toGroupScheduleRecord(s) : null;
+  }
+
+  async updateGroupSchedule(id: string, patch: ScheduleUpdate): Promise<GroupScheduleRecord | null> {
+    if (!(await this.client.groupSchedule.findUnique({ where: { id } }))) return null;
+    return toGroupScheduleRecord(await this.client.groupSchedule.update({ where: { id }, data: scheduleData(patch) }));
+  }
+
+  async deleteGroupSchedule(id: string): Promise<void> {
+    await this.client.groupSchedule.deleteMany({ where: { id } });
+  }
+
   async deleteGroup(id: string): Promise<void> {
     // One transaction: a member left with a group id but no group would read as
-    // ungrouped while still holding the hostname in its row.
+    // ungrouped while still holding the hostname in its row. What is left of its
+    // backups becomes the servers' own; its schedules go with it.
+    const backups = (await this.client.groupBackup.findMany({ where: { groupId: id }, select: { id: true } })).map((b) => b.id);
     await this.client.$transaction([
       this.client.serverConfig.updateMany({ where: { groupId: id }, data: { groupId: null, serviceName: null, startAfter: '[]' } }),
+      this.client.serverBackup.updateMany({ where: { groupBackupId: { in: backups } }, data: { groupBackupId: null } }),
+      this.client.groupBackup.deleteMany({ where: { groupId: id } }),
+      this.client.groupSchedule.deleteMany({ where: { groupId: id } }),
       this.client.serverGroup.deleteMany({ where: { id } }),
     ]);
   }

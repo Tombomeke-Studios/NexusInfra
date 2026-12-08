@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, ServiceNameTakenError, type ProxyRouteRecord, type RouteProtocol, type ServerGroupRecord } from './types.js';
+import { ProxyDomainTakenError, ServiceNameTakenError, type ProxyRouteRecord, type RouteProtocol, type GroupBackupRecord, type GroupScheduleRecord, type ServerGroupRecord } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerBackupInput,
   CreateServerConfigInput,
@@ -65,6 +65,8 @@ export class InMemoryRepository implements Repository {
   private deliveries = new Map<string, NotificationDeliveryRecord>();
   private configs = new Map<string, ServerConfigRecord>();
   private groups = new Map<string, ServerGroupRecord>();
+  private groupBackups = new Map<string, GroupBackupRecord>();
+  private groupSchedules = new Map<string, GroupScheduleRecord>();
   private deployments = new Map<string, DeploymentRecord>();
   private events: DeploymentEventRecord[] = [];
   private databases = new Map<string, ServerDatabaseRecord>();
@@ -877,7 +879,10 @@ export class InMemoryRepository implements Repository {
   async getDeploymentConfig(deploymentId: string): Promise<ServerConfigRecord | null> {
     const deployment = this.deployments.get(deploymentId);
     if (!deployment) return null;
-    return this.configs.get(deployment.serverConfigId) ?? null;
+    const config = this.configs.get(deployment.serverConfigId);
+    if (!config) return null;
+    const group = config.groupId ? this.groups.get(config.groupId) : undefined;
+    return group ? { ...config, groupEnv: { ...group.env } } : config;
   }
 
   async createDatabase(input: CreateServerDatabaseInput): Promise<ServerDatabaseRecord> {
@@ -1061,6 +1066,7 @@ export class InMemoryRepository implements Repository {
       status: 'ready',
       createdAt: new Date().toISOString(),
       offsite: input.offsite ?? null,
+      groupBackupId: input.groupBackupId ?? null,
     };
     this.backups.set(backup.id, backup);
     return backup;
@@ -1200,7 +1206,7 @@ export class InMemoryRepository implements Repository {
   // ── Container groups ─────────────────────────────────────────────────────────
 
   async createGroup(input: { name: string; userId: string; nodeId: string }): Promise<ServerGroupRecord> {
-    const group: ServerGroupRecord = { id: randomUUID(), ...input, createdAt: new Date().toISOString() };
+    const group: ServerGroupRecord = { id: randomUUID(), ...input, createdAt: new Date().toISOString(), env: {}, secretEnvKeys: [] };
     this.groups.set(group.id, group);
     return group;
   }
@@ -1221,10 +1227,99 @@ export class InMemoryRepository implements Repository {
     return next;
   }
 
+  async setGroupEnv(id: string, env: Record<string, string>, secretEnvKeys: string[]): Promise<ServerGroupRecord | null> {
+    const group = this.groups.get(id);
+    if (!group) return null;
+    const next = { ...group, env: { ...env }, secretEnvKeys: [...secretEnvKeys] };
+    this.groups.set(id, next);
+    return next;
+  }
+
+  async createGroupBackup(input: { groupId: string; createdBy: string }): Promise<GroupBackupRecord> {
+    const backup: GroupBackupRecord = { id: randomUUID(), ...input, status: 'running', note: null, createdAt: new Date().toISOString() };
+    this.groupBackups.set(backup.id, backup);
+    return backup;
+  }
+
+  async updateGroupBackup(id: string, patch: { status: GroupBackupRecord['status']; note?: string | null }): Promise<GroupBackupRecord | null> {
+    const current = this.groupBackups.get(id);
+    if (!current) return null;
+    const next = { ...current, status: patch.status, note: patch.note !== undefined ? patch.note : current.note };
+    this.groupBackups.set(id, next);
+    return next;
+  }
+
+  async listGroupBackups(groupId: string): Promise<GroupBackupRecord[]> {
+    return [...this.groupBackups.values()].filter((b) => b.groupId === groupId).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+  }
+
+  async getGroupBackup(id: string): Promise<GroupBackupRecord | null> {
+    return this.groupBackups.get(id) ?? null;
+  }
+
+  async listGroupBackupParts(groupBackupId: string): Promise<ServerBackupRecord[]> {
+    return [...this.backups.values()].filter((b) => b.groupBackupId === groupBackupId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async deleteGroupBackup(id: string): Promise<void> {
+    for (const [key, b] of this.backups) if (b.groupBackupId === id) this.backups.set(key, { ...b, groupBackupId: null });
+    this.groupBackups.delete(id);
+  }
+
+  async createGroupSchedule(input: { groupId: string; name: string; cron: string; action: string; timezone?: string; enabled?: boolean }): Promise<GroupScheduleRecord> {
+    const schedule: GroupScheduleRecord = {
+      id: randomUUID(),
+      groupId: input.groupId,
+      name: input.name,
+      cron: input.cron,
+      timezone: input.timezone ?? 'UTC',
+      action: input.action,
+      enabled: input.enabled ?? true,
+      lastRunAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.groupSchedules.set(schedule.id, schedule);
+    return schedule;
+  }
+
+  async listGroupSchedules(groupId: string): Promise<GroupScheduleRecord[]> {
+    return [...this.groupSchedules.values()].filter((s) => s.groupId === groupId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async listAllGroupSchedules(): Promise<GroupScheduleRecord[]> {
+    return [...this.groupSchedules.values()];
+  }
+
+  async getGroupSchedule(id: string): Promise<GroupScheduleRecord | null> {
+    return this.groupSchedules.get(id) ?? null;
+  }
+
+  async updateGroupSchedule(id: string, patch: UpdateServerScheduleInput): Promise<GroupScheduleRecord | null> {
+    const current = this.groupSchedules.get(id);
+    if (!current) return null;
+    const next: GroupScheduleRecord = {
+      ...current,
+      name: patch.name ?? current.name,
+      cron: patch.cron ?? current.cron,
+      timezone: patch.timezone ?? current.timezone,
+      action: patch.action ?? current.action,
+      enabled: patch.enabled ?? current.enabled,
+      lastRunAt: patch.lastRunAt !== undefined ? patch.lastRunAt : current.lastRunAt,
+    };
+    this.groupSchedules.set(id, next);
+    return next;
+  }
+
+  async deleteGroupSchedule(id: string): Promise<void> {
+    this.groupSchedules.delete(id);
+  }
+
   async deleteGroup(id: string): Promise<void> {
     for (const [key, c] of this.configs) {
       if (c.groupId === id) this.configs.set(key, { ...c, groupId: null, serviceName: null, startAfter: [] });
     }
+    for (const b of [...this.groupBackups.values()]) if (b.groupId === id) await this.deleteGroupBackup(b.id);
+    for (const [key, s] of this.groupSchedules) if (s.groupId === id) this.groupSchedules.delete(key);
     this.groups.delete(id);
   }
 }

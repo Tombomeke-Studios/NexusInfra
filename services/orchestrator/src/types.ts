@@ -29,6 +29,38 @@ export interface ServerGroupRecord {
   /** Every member runs here. */
   nodeId: string;
   createdAt: string;
+  /** Variables every member starts with; a member's own variable of the same name wins. */
+  env: Record<string, string>;
+  /** Which of them the panel masks. */
+  secretEnvKeys: string[];
+}
+
+/** One backup of a whole group: a server backup per member, taken together. */
+export interface GroupBackupRecord {
+  id: string;
+  groupId: string;
+  /** running while it is taken, then ready, or failed when a member's backup failed. */
+  status: 'running' | 'ready' | 'failed';
+  /** A user id, or `schedule`. */
+  createdBy: string;
+  /** Why it failed. */
+  note: string | null;
+  createdAt: string;
+}
+
+export type GroupScheduleAction = 'start' | 'stop' | 'restart' | 'backup';
+
+/** A recurring task for a whole group, ticked with the servers' schedules. */
+export interface GroupScheduleRecord {
+  id: string;
+  groupId: string;
+  name: string;
+  cron: string;
+  timezone: string;
+  action: string;
+  enabled: boolean;
+  lastRunAt: string | null;
+  createdAt: string;
 }
 
 /** A panel account (#174). `passwordHash` never leaves the service — see `toPublicUser`. */
@@ -211,6 +243,11 @@ export interface ServerConfigRecord {
   serviceName: string | null;
   /** Which members of its group start before it. */
   startAfter: StartAfterEntry[];
+  /**
+   * Its group's shared variables, read with the config for a start
+   * (`getDeploymentConfig`); startCommand.ts lays its own over them.
+   */
+  groupEnv?: Record<string, string>;
 }
 
 /** One node's resources over one minute (resource history). */
@@ -360,6 +397,8 @@ export interface ServerBackupRecord {
   createdAt: string;
   /** Whether a copy left the node (#232): null when it has no off-site target. */
   offsite: string | null;
+  /** The group backup it is part of; such a backup is kept by the group, not by retention. */
+  groupBackupId: string | null;
 }
 
 export interface CreateServerBackupInput {
@@ -369,6 +408,7 @@ export interface CreateServerBackupInput {
   ref: string;
   sizeBytes: number;
   offsite?: string | null;
+  groupBackupId?: string | null;
 }
 
 export type SubuserRole = 'admin' | 'viewer';
@@ -998,7 +1038,27 @@ export interface Repository {
   getGroup(id: string): Promise<ServerGroupRecord | null>;
   listGroups(): Promise<ServerGroupRecord[]>;
   renameGroup(id: string, name: string): Promise<ServerGroupRecord | null>;
-  /** Delete a group; its remaining members become standalone servers (no group, service name or start order). */
+  setGroupEnv(id: string, env: Record<string, string>, secretEnvKeys: string[]): Promise<ServerGroupRecord | null>;
+  createGroupBackup(input: { groupId: string; createdBy: string }): Promise<GroupBackupRecord>;
+  updateGroupBackup(id: string, patch: { status: GroupBackupRecord['status']; note?: string | null }): Promise<GroupBackupRecord | null>;
+  /** Newest first. */
+  listGroupBackups(groupId: string): Promise<GroupBackupRecord[]>;
+  getGroupBackup(id: string): Promise<GroupBackupRecord | null>;
+  /** The server backups a group backup is made of. */
+  listGroupBackupParts(groupBackupId: string): Promise<ServerBackupRecord[]>;
+  /** The row only; its parts (if any are left) become the servers' own backups. */
+  deleteGroupBackup(id: string): Promise<void>;
+  createGroupSchedule(input: Omit<GroupScheduleRecord, 'id' | 'createdAt' | 'lastRunAt' | 'timezone' | 'enabled'> & { timezone?: string; enabled?: boolean }): Promise<GroupScheduleRecord>;
+  listGroupSchedules(groupId: string): Promise<GroupScheduleRecord[]>;
+  listAllGroupSchedules(): Promise<GroupScheduleRecord[]>;
+  getGroupSchedule(id: string): Promise<GroupScheduleRecord | null>;
+  updateGroupSchedule(id: string, patch: UpdateServerScheduleInput): Promise<GroupScheduleRecord | null>;
+  deleteGroupSchedule(id: string): Promise<void>;
+  /**
+   * Delete a group; its remaining members become standalone servers (no group,
+   * service name or start order), its schedules go, and what is left of its
+   * backups becomes those servers' own.
+   */
   deleteGroup(id: string): Promise<void>;
 }
 

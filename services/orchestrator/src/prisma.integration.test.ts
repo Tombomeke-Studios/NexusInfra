@@ -223,6 +223,31 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.listGroups()).map((g) => g.id)).toContain(other.id);
   });
 
+  it("keeps a group's shared variables, backups and schedules, and hands its backups to the servers when it goes (group extras)", async () => {
+    const group = await repo.createGroup({ name: 'extras', userId: 'u1', nodeId: 'node-a' });
+    const web = await server('extras-web', { groupId: group.id, serviceName: 'web', env: { PORT: '8080' } });
+    expect(await repo.setGroupEnv(group.id, { PORT: '80', TZ: 'UTC' }, ['TZ'])).toMatchObject({ env: { PORT: '80', TZ: 'UTC' }, secretEnvKeys: ['TZ'] });
+    expect((await repo.getDeploymentConfig(web))?.groupEnv).toEqual({ PORT: '80', TZ: 'UTC' });
+
+    const gb = await repo.createGroupBackup({ groupId: group.id, createdBy: 'u1' });
+    expect(gb).toMatchObject({ status: 'running', note: null });
+    const part = await repo.createBackup({ deploymentId: web, name: 'p', path: '/data', ref: 'bk_g', sizeBytes: 1, groupBackupId: gb.id });
+    expect(part.groupBackupId).toBe(gb.id);
+    expect(await repo.updateGroupBackup(gb.id, { status: 'failed', note: 'db: not running' })).toMatchObject({ status: 'failed', note: 'db: not running' });
+    expect((await repo.listGroupBackupParts(gb.id)).map((b) => b.id)).toEqual([part.id]);
+    expect((await repo.listGroupBackups(group.id)).map((b) => b.id)).toEqual([gb.id]);
+
+    const sched = await repo.createGroupSchedule({ groupId: group.id, name: 'nightly', cron: '0 4 * * *', action: 'restart' });
+    expect(await repo.updateGroupSchedule(sched.id, { enabled: false, lastRunAt: new Date(0).toISOString() })).toMatchObject({ enabled: false, lastRunAt: new Date(0).toISOString() });
+    expect((await repo.listAllGroupSchedules()).map((s) => s.id)).toContain(sched.id);
+
+    await repo.deleteGroup(group.id);
+    expect(await repo.getGroupBackup(gb.id)).toBeNull();
+    expect(await repo.getGroupSchedule(sched.id)).toBeNull();
+    expect(await repo.getBackup(part.id)).toMatchObject({ groupBackupId: null, deploymentId: web });
+    expect((await repo.getDeploymentConfig(web))?.groupEnv).toBeUndefined();
+  });
+
   it('deletes a server and every child row in one go', async () => {
     const id = await server('doomed');
     await repo.appendDeploymentEvent(id, 'created', 'x');
