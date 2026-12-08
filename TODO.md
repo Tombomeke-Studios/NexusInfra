@@ -470,6 +470,10 @@ Build in order: the scaffold and the client come first, everything else sits on 
 - [x] An empty PHP site gets a placeholder `index.php` saying where its files go (sent the same way, from the wizard) (#562)
 - [x] Files tab: a website opens at its web root; *Upload folder* / *Upload .zip* beside *Upload*, confirmed on one line with *Clear this folder first* off — `pages/ServerDetail.tsx` (#563)
 
+### `fix/LS/system-page-wrap` — the System page scrolled sideways on a phone
+
+- [x] A feature's setting names are separated by spaces, so a feature with several (the reverse proxy's four ports) wraps on a phone instead of pushing the page 167 px past the screen — `dashboard/src/pages/System.tsx` (#571)
+
 ## Done
 
 ### `feature/LS/custom-roles` — platform roles, part 2 of 2: custom roles — merged in #556
