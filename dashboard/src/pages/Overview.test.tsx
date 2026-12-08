@@ -104,8 +104,8 @@ describe('Overview', () => {
     expect(screen.getAllByText('1.0 / 8 cores').length).toBeGreaterThan(0);
     expect(screen.getAllByText('2 GB / 8 GB').length).toBeGreaterThan(0);
     // Stopped servers are shown beside committed, not counted; only where they add any.
-    expect(screen.getByText('+ 6.5 GB with stopped')).toBeInTheDocument();
-    expect(screen.queryByText(/cores? with stopped/)).toBeNull();
+    expect(screen.getByText('+6.5 GB stopped')).toBeInTheDocument();
+    expect(screen.queryByText(/cores? stopped/)).toBeNull();
   });
 
   it('shows no core count for a node that has not reported one', async () => {

@@ -75,9 +75,9 @@ describe('node stat cards', () => {
   });
 
   it('says how much more the stopped servers would take, only when they add any', () => {
-    expect(stoppedRam({ ramCommittedMb: 2048, ramReservedMb: 2048 + 6656 })).toBe('+ 6.5 GB with stopped');
-    expect(stoppedCpu({ cpuCoresCommitted: 1, cpuCoresReserved: 2.5 })).toBe('+ 1.5 cores with stopped');
-    expect(stoppedCpu({ cpuCoresCommitted: 1, cpuCoresReserved: 2 })).toBe('+ 1 core with stopped');
+    expect(stoppedRam({ ramCommittedMb: 2048, ramReservedMb: 2048 + 6656 })).toBe('+6.5 GB stopped');
+    expect(stoppedCpu({ cpuCoresCommitted: 1, cpuCoresReserved: 2.5 })).toBe('+1.5 cores stopped');
+    expect(stoppedCpu({ cpuCoresCommitted: 1, cpuCoresReserved: 2 })).toBe('+1 core stopped');
     expect(stoppedRam({ ramCommittedMb: 2048, ramReservedMb: 2048 })).toBeNull();
     expect(stoppedCpu({ cpuCoresCommitted: 1 })).toBeNull(); // an older orchestrator sends no reserved figure
   });

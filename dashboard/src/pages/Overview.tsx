@@ -447,12 +447,12 @@ function NodeMeter({ label, pct, text, note, fill, thin }: { label: string; pct:
           {label}
           {/* Stopped servers are not counted; this says what they would add. */}
           {note && (
-            <span className="tnum" style={{ marginLeft: 6, fontSize: '.7rem', opacity: 0.75 }} title="Stopped servers on this node are not counted as committed; this is what they would take if started.">
+            <span className="tnum" style={{ marginLeft: 4, fontSize: '.66rem', opacity: 0.75 }} title="What the stopped servers here would add if started. They are not counted as committed.">
               {note}
             </span>
           )}
         </span>
-        <span className="tnum" style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }} title={`${pct}%`}>{text}</span>
+        <span className="tnum" style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)', whiteSpace: 'nowrap' }} title={`${pct}%`}>{text}</span>
       </div>
       <div className="meter" style={{ height: thin ? 5 : 6 }}>
         <div className="meter__fill" style={{ width: `${pct}%`, background: fill ?? meterColor(pct), transition: 'width 900ms var(--ease-out)' }} />

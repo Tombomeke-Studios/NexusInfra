@@ -106,18 +106,18 @@ export function committedRam(cap: { ramCommittedMb: number; ramTotalMb: number |
 // Stopped servers are not counted as committed; the card says beside it how much
 // more they would take if started. Null when they add nothing.
 
-/** "+ 1.5 cores with stopped". */
+/** "+1.5 cores stopped" — short enough to sit beside the label on a narrow card. */
 export function stoppedCpu(cap: { cpuCoresCommitted: number; cpuCoresReserved?: number }): string | null {
   const extra = (cap.cpuCoresReserved ?? 0) - cap.cpuCoresCommitted;
   if (!(extra > 0.004)) return null;
-  return `+ ${formatCores(extra).replace(/\.0$/, '')} ${extra === 1 ? 'core' : 'cores'} with stopped`;
+  return `+${formatCores(extra).replace(/\.0$/, '')} ${extra === 1 ? 'core' : 'cores'} stopped`;
 }
 
-/** "+ 6.5 GB with stopped". */
+/** "+6.5 GB stopped". */
 export function stoppedRam(cap: { ramCommittedMb: number; ramReservedMb?: number }): string | null {
   const extra = (cap.ramReservedMb ?? 0) - cap.ramCommittedMb;
   if (!(extra > 0)) return null;
-  return `+ ${formatBytes(extra * MB)} with stopped`;
+  return `+${formatBytes(extra * MB)} stopped`;
 }
 
 // ── GPUs ────────────────────────────────────────────────────────────────────
