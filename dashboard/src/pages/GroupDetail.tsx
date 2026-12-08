@@ -17,7 +17,7 @@ import {
 import { describeStartAfter, groupTabs, inStartOrder, runLine, runningCount, SERVICE_NAME, suggestServiceName, type GroupTab } from '../groupView';
 import { GroupButtons, GroupStatusBadge, MemberLine, useGroupAction } from '../components/ServerGroups';
 import { StartAfterPicker } from '../components/StartAfterPicker';
-import { GroupBackupsTab, GroupLogsTab, GroupSchedulesTab, GroupStatsTab } from '../components/GroupTabs';
+import { GroupBackupsTab, GroupEnvironmentTab, GroupLogsTab, GroupSchedulesTab, GroupStatsTab } from '../components/GroupTabs';
 import { DangerAction, DangerZone } from '../components/DangerZone';
 import { InfoHint } from '../components/InfoHint';
 import { Loading } from '../components/Loading';
@@ -170,6 +170,7 @@ export function GroupDetail() {
       {activeTab === 'logs' && <GroupLogsTab group={group} />}
       {activeTab === 'backups' && <GroupBackupsTab group={group} onRun={() => void load()} />}
       {activeTab === 'schedules' && <GroupSchedulesTab group={group} />}
+      {activeTab === 'environment' && <GroupEnvironmentTab group={group} onSaved={() => void load()} />}
 
       {activeTab === 'servers' && (
         <>

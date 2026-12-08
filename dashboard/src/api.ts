@@ -1542,6 +1542,11 @@ export function deleteGroupBackup(id: string, backupId: string): Promise<void> {
   return request(`/groups/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}`, { method: 'DELETE' });
 }
 
+/** Variables every member starts with; a member's own of the same name wins. Used from each member's next start. */
+export function setGroupEnv(id: string, input: { env: Record<string, string>; secretEnvKeys: string[] }): Promise<ServerGroup> {
+  return request(`/groups/${encodeURIComponent(id)}/env`, { method: 'PUT', body: JSON.stringify(input) });
+}
+
 export type GroupScheduleAction = 'start' | 'stop' | 'restart' | 'backup';
 
 /** A recurring task for a whole group, ticked with the servers' own schedules. */

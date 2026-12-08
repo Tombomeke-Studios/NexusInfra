@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import type { ContainerStats, ServerGroup } from '../api';
-import { GroupBackupsTab, GroupLogsTab, GroupSchedulesTab, GroupStatsTab } from './GroupTabs';
+import { GroupBackupsTab, GroupEnvironmentTab, GroupLogsTab, GroupSchedulesTab, GroupStatsTab } from './GroupTabs';
 import { ToastProvider } from './Toast';
 import { DialogProvider } from './Dialog';
 import userEvent from '@testing-library/user-event';
@@ -12,6 +12,7 @@ const streamStats = vi.fn();
 const streamLogs = vi.fn();
 const api = {
   listGroupBackups: vi.fn(), createGroupBackup: vi.fn(), restoreGroupBackup: vi.fn(), deleteGroupBackup: vi.fn(),
+  setGroupEnv: vi.fn(), groupAction: vi.fn(),
   listGroupSchedules: vi.fn(), createGroupSchedule: vi.fn(), updateGroupSchedule: vi.fn(), runGroupSchedule: vi.fn(), deleteGroupSchedule: vi.fn(),
 };
 const getGroupHistory = vi.fn();
@@ -24,6 +25,8 @@ vi.mock('../api', async (importOriginal) => ({
   restoreGroupBackup: (...args: unknown[]) => api.restoreGroupBackup(...args),
   deleteGroupBackup: (...args: unknown[]) => api.deleteGroupBackup(...args),
   listGroupSchedules: (...args: unknown[]) => api.listGroupSchedules(...args),
+  setGroupEnv: (...args: unknown[]) => api.setGroupEnv(...args),
+  groupAction: (...args: unknown[]) => api.groupAction(...args),
   createGroupSchedule: (...args: unknown[]) => api.createGroupSchedule(...args),
   updateGroupSchedule: (...args: unknown[]) => api.updateGroupSchedule(...args),
   runGroupSchedule: (...args: unknown[]) => api.runGroupSchedule(...args),
@@ -142,5 +145,31 @@ describe('GroupSchedulesTab', () => {
     await userEvent.type(screen.getByRole('textbox', { name: 'Name' }), 'Off at night');
     await userEvent.click(screen.getByRole('button', { name: 'New schedule' }));
     expect(api.createGroupSchedule).toHaveBeenCalledWith('g1', expect.objectContaining({ name: 'Off at night', action: 'stop', cron: expect.any(String) }));
+  });
+});
+
+describe('GroupEnvironmentTab', () => {
+  beforeEach(() => {
+    Object.values(api).forEach((f) => f.mockReset());
+    api.setGroupEnv.mockResolvedValue({});
+    api.groupAction.mockResolvedValue({});
+  });
+
+  it('shows a viewer the names only', () => {
+    wrap(<GroupEnvironmentTab group={{ ...GROUP, allowed: { ...ALL, edit: false }, envKeys: ['TZ', 'TOKEN'] }} onSaved={() => undefined} />);
+    expect(within(screen.getByRole('list', { name: 'Shared variables' })).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['TZ', 'TOKEN']);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  it('saves and restarts the group, stop then start, so the servers start with them', async () => {
+    const onSaved = vi.fn();
+    wrap(<GroupEnvironmentTab group={{ ...GROUP, env: { TZ: 'UTC' }, envKeys: ['TZ'], secretEnvKeys: [] }} onSaved={onSaved} />);
+    const value = screen.getByDisplayValue('UTC');
+    await userEvent.clear(value);
+    await userEvent.type(value, 'Europe/Brussels');
+    await userEvent.click(screen.getByRole('button', { name: 'Save and restart group' }));
+    expect(api.setGroupEnv).toHaveBeenCalledWith('g1', { env: { TZ: 'Europe/Brussels' }, secretEnvKeys: [] });
+    expect(api.groupAction).toHaveBeenCalledWith('g1', 'restart');
+    expect(onSaved).toHaveBeenCalled();
   });
 });

@@ -4,10 +4,12 @@ import {
   createGroupSchedule,
   deleteGroupBackup,
   deleteGroupSchedule,
+  groupAction,
   listGroupBackups,
   listGroupSchedules,
   restoreGroupBackup,
   runGroupSchedule,
+  setGroupEnv,
   streamLogs,
   streamStats,
   updateGroupSchedule,
@@ -18,6 +20,8 @@ import {
   type ServerGroup,
 } from '../api';
 import { describeCron } from '../schedulePicker';
+import { envRowProblems, rowsFromEnv, rowsToEnv, type EnvRow } from '../envFile';
+import { EnvEditor } from './EnvEditor';
 import { ScheduleForm, type NewSchedule } from './ScheduleForm';
 import { formatBytes, formatRelative } from '../format';
 import { useDialog } from './Dialog';
@@ -400,6 +404,103 @@ export function GroupSchedulesTab({ group }: { group: ServerGroup }) {
           );
         })}
       </ul>
+    </>
+  );
+}
+
+// ── Environment ─────────────────────────────────────────────────────────────
+
+/**
+ * Variables every server starts with. A server's own variable of the same name
+ * wins. Editors get the values and EnvEditor; everyone else the names.
+ */
+export function GroupEnvironmentTab({ group, onSaved }: { group: ServerGroup; onSaved: () => void }) {
+  const { toast } = useToast();
+  const stored = group.env;
+  const secretKeys = group.secretEnvKeys ?? [];
+  const storedKey = JSON.stringify([stored ?? {}, secretKeys]);
+  const initial = () => rowsFromEnv(stored ?? {}, secretKeys);
+  const [rows, setRows] = useState<EnvRow[]>(initial);
+  const [busy, setBusy] = useState(false);
+  // A fresh load (after a save, or another tab's change) resets the editor.
+  useEffect(() => {
+    const [env, keys] = JSON.parse(storedKey) as [Record<string, string>, string[]];
+    setRows(rowsFromEnv(env, keys));
+  }, [storedKey]);
+
+  const heading = (
+    <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 10 }}>
+      Shared variables
+      <InfoHint text="Every server in the group starts with these. A server's own variable of the same name wins. A change applies the next time each server starts, or now with Save and restart group." label="Shared variables help" />
+    </strong>
+  );
+
+  if (!group.allowed.edit || stored === undefined) {
+    const names = group.envKeys ?? [];
+    return (
+      <>
+        {heading}
+        {names.length === 0 ? (
+          <p className="subtle" style={{ fontSize: '.88rem' }}>No shared variables.</p>
+        ) : (
+          <ul className="group-rows" aria-label="Shared variables">
+            {names.map((k) => (
+              <li key={k} className="group-row mono">{k}</li>
+            ))}
+          </ul>
+        )}
+        <p className="subtle" style={{ fontSize: '.82rem' }}>Values are shown only to people who can edit every server in the group.</p>
+      </>
+    );
+  }
+
+  const next = rowsToEnv(rows);
+  const dirty = JSON.stringify(next) !== JSON.stringify(rowsToEnv(initial()));
+  const invalid = Object.keys(envRowProblems(rows)).length > 0;
+  const anyRunning = group.members.some((m) => m.status === 'running' || m.status === 'pending');
+  const canRestart = group.allowed.restart && anyRunning;
+
+  const save = async (restart: boolean) => {
+    setBusy(true);
+    try {
+      await setGroupEnv(group.id, next);
+      if (restart) {
+        // The group's restart stops every server, then starts it again: a new
+        // container, so it starts with the new variables.
+        await groupAction(group.id, 'restart');
+        toast('Saved — the group is restarting with the new variables', 'success', 'Environment');
+      } else {
+        toast('Saved — each server uses them from its next start', 'success', 'Environment');
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not save the variables', 'error', 'Environment');
+    } finally {
+      setBusy(false);
+      onSaved();
+    }
+  };
+
+  return (
+    <>
+      {heading}
+      <div className="card" style={{ padding: '16px 18px' }}>
+        <EnvEditor rows={rows} onChange={setRows} idPrefix="group-env" />
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--color-border)' }}>
+          <button className="btn btn--primary btn--sm" data-ripple disabled={!dirty || invalid || busy} onClick={() => void save(false)}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+          {canRestart && (
+            <button className="btn btn--secondary btn--sm" data-ripple disabled={!dirty || invalid || busy || group.run?.state === 'running'} onClick={() => void save(true)}>
+              Save and restart group
+            </button>
+          )}
+          {dirty && !busy && (
+            <button type="button" className="link-button" style={{ fontSize: '.84rem' }} onClick={() => setRows(initial())}>
+              Discard
+            </button>
+          )}
+        </div>
+      </div>
     </>
   );
 }
