@@ -7,7 +7,7 @@ import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { formatBytes, formatRelative } from '../format';
 import { recentActivity, type ActivityTone } from '../activity';
-import { nodeCpuCard, nodeMemoryCard, committedCpu, committedRam, fleetUsage, gpuLabel, gpuMeterText, gpuSummaryLabel } from '../statsView';
+import { nodeCpuCard, nodeMemoryCard, committedCpu, committedRam, stoppedCpu, stoppedRam, fleetUsage, gpuLabel, gpuMeterText, gpuSummaryLabel } from '../statsView';
 
 // Overview — ported from the redesign: stat cards, a fleet-utilization card, a
 // grid of rich node cards (+ an add-node form) and a recent activity feed. The
@@ -310,8 +310,8 @@ export function Overview() {
                     did not fit side by side on a narrow card. */}
                 <div style={{ paddingTop: 12, borderTop: '1px solid var(--color-border)' }}>
                   <div style={{ fontSize: '.72rem', textTransform: 'uppercase', letterSpacing: '.04em', color: 'var(--color-text-subtle)', marginBottom: 8 }}>Committed</div>
-                  <NodeMeter label="CPU" pct={committedCpuPct} text={(cap && committedCpu(cap)) || `${committedCpuPct}%`} fill="var(--color-primary)" thin />
-                  <NodeMeter label="RAM" pct={committedRamPct} text={(cap && committedRam(cap)) || `${committedRamPct}%`} fill="oklch(0.72 0.13 180)" thin />
+                  <NodeMeter label="CPU" pct={committedCpuPct} text={(cap && committedCpu(cap)) || `${committedCpuPct}%`} note={cap && stoppedCpu(cap)} fill="var(--color-primary)" thin />
+                  <NodeMeter label="RAM" pct={committedRamPct} text={(cap && committedRam(cap)) || `${committedRamPct}%`} note={cap && stoppedRam(cap)} fill="oklch(0.72 0.13 180)" thin />
                 </div>
                 <button className="btn btn--secondary btn--sm" data-ripple style={{ marginTop: 14, width: '100%' }} onClick={() => void toggleMaint(n.id, n.name, !inMaint)}>
                   {inMaint ? 'Exit maintenance' : 'Enter maintenance'}
@@ -439,11 +439,19 @@ function DeadLetters({ snapshot }: { snapshot?: DeadLetterSnapshot }) {
 }
 
 // The bar is the share; the label beside it says what that share is of (an amount).
-function NodeMeter({ label, pct, text, fill, thin }: { label: string; pct: number; text: string; fill?: string; thin?: boolean }) {
+function NodeMeter({ label, pct, text, note, fill, thin }: { label: string; pct: number; text: string; note?: string | null; fill?: string; thin?: boolean }) {
   return (
     <div style={{ marginBottom: thin ? 8 : 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 5 }}>
-        <span style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }}>{label}</span>
+        <span style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {label}
+          {/* Stopped servers are not counted; this says what they would add. */}
+          {note && (
+            <span className="tnum" style={{ marginLeft: 6, fontSize: '.7rem', opacity: 0.75 }} title="Stopped servers on this node are not counted as committed; this is what they would take if started.">
+              {note}
+            </span>
+          )}
+        </span>
         <span className="tnum" style={{ fontSize: '.78rem', color: 'var(--color-text-subtle)' }} title={`${pct}%`}>{text}</span>
       </div>
       <div className="meter" style={{ height: thin ? 5 : 6 }}>

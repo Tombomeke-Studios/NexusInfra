@@ -84,7 +84,7 @@ describe('Overview', () => {
             ? [
                 {
                   id: 'node-local', name: 'node-local', health: 'healthy', cpuPercent: 12, cpuCores: 8, ramUsedMb: 2000, ramTotalMb: 8192, lastHeartbeat: '', diskUsedGb: null, diskTotalGb: null,
-                  capacity: { ramTotalMb: 8192, ramCommittedMb: 6144, ramUsedMb: 2000, ramAvailableMb: 2048, cpuCoresTotal: 8, cpuCoresCommitted: 2, cpuUsedPercent: 12, cpuCoresAvailable: 6, overCommitted: false },
+                  capacity: { ramTotalMb: 8192, ramCommittedMb: 6144, ramReservedMb: 12800, ramUsedMb: 2000, ramAvailableMb: 2048, cpuCoresTotal: 8, cpuCoresCommitted: 2, cpuCoresReserved: 2, cpuUsedPercent: 12, cpuCoresAvailable: 6, overCommitted: false, overReserved: true },
                 },
               ]
             : {
@@ -103,6 +103,9 @@ describe('Overview', () => {
     // Live figures as amounts too: 12% of 8 cores, and the fleet adds up to the same one node.
     expect(screen.getAllByText('1.0 / 8 cores').length).toBeGreaterThan(0);
     expect(screen.getAllByText('2 GB / 8 GB').length).toBeGreaterThan(0);
+    // Stopped servers are shown beside committed, not counted; only where they add any.
+    expect(screen.getByText('+ 6.5 GB with stopped')).toBeInTheDocument();
+    expect(screen.queryByText(/cores? with stopped/)).toBeNull();
   });
 
   it('shows no core count for a node that has not reported one', async () => {

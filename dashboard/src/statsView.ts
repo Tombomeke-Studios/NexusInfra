@@ -103,6 +103,23 @@ export function committedRam(cap: { ramCommittedMb: number; ramTotalMb: number |
   return `${formatBytes(cap.ramCommittedMb * MB)} / ${formatBytes(cap.ramTotalMb * MB)}`;
 }
 
+// Stopped servers are not counted as committed; the card says beside it how much
+// more they would take if started. Null when they add nothing.
+
+/** "+ 1.5 cores with stopped". */
+export function stoppedCpu(cap: { cpuCoresCommitted: number; cpuCoresReserved?: number }): string | null {
+  const extra = (cap.cpuCoresReserved ?? 0) - cap.cpuCoresCommitted;
+  if (!(extra > 0.004)) return null;
+  return `+ ${formatCores(extra).replace(/\.0$/, '')} ${extra === 1 ? 'core' : 'cores'} with stopped`;
+}
+
+/** "+ 6.5 GB with stopped". */
+export function stoppedRam(cap: { ramCommittedMb: number; ramReservedMb?: number }): string | null {
+  const extra = (cap.ramReservedMb ?? 0) - cap.ramCommittedMb;
+  if (!(extra > 0)) return null;
+  return `+ ${formatBytes(extra * MB)} with stopped`;
+}
+
 // ── GPUs ────────────────────────────────────────────────────────────────────
 
 /** "GTX 1050" for "NVIDIA GeForce GTX 1050": on a narrow card the vendor and brand say little. The full name stays in a tooltip. */

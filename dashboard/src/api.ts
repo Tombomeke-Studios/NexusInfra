@@ -66,14 +66,21 @@ export interface NodeGpu {
 
 export interface NodeCapacity {
   ramTotalMb: number | null;
+  /** Caps of the servers that hold capacity now: running, starting, or crashed with a restart policy. */
   ramCommittedMb: number;
+  /** Caps of every server on the node, stopped ones included. Absent from an older orchestrator. */
+  ramReservedMb?: number;
   ramUsedMb: number | null;
   ramAvailableMb: number | null;
   cpuCoresTotal: number | null;
   cpuCoresCommitted: number;
+  cpuCoresReserved?: number;
   cpuUsedPercent: number | null;
   cpuCoresAvailable: number | null;
+  /** Active servers promised more than the node has. */
   overCommitted: boolean;
+  /** Would be over if the stopped servers started too. */
+  overReserved?: boolean;
 }
 
 export interface DeploymentView {
