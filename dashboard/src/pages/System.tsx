@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { getCurrentUser, getSystemReport, ApiError, type CurrentUser, type SystemReport, type SystemFeature } from '../api';
 import { hasPermission } from '../platformAccess';
 import { RegistriesCard } from '../components/RegistriesCard';
@@ -118,7 +118,13 @@ export function System() {
                   </div>
                   <p style={{ margin: '4px 0 0', fontSize: '.86rem' }}>{f.summary}</p>
                   <p className="subtle" style={{ margin: '2px 0 0', fontSize: '.78rem' }}>
-                    {f.variables.length === 1 ? 'Setting' : 'Settings'}: {f.variables.map((v) => <code key={v} style={{ marginRight: 6 }}>{v}</code>)}
+                    {f.variables.length === 1 ? 'Setting' : 'Settings'}: {f.variables.map((v, i) => (
+                      // A space between the names, so a feature with several wraps on a phone instead of pushing the page sideways.
+                      <Fragment key={v}>
+                        {i > 0 && ' '}
+                        <code>{v}</code>
+                      </Fragment>
+                    ))}
                   </p>
                 </li>
               ))}
