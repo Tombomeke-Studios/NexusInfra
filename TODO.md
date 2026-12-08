@@ -447,13 +447,13 @@ Build in order: the scaffold and the client come first, everything else sits on 
 
 ---
 
-### `feature/LS/site-upload` — a website's files at setup (in progress; issues at PR time)
+### `feature/LS/site-upload` — a website's files at setup
 
-- [x] Folder upload endpoint: `PUT /deployments/:id/files/archive` takes a tar, streamed gateway → orchestrator → agent → putArchive, checked entry by entry (files and folders only, relative, no `..`, no links/devices/extended headers), owner and mode set by the server, capped by `MAX_ARCHIVE_BYTES` (256 MB) / `MAX_ARCHIVE_ENTRIES` (10 000), needs `file.write` — `node-agent/src/archive.ts`, `fileRoutes.ts`; `orchestrator/src/api.ts`; `gateway/src/routes.ts`
-- [x] Catalogue web roots on the static and PHP sites, nginx and Apache (not WordPress), in `GET /apps`; a PHP site's uploads belong to the image's `application` user (1000:1000) — `orchestrator/src/catalogue.ts`
-- [x] Wizard: an optional folder or .zip on the Source step (picker or drop; a .zip unpacked in the browser, one top folder stripped), *Clear the web root first* on by default; after Create the server's page uploads it once the server runs, on one progress line — `dashboard/src/siteUpload.ts`, `components/SiteUpload.tsx`, `pages/NewDeployment.tsx`
-- [x] An empty PHP site gets a placeholder `index.php` saying where its files go (sent the same way, from the wizard)
-- [x] Files tab: a website opens at its web root; *Upload folder* / *Upload .zip* beside *Upload*, confirmed on one line with *Clear this folder first* off — `pages/ServerDetail.tsx`
+- [x] Folder upload endpoint: `PUT /deployments/:id/files/archive` takes a tar, streamed gateway → orchestrator → agent → putArchive, checked entry by entry (files and folders only, relative, no `..`, no links/devices/extended headers), owner and mode set by the server, capped by `MAX_ARCHIVE_BYTES` (256 MB) / `MAX_ARCHIVE_ENTRIES` (10 000), needs `file.write` — `node-agent/src/archive.ts`, `fileRoutes.ts`; `orchestrator/src/api.ts`; `gateway/src/routes.ts` (#559)
+- [x] Catalogue web roots on the static and PHP sites, nginx and Apache (not WordPress), in `GET /apps`; a PHP site's uploads belong to the image's `application` user (1000:1000) — `orchestrator/src/catalogue.ts` (#560)
+- [x] Wizard: an optional folder or .zip on the Source step (picker or drop; a .zip unpacked in the browser, one top folder stripped), *Clear the web root first* on by default; after Create the server's page uploads it once the server runs, on one progress line — `dashboard/src/siteUpload.ts`, `components/SiteUpload.tsx`, `pages/NewDeployment.tsx` (#561)
+- [x] An empty PHP site gets a placeholder `index.php` saying where its files go (sent the same way, from the wizard) (#562)
+- [x] Files tab: a website opens at its web root; *Upload folder* / *Upload .zip* beside *Upload*, confirmed on one line with *Clear this folder first* off — `pages/ServerDetail.tsx` (#563)
 
 ## Done
 
