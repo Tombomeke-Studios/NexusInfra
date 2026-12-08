@@ -472,7 +472,7 @@ Build in order: the scaffold and the client come first, everything else sits on 
 
 ### `fix/LS/system-page-wrap` — the System page scrolled sideways on a phone
 
-- [x] A feature's setting names are separated by spaces, so a feature with several (the reverse proxy's four ports) wraps on a phone instead of pushing the page 167 px past the screen — `dashboard/src/pages/System.tsx`
+- [x] A feature's setting names are separated by spaces, so a feature with several (the reverse proxy's four ports) wraps on a phone instead of pushing the page 167 px past the screen — `dashboard/src/pages/System.tsx` (#571)
 
 ## Done
 
