@@ -275,8 +275,8 @@ export function Servers() {
           </button>
         )}
         {hasPermission(me, 'servers.create') && !newGroup && (
-          <button className="btn btn--ghost btn--sm" data-ripple onClick={() => setNewGroup({ name: '', nodeId: nodes[0]?.id ?? '' })}>
-            New group
+          <button className="btn btn--secondary btn--sm" data-ripple onClick={() => setNewGroup({ name: '', nodeId: nodes[0]?.id ?? '' })}>
+            <span aria-hidden="true">+ </span>New group
           </button>
         )}
         {deployments && (
