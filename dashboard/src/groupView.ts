@@ -1,4 +1,4 @@
-import type { GroupMember, GroupRunState, HealthStatus, Healthcheck, RunOptions, ServerGroup, StartAfterEntry } from './api';
+import type { ContainerStats, GroupMember, GroupRunState, HealthStatus, Healthcheck, RunOptions, ServerGroup, StartAfterEntry } from './api';
 
 // Container groups' wording and small forms, pure (components/ServerGroups.tsx,
 // pages/GroupDetail.tsx, the run options card on a server's Settings).
@@ -184,4 +184,34 @@ export function runOptionsOf(form: RunForm, before: RunOptions | undefined): Run
     out.healthcheck = check;
   }
   return out;
+}
+
+/** At most this many members' live stats streams the group page opens at once. */
+export const LIVE_STATS_CAP = 12;
+
+/** One member's latest live figures: its sample and its network rate. */
+export interface LiveSample {
+  sample: ContainerStats;
+  netKb: number;
+}
+
+/**
+ * The members' live figures added up. A limit is only a limit when every member
+ * has one; one uncapped member makes the group's total uncapped.
+ */
+export function sumLiveStats(samples: LiveSample[]): { cpuPercent: number; cpuLimitCores: number | null; memUsedMb: number; memLimitMb: number; memLimited: boolean; netKb: number; rxKb: number; txKb: number } | null {
+  if (!samples.length) return null;
+  const capped = samples.every((s) => s.sample.cpuLimitCores != null && s.sample.cpuLimitCores > 0);
+  const limited = samples.every((s) => s.sample.memLimited !== false && s.sample.memLimitMb > 0);
+  const sum = (f: (s: LiveSample) => number) => samples.reduce((a, s) => a + f(s), 0);
+  return {
+    cpuPercent: sum((s) => s.sample.cpuPercent),
+    cpuLimitCores: capped ? sum((s) => s.sample.cpuLimitCores as number) : null,
+    memUsedMb: sum((s) => s.sample.memUsedMb),
+    memLimitMb: limited ? sum((s) => s.sample.memLimitMb) : 0,
+    memLimited: limited,
+    netKb: sum((s) => s.netKb),
+    rxKb: sum((s) => s.sample.rxKb),
+    txKb: sum((s) => s.sample.txKb),
+  };
 }

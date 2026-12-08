@@ -3134,3 +3134,16 @@ summary.server-group__head::before {
 .server-group__members--page > .server-group__member + .server-group__member { border-top: 1px solid var(--color-border); }
 /* A group page's Start / Restart / Stop: one row, together, at the end of the title line. */
 .group-page__actions { display: inline-flex; gap: var(--space-2); margin-left: auto; }
+/* A group's extra tabs: one scannable line per item (a server's live figures, a backup, a schedule, a log line). */
+.group-rows { list-style: none; margin: 0 0 18px; padding: 0; }
+.group-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 36px; padding: 6px 0; font-size: 0.88rem; }
+.group-row + .group-row { border-top: 1px solid var(--color-border); }
+.group-row__main { min-width: 0; overflow-wrap: anywhere; }
+.group-history__member { border-top: 1px solid var(--color-border); padding: 8px 0; }
+.group-history__member > summary { cursor: pointer; font-size: 0.88rem; }
+.group-history__member[open] > summary { margin-bottom: 10px; }
+.group-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.group-stat { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 12px 14px; }
+.group-stat__label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-subtle); }
+.group-stat__value { font-size: 1.2rem; font-weight: 700; }
+.group-stat__note { font-size: 0.72rem; color: var(--color-text-subtle); }

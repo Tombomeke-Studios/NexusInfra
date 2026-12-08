@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { GroupMember } from './api';
-import { groupTabs, describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
+import { groupTabs, sumLiveStats, describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
 
 const member = (id: string, serviceName: string, startAfter: GroupMember['startAfter'] = [], status: GroupMember['status'] = 'stopped'): GroupMember => ({
   id, name: id, serviceName, startAfter, status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1',
@@ -77,5 +77,17 @@ describe('groupTabs (group extras)', () => {
   });
   it('has nothing to chart, tail or back up in an empty group', () => {
     expect(groupTabs({ allowed, members: [] })).toEqual(['servers', 'schedules', 'environment']);
+  });
+});
+
+describe('sumLiveStats (group extras)', () => {
+  const live = (cpu: number, limit: number | null, mem: number, memLimit: number, memLimited = true) => ({
+    sample: { cpuPercent: cpu, cpuLimitCores: limit, memUsedMb: mem, memLimitMb: memLimit, memLimited, memPercent: 0, rxKb: 10, txKb: 5 },
+    netKb: 3,
+  });
+  it('adds the members up, limits only when every member has one', () => {
+    expect(sumLiveStats([live(50, 1, 100, 512), live(150, 2, 200, 1024)])).toEqual({ cpuPercent: 200, cpuLimitCores: 3, memUsedMb: 300, memLimitMb: 1536, memLimited: true, netKb: 6, rxKb: 20, txKb: 10 });
+    expect(sumLiveStats([live(50, 1, 100, 512), live(10, null, 50, 8000, false)])).toMatchObject({ cpuLimitCores: null, memLimited: false, memLimitMb: 0 });
+    expect(sumLiveStats([])).toBeNull();
   });
 });

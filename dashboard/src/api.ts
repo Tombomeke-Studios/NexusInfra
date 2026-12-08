@@ -837,6 +837,14 @@ export function getServerHistory(deploymentId: string, range: History<unknown>['
   return request(`/deployments/${encodeURIComponent(deploymentId)}/history?range=${range}`);
 }
 
+/** A group's history: the members' summed as `points` (from the API's `total`), and each member's own. */
+export type GroupHistory = History<ServerHistoryPoint> & { members: Array<{ deploymentId: string; name: string; points: ServerHistoryPoint[] }> };
+
+export async function getGroupHistory(groupId: string, range: History<unknown>['range']): Promise<GroupHistory> {
+  const h = await request<Omit<GroupHistory, 'points'> & { total: ServerHistoryPoint[] }>(`/groups/${encodeURIComponent(groupId)}/history?range=${range}`);
+  return { ...h, points: h.total };
+}
+
 /** Ask for a reset link (#344). The answer is the same whether or not the account exists. */
 export function requestPasswordReset(email: string): Promise<{ status: string; message: string }> {
   return request('/auth/password-reset', { method: 'POST', body: JSON.stringify({ email }) });
