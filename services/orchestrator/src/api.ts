@@ -43,7 +43,7 @@ import { credentialFits } from './credentials.js';
 import { openCredentialSecret } from './registryRoutes.js';
 import { createEnsureImage, RegistryPullError, type EnsureImage } from './registryPull.js';
 import type { SecretBox } from './secretBox.js';
-import { createGroupRouter, mayOnGroup, type GroupNetwork } from './groupRoutes.js';
+import { createGroupRouter, createGroupScheduleAction, mayOnGroup, type GroupNetwork } from './groupRoutes.js';
 import { createGroupRunner } from './groupRun.js';
 import { parseServiceName, parseStartAfter, startAfterProblem } from './groups.js';
 import { ServiceNameTakenError, type StartAfterEntry } from './types.js';
@@ -293,6 +293,11 @@ export interface ApiDeps {
   groupNetwork?: GroupNetwork;
   /** Runs a group's planned start or stop; tests await it, production lets it run in the background. */
   runGroupJob?: (run: () => Promise<void>) => void;
+  /**
+   * Handed the group schedule action once the router is built, for the
+   * scheduler in index.ts (the group runner lives here, with the controls).
+   */
+  onGroupScheduleAction?: (run: (groupId: string, action: string) => Promise<void>) => void;
   /** How long one step of a group's start waits (default 120 s) and how often it looks. */
   groupStepTimeoutMs?: number;
   groupPollMs?: number;
@@ -1562,10 +1567,22 @@ export function createApiRouter(deps: ApiDeps): Router {
     stepTimeoutMs: deps.groupStepTimeoutMs,
     pollMs: deps.groupPollMs,
   });
+  const runGroupSchedule = createGroupScheduleAction({
+    repo,
+    runner: groupRunner,
+    backups: () => backupDeps(),
+    runInBackground:
+      deps.runGroupJob ??
+      ((run) => {
+        void run().catch((err) => console.error('[orchestrator] a scheduled group run crashed:', err));
+      }),
+  });
+  deps.onGroupScheduleAction?.(runGroupSchedule);
   router.use(
     createGroupRouter({
       repo,
       runner: groupRunner,
+      runSchedule: runGroupSchedule,
       network: deps.groupNetwork ?? defaultGroupNetwork,
       agentUrlFor,
       deleteServer,

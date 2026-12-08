@@ -18,6 +18,7 @@ import { envChanges, envChangeSummary, envFor, parseEnv, parseSecretKeys } from 
 import { groupStatus, parseGroupName, parseServiceName, parseStartAfter, startAfterProblem } from './groups.js';
 import { deleteGroupBackup, groupBackupView, takeGroupBackup } from './groupBackups.js';
 import type { BackupDeps } from './backups.js';
+import { isValidCron, isValidTimeZone } from './cron.js';
 import { GROUP_ACTIONS, type ControlOutcome, type GroupAction, type GroupRunner } from './groupRun.js';
 import { ServiceNameTakenError, type DeploymentDetail, type Repository, type ServerGroupRecord, type StartAfterEntry } from './types.js';
 
@@ -39,6 +40,39 @@ export interface GroupRouterDeps {
   backups: () => BackupDeps;
   /** Runs a planned start or stop; tests await it, production lets it run in the background. */
   runInBackground?: (run: () => Promise<void>) => void;
+  /** A group schedule's action (`createGroupScheduleAction`), for *Run now*. */
+  runSchedule?: (groupId: string, action: string) => Promise<void>;
+}
+
+/** What a group schedule may do. */
+export const GROUP_SCHEDULE_ACTIONS = ['start', 'stop', 'restart', 'backup'] as const;
+
+/**
+ * A group schedule's action (group extras), for the scheduler and *Run now*:
+ * start/stop/restart as a group run in the background, backup as a group backup.
+ * Throws what refused it — a run already going, a group with no servers.
+ */
+export function createGroupScheduleAction(deps: {
+  repo: Repository;
+  runner: GroupRunner;
+  backups: () => BackupDeps;
+  runInBackground: (run: () => Promise<void>) => void;
+}) {
+  return async (groupId: string, action: string): Promise<void> => {
+    if (!(await deps.repo.getGroup(groupId))) return;
+    if (action === 'backup') {
+      if (deps.runner.isRunning(groupId)) throw new Error('this group is starting or stopping');
+      const members = await membersOf(deps.repo, groupId);
+      if (!members.length) throw new Error('this group has no servers');
+      const backup = await takeGroupBackup(deps.backups(), groupId, members, 'schedule');
+      if (backup.status === 'failed') throw new Error(`scheduled group backup failed: ${backup.note}`);
+      return;
+    }
+    if (action !== 'start' && action !== 'stop' && action !== 'restart') return;
+    const plan = await deps.runner.plan(groupId, action);
+    if (!plan.ok) throw new Error(plan.error);
+    deps.runInBackground(plan.run);
+  };
 }
 
 const GROUP_PERMISSION: Record<GroupAction, Permission> = { start: 'control.start', stop: 'control.stop', restart: 'control.restart' };
@@ -82,6 +116,7 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
       edit: all('server.edit'),
       delete: all('server.delete'),
       backups: all('backup.manage'),
+      schedules: all('schedule.manage'),
     };
   };
 
@@ -335,6 +370,79 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     if (runner.isRunning(found.group.id) && runner.stateOf(found.group.id)?.action === 'restore') return res.status(409).json({ error: 'this group is being restored' });
     await deleteGroupBackup(deps.backups(), backup.id);
     return res.status(204).end();
+  });
+
+  // Schedules for the whole group (group extras), ticked with the servers' own.
+  const parseSchedule = (body: Record<string, unknown>, partial: boolean): { error: string } | { patch: { name?: string; cron?: string; action?: string; enabled?: boolean; timezone?: string } } => {
+    const { name, cron, action, enabled, timezone } = body;
+    if ((!partial || name !== undefined) && (typeof name !== 'string' || !name.trim())) return { error: 'name is required' };
+    if ((!partial || cron !== undefined) && (typeof cron !== 'string' || !isValidCron(cron))) return { error: 'a valid 5-field cron expression is required' };
+    if ((!partial || action !== undefined) && !GROUP_SCHEDULE_ACTIONS.includes(action as (typeof GROUP_SCHEDULE_ACTIONS)[number])) return { error: 'action must be start, stop, restart or backup' };
+    if (timezone !== undefined && !isValidTimeZone(timezone as string)) return { error: 'timezone must be an IANA time zone, like Europe/Brussels' };
+    if (enabled !== undefined && typeof enabled !== 'boolean') return { error: 'enabled is true or false' };
+    return {
+      patch: {
+        ...(typeof name === 'string' ? { name: name.trim() } : {}),
+        ...(cron !== undefined ? { cron: cron as string } : {}),
+        ...(action !== undefined ? { action: action as string } : {}),
+        ...(enabled !== undefined ? { enabled: enabled as boolean } : {}),
+        ...(timezone !== undefined ? { timezone: timezone as string } : {}),
+      },
+    };
+  };
+  /** The group and the schedule it names, when the caller may manage its schedules; otherwise answered. */
+  const scheduleOf = async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return void res.status(404).json({ error: 'group not found' });
+    if (!(await mayOnGroup(repo, principalOf(req), found.group, found.members, 'schedule.manage'))) return void refuse(res, 'schedule.manage');
+    if (!req.params.scheduleId) return { found, schedule: null };
+    const schedule = await repo.getGroupSchedule(req.params.scheduleId);
+    if (!schedule || schedule.groupId !== found.group.id) return void res.status(404).json({ error: 'schedule not found' });
+    return { found, schedule };
+  };
+
+  router.get('/groups/:id/schedules', async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return res.status(404).json({ error: 'group not found' });
+    return res.json(await repo.listGroupSchedules(found.group.id));
+  });
+
+  router.post('/groups/:id/schedules', async (req: Request, res: Response) => {
+    const at = await scheduleOf(req, res);
+    if (!at) return;
+    const parsed = parseSchedule(req.body ?? {}, false);
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+    const { name, cron, action, enabled, timezone } = parsed.patch;
+    const schedule = await repo.createGroupSchedule({ groupId: at.found.group.id, name: name!, cron: cron!, action: action!, enabled: enabled !== false, timezone });
+    return res.status(201).json(schedule);
+  });
+
+  router.patch('/groups/:id/schedules/:scheduleId', async (req: Request, res: Response) => {
+    const at = await scheduleOf(req, res);
+    if (!at) return;
+    const parsed = parseSchedule(req.body ?? {}, true);
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+    return res.json(await repo.updateGroupSchedule(at.schedule!.id, parsed.patch));
+  });
+
+  router.delete('/groups/:id/schedules/:scheduleId', async (req: Request, res: Response) => {
+    const at = await scheduleOf(req, res);
+    if (!at) return;
+    await repo.deleteGroupSchedule(at.schedule!.id);
+    return res.status(204).end();
+  });
+
+  router.post('/groups/:id/schedules/:scheduleId/run', async (req: Request, res: Response) => {
+    const at = await scheduleOf(req, res);
+    if (!at) return;
+    if (!deps.runSchedule) return res.status(501).json({ error: 'schedules are not run here' });
+    try {
+      await deps.runSchedule(at.found.group.id, at.schedule!.action);
+      await repo.updateGroupSchedule(at.schedule!.id, { lastRunAt: new Date().toISOString() });
+      return res.status(200).json({ status: 'ran', scheduleId: at.schedule!.id });
+    } catch (err) {
+      return res.status(409).json({ error: err instanceof Error ? err.message : 'schedule run failed' });
+    }
   });
 
   // Delete (Liam, G5): with its servers — each by its own delete — or ungroup

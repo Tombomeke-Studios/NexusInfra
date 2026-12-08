@@ -426,3 +426,34 @@ describe("a whole group's backups (group extras)", () => {
     expect(agentBackups.filter((a) => a.startsWith('remove'))).toHaveLength(2);
   });
 });
+
+describe("a whole group's schedules (group extras)", () => {
+  it('creates, changes, runs now and deletes one, with schedule.manage on every member', async () => {
+    const groupId = await makeGroup();
+    const db = await addMember(groupId, 'db');
+    await repo.createSubuser({ deploymentId: db, email: OPERATOR.email, role: 'operator', userId: OPERATOR.id, status: 'active' });
+    await request(app(OPERATOR)).post(`/groups/${groupId}/schedules`).send({ name: 'n', cron: '0 4 * * *', action: 'restart' }).expect(403);
+    await request(app()).post(`/groups/${groupId}/schedules`).send({ name: 'n', cron: 'nope', action: 'restart' }).expect(400);
+    await request(app()).post(`/groups/${groupId}/schedules`).send({ name: 'n', cron: '0 4 * * *', action: 'update' }).expect(400);
+    const made = (await request(app()).post(`/groups/${groupId}/schedules`).send({ name: 'Nightly', cron: '0 4 * * *', action: 'stop', timezone: 'Europe/Brussels' }).expect(201)).body;
+    expect(made).toMatchObject({ groupId, action: 'stop', enabled: true, timezone: 'Europe/Brussels' });
+    expect((await request(app(OPERATOR)).get(`/groups/${groupId}/schedules`)).body).toHaveLength(1);
+
+    expect((await request(app()).patch(`/groups/${groupId}/schedules/${made.id}`).send({ enabled: false }).expect(200)).body.enabled).toBe(false);
+    await request(app()).post(`/groups/${groupId}/schedules/${made.id}/run`).expect(200);
+    await settle();
+    expect((await repo.getDeployment(db))?.status).toBe('stopped');
+    expect((await repo.getGroupSchedule(made.id))?.lastRunAt).toBeTruthy();
+
+    await request(app()).delete(`/groups/${groupId}/schedules/${made.id}`).expect(204);
+    expect(await repo.listGroupSchedules(groupId)).toEqual([]);
+  });
+
+  it('takes a group backup on a backup schedule', async () => {
+    const groupId = await makeGroup();
+    await addMember(groupId, 'db');
+    const made = (await request(app()).post(`/groups/${groupId}/schedules`).send({ name: 'b', cron: '0 4 * * *', action: 'backup' }).expect(201)).body;
+    await request(app()).post(`/groups/${groupId}/schedules/${made.id}/run`).expect(200);
+    expect(await repo.listGroupBackups(groupId)).toMatchObject([{ status: 'ready', createdBy: 'schedule' }]);
+  });
+});

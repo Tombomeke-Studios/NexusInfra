@@ -1,5 +1,5 @@
 import { cronMatches, wallClock } from './cron.js';
-import type { Repository, ServerScheduleRecord } from './types.js';
+import type { GroupScheduleRecord, Repository, ServerScheduleRecord } from './types.js';
 
 // The recurring-task runner (#111). `selectDue` is pure so scheduling decisions are
 // unit-tested; `tickSchedules` runs the due actions and stamps lastRunAt;
@@ -11,7 +11,12 @@ export interface ScheduleActions {
   backup(deploymentId: string): Promise<void>;
   /** Pull the image afresh and recreate a running server from it (#239). */
   update(deploymentId: string): Promise<void>;
+  /** A whole group's start, stop, restart or backup (group extras); absent, group schedules wait. */
+  group?(groupId: string, action: string): Promise<void>;
 }
+
+/** What deciding whether a schedule is due needs: a server's and a group's alike. */
+type Timed = Pick<ServerScheduleRecord, 'cron' | 'timezone' | 'enabled' | 'lastRunAt'>;
 
 /** The minute `date` shows on a clock in `timeZone`, as a comparable key. */
 function wallMinute(date: Date, timeZone: string): string {
@@ -26,7 +31,7 @@ function wallMinute(date: Date, timeZone: string): string {
  * hour apart, and a 02:30 schedule runs once. (When it starts, 02:30 does not
  * happen at all, and neither does the schedule that day — as with cron.)
  */
-export function selectDue(schedules: ServerScheduleRecord[], now: Date): ServerScheduleRecord[] {
+export function selectDue<T extends Timed>(schedules: T[], now: Date): T[] {
   return schedules.filter((s) => {
     const tz = s.timezone || 'UTC';
     if (!s.enabled || !cronMatches(s.cron, now, tz)) return false;
@@ -54,6 +59,21 @@ export async function tickSchedules(repo: Repository, now: Date, actions: Schedu
       // A failing schedule must not stop the others; it retries next match.
     }
     await repo.updateSchedule(s.id, { lastRunAt: now.toISOString() });
+  }
+  if (actions.group) await tickGroupSchedules(repo, now, actions.group);
+  return due;
+}
+
+/** The groups' schedules, the same way: each due one once, a failure retried at its next match. */
+export async function tickGroupSchedules(repo: Repository, now: Date, run: NonNullable<ScheduleActions['group']>): Promise<GroupScheduleRecord[]> {
+  const due = selectDue(await repo.listAllGroupSchedules(), now);
+  for (const s of due) {
+    try {
+      await run(s.groupId, s.action);
+    } catch {
+      // As a server's: the others still run.
+    }
+    await repo.updateGroupSchedule(s.id, { lastRunAt: now.toISOString() });
   }
   return due;
 }

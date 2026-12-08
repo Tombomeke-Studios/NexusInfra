@@ -193,7 +193,8 @@ running, take one out, and remove the network with its group. A group lives on o
 A group may also hold variables every member starts with; the orchestrator lays each member's own
 over them when it builds the start command, so the agent sees one environment. A group backup is a
 server backup per member taken together, kept by the group (its newest five) instead of by each
-member's retention; restoring it is a group run, ending in a restart in start order.
+member's retention; restoring it is a group run, ending in a restart in start order. A group's
+schedules are ticked by the same one-minute scheduler as a server's.
 
 **Notifications (#236).** Part of the orchestrator rather than a service of its own: it already holds
 the accounts, who can access which server, and every event worth announcing. A crash report
