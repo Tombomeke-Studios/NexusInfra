@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { streamLogs, streamStats, type GroupMember, type ServerGroup } from '../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createGroupBackup, deleteGroupBackup, listGroupBackups, restoreGroupBackup, streamLogs, streamStats, type GroupBackup, type GroupMember, type ServerGroup } from '../api';
+import { formatBytes, formatRelative } from '../format';
+import { useDialog } from './Dialog';
+import { useToast } from './Toast';
 import { chipColor, inStartOrder, LIVE_STATS_CAP, LOG_LINES_KEPT, sumLiveStats, type LiveSample } from '../groupView';
 import { cpuCard, memoryCard, networkCard, type StatCard } from '../statsView';
 import { GroupHistoryCard } from './HistoryChart';
@@ -175,6 +178,120 @@ export function GroupLogsTab({ group }: { group: ServerGroup }) {
           </div>
         ))}
       </div>
+    </>
+  );
+}
+
+// ── Backups ─────────────────────────────────────────────────────────────────
+
+/** How many backups a group keeps (the orchestrator's GROUP_BACKUPS_KEPT). */
+const GROUP_BACKUPS_KEPT = 5;
+
+/**
+ * Back up every server at once, and restore them together: one line per
+ * backup (when, size, servers, Restore, Delete); a failed one says which server.
+ */
+export function GroupBackupsTab({ group, onRun }: { group: ServerGroup; onRun: () => void }) {
+  const { toast } = useToast();
+  const { confirm } = useDialog();
+  const [backups, setBackups] = useState<GroupBackup[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canRestore = group.allowed.start && group.allowed.stop;
+  const busyRun = group.run?.state === 'running';
+
+  const load = useCallback(async () => {
+    try {
+      setBackups(await listGroupBackups(group.id));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load the backups');
+    }
+  }, [group.id]);
+  useEffect(() => void load(), [load]);
+
+  const takeNow = async () => {
+    setBusy(true);
+    try {
+      const b = await createGroupBackup(group.id);
+      toast(b.status === 'failed' ? `Backed up only partly: ${b.note}` : 'Every server is backed up', b.status === 'failed' ? 'error' : 'success', 'Backups');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Backup failed', 'error', 'Backups');
+    } finally {
+      setBusy(false);
+      await load();
+    }
+  };
+  const restore = async (b: GroupBackup) => {
+    const ok = await confirm({
+      title: `Restore ${group.name} from ${new Date(b.createdAt).toLocaleString()}?`,
+      message: "Each server's data is replaced by its part of this backup, then the group restarts in start order. Anything changed since is lost.",
+      confirmLabel: 'Restore',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await restoreGroupBackup(group.id, b.id);
+      toast('Restoring — the run line above follows it', 'info', 'Backups');
+      onRun();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Restore failed', 'error', 'Backups');
+    }
+  };
+  const remove = async (b: GroupBackup) => {
+    if (!(await confirm({ title: 'Delete this backup?', message: `Every server's part of it is deleted.`, confirmLabel: 'Delete', danger: true }))) return;
+    try {
+      await deleteGroupBackup(group.id, b.id);
+      await load();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Delete failed', 'error', 'Backups');
+    }
+  };
+
+  const nameOf = new Map(group.members.map((m) => [m.id, m.serviceName ?? m.name]));
+  return (
+    <>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+        <strong style={{ fontSize: '.92rem' }}>
+          Backups
+          <InfoHint text={`One backup of every server, taken together. The group keeps its newest ${GROUP_BACKUPS_KEPT}; they do not count against a server's own backups. A restore puts every server back, then restarts the group in start order.`} label="Group backups help" />
+        </strong>
+        <button className="btn btn--primary btn--sm" data-ripple disabled={busy || busyRun} onClick={() => void takeNow()} style={{ marginLeft: 'auto' }}>
+          {busy ? 'Backing up…' : 'Back up now'}
+        </button>
+      </div>
+      {error && <p role="alert" className="alert alert--error">{error}</p>}
+      {backups && backups.length === 0 && <p className="subtle" style={{ fontSize: '.88rem' }}>No group backups yet.</p>}
+      <ul className="group-rows" aria-label="Group backups">
+        {backups?.map((b) => (
+          <li key={b.id} className="group-row">
+            <span className="group-row__main" title={new Date(b.createdAt).toLocaleString()}>
+              {formatRelative(b.createdAt)}
+              <span className="subtle tnum">
+                {' '}
+                · {formatBytes(b.sizeBytes)} · {b.parts.length === 1 ? '1 server' : `${b.parts.length} servers`}
+                {b.createdBy === 'schedule' ? ' · scheduled' : ''}
+              </span>
+            </span>
+            {b.status !== 'ready' && (
+              <span className={b.status === 'failed' ? 'badge badge--danger' : 'badge'} title={b.note ?? undefined}>
+                {b.status === 'failed' ? 'partly failed' : 'taking…'}
+              </span>
+            )}
+            {b.status === 'failed' && b.note && <InfoHint text={b.note} label="Why it failed" />}
+            <span className="server-group__actions">
+              {canRestore && b.status !== 'running' && b.parts.length > 0 && (
+                <button className="btn btn--ghost btn--sm" disabled={busyRun} onClick={() => void restore(b)} aria-label={`Restore the backup of ${formatRelative(b.createdAt)}`} title={b.parts.map((p) => nameOf.get(p.deploymentId) ?? 'a server no longer in the group').join(', ')}>
+                  Restore
+                </button>
+              )}
+              <button className="btn btn--ghost btn--sm" onClick={() => void remove(b)} aria-label={`Delete the backup of ${formatRelative(b.createdAt)}`}>
+                Delete
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
     </>
   );
 }

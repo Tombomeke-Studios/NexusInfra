@@ -1510,6 +1510,38 @@ export function groupAction(id: string, action: GroupAction): Promise<{ status: 
   return request(`/groups/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
 }
 
+/** One backup of a whole group: a server backup per member, taken together. */
+export interface GroupBackup {
+  id: string;
+  groupId: string;
+  status: 'running' | 'ready' | 'failed';
+  /** A user id, or `schedule`. */
+  createdBy: string;
+  /** Which members failed, and why. */
+  note: string | null;
+  createdAt: string;
+  sizeBytes: number;
+  parts: Array<{ id: string; deploymentId: string; sizeBytes: number; offsite: string | null }>;
+}
+
+export function listGroupBackups(id: string): Promise<GroupBackup[]> {
+  return request(`/groups/${encodeURIComponent(id)}/backups`);
+}
+
+/** Back up every member now; answers once every member's backup is taken or has failed. */
+export function createGroupBackup(id: string): Promise<GroupBackup> {
+  return request(`/groups/${encodeURIComponent(id)}/backups`, { method: 'POST' });
+}
+
+/** Restore every member from it, then restart the group (a group run). */
+export function restoreGroupBackup(id: string, backupId: string): Promise<{ status: string }> {
+  return request(`/groups/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}/restore`, { method: 'POST' });
+}
+
+export function deleteGroupBackup(id: string, backupId: string): Promise<void> {
+  return request(`/groups/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}`, { method: 'DELETE' });
+}
+
 /** Delete the group with its servers, or ungroup them and keep them as standalone servers. */
 export function deleteGroup(id: string, servers: 'delete' | 'ungroup'): Promise<void> {
   return request(`/groups/${encodeURIComponent(id)}?servers=${servers}`, { method: 'DELETE' });
