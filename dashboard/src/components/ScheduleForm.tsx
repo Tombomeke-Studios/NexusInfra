@@ -24,22 +24,32 @@ const FREQUENCIES: { value: Frequency; label: string }[] = [
   { value: 'custom', label: 'Custom (cron)' },
 ];
 
-const ACTIONS: { value: ScheduleAction; label: string }[] = [
+/** A server's actions; a group passes its own (start, stop, restart, back up). */
+export const SERVER_SCHEDULE_ACTIONS: { value: ScheduleAction; label: string }[] = [
   { value: 'backup', label: 'Back up' },
   { value: 'restart', label: 'Restart' },
   { value: 'update', label: 'Update' },
 ];
 
-export interface NewSchedule {
+export interface NewSchedule<A extends string = ScheduleAction> {
   name: string;
   cron: string;
   timezone: string;
-  action: ScheduleAction;
+  action: A;
 }
 
-export function ScheduleForm({ busy, onCreate }: { busy: boolean; onCreate: (s: NewSchedule) => Promise<boolean> }) {
+export function ScheduleForm<A extends string = ScheduleAction>({
+  busy,
+  onCreate,
+  actions = SERVER_SCHEDULE_ACTIONS as unknown as { value: A; label: string }[],
+}: {
+  busy: boolean;
+  onCreate: (s: NewSchedule<A>) => Promise<boolean>;
+  /** The actions offered, the first chosen at the start; a server's by default. */
+  actions?: { value: A; label: string }[];
+}) {
   const [name, setName] = useState('');
-  const [action, setAction] = useState<ScheduleAction>('backup');
+  const [action, setAction] = useState<A>(actions[0].value);
   const [spec, setSpec] = useState<ScheduleSpec>(DEFAULT_SPEC);
   const [timezone, setTimezone] = useState(localTimeZone);
   const zones = useMemo(() => timeZones(timezone), [timezone]);
@@ -69,7 +79,7 @@ export function ScheduleForm({ busy, onCreate }: { busy: boolean; onCreate: (s: 
         <div role="group" aria-label="Action">
           <span className="field__label">Action</span>
           <div className="schedule-form__opts">
-            {ACTIONS.map((a) => (
+            {actions.map((a) => (
               <button key={a.value} type="button" data-ripple aria-pressed={action === a.value} onClick={() => setAction(a.value)} className={`opt${action === a.value ? ' is-active' : ''}`}>
                 {a.label}
               </button>

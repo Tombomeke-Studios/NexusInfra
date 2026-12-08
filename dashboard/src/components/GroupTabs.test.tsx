@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import type { ContainerStats, ServerGroup } from '../api';
-import { GroupBackupsTab, GroupLogsTab, GroupStatsTab } from './GroupTabs';
+import { GroupBackupsTab, GroupLogsTab, GroupSchedulesTab, GroupStatsTab } from './GroupTabs';
 import { ToastProvider } from './Toast';
 import { DialogProvider } from './Dialog';
 import userEvent from '@testing-library/user-event';
@@ -10,7 +10,10 @@ import userEvent from '@testing-library/user-event';
 
 const streamStats = vi.fn();
 const streamLogs = vi.fn();
-const api = { listGroupBackups: vi.fn(), createGroupBackup: vi.fn(), restoreGroupBackup: vi.fn(), deleteGroupBackup: vi.fn() };
+const api = {
+  listGroupBackups: vi.fn(), createGroupBackup: vi.fn(), restoreGroupBackup: vi.fn(), deleteGroupBackup: vi.fn(),
+  listGroupSchedules: vi.fn(), createGroupSchedule: vi.fn(), updateGroupSchedule: vi.fn(), runGroupSchedule: vi.fn(), deleteGroupSchedule: vi.fn(),
+};
 const getGroupHistory = vi.fn();
 vi.mock('../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api')>()),
@@ -20,6 +23,11 @@ vi.mock('../api', async (importOriginal) => ({
   createGroupBackup: (...args: unknown[]) => api.createGroupBackup(...args),
   restoreGroupBackup: (...args: unknown[]) => api.restoreGroupBackup(...args),
   deleteGroupBackup: (...args: unknown[]) => api.deleteGroupBackup(...args),
+  listGroupSchedules: (...args: unknown[]) => api.listGroupSchedules(...args),
+  createGroupSchedule: (...args: unknown[]) => api.createGroupSchedule(...args),
+  updateGroupSchedule: (...args: unknown[]) => api.updateGroupSchedule(...args),
+  runGroupSchedule: (...args: unknown[]) => api.runGroupSchedule(...args),
+  deleteGroupSchedule: (...args: unknown[]) => api.deleteGroupSchedule(...args),
   getGroupHistory: (...args: unknown[]) => getGroupHistory(...args),
 }));
 
@@ -106,5 +114,33 @@ describe('GroupBackupsTab', () => {
     await screen.findByRole('list', { name: 'Group backups' });
     expect(await screen.findAllByRole('button', { name: /^Delete/ })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /^Restore/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('GroupSchedulesTab', () => {
+  beforeEach(() => {
+    Object.values(api).forEach((f) => f.mockReset());
+    api.listGroupSchedules.mockResolvedValue([
+      { id: 's1', groupId: 'g1', name: 'Nightly', cron: '0 4 * * *', timezone: 'Europe/Brussels', action: 'restart', enabled: true, lastRunAt: null, createdAt: '' },
+    ]);
+    api.createGroupSchedule.mockResolvedValue({});
+    api.updateGroupSchedule.mockResolvedValue({});
+  });
+
+  it("offers the group's actions in the form and one line per schedule, paused in place", async () => {
+    wrap(<GroupSchedulesTab group={GROUP} />);
+    const row = within(await screen.findByRole('list', { name: 'Group schedules' })).getByRole('listitem');
+    expect(row.textContent).toContain('Restart');
+    expect(row.textContent).toContain('(Europe/Brussels)');
+    const actions = screen.getByRole('group', { name: 'Action' });
+    expect(within(actions).getAllByRole('button').map((b) => b.textContent)).toEqual(['Restart', 'Stop', 'Start', 'Back up']);
+
+    await userEvent.click(within(row).getByRole('button', { name: 'Pause Nightly' }));
+    expect(api.updateGroupSchedule).toHaveBeenCalledWith('g1', 's1', { enabled: false });
+
+    await userEvent.click(within(actions).getByRole('button', { name: 'Stop' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Name' }), 'Off at night');
+    await userEvent.click(screen.getByRole('button', { name: 'New schedule' }));
+    expect(api.createGroupSchedule).toHaveBeenCalledWith('g1', expect.objectContaining({ name: 'Off at night', action: 'stop', cron: expect.any(String) }));
   });
 });

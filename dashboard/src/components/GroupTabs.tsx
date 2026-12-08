@@ -1,5 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createGroupBackup, deleteGroupBackup, listGroupBackups, restoreGroupBackup, streamLogs, streamStats, type GroupBackup, type GroupMember, type ServerGroup } from '../api';
+import {
+  createGroupBackup,
+  createGroupSchedule,
+  deleteGroupBackup,
+  deleteGroupSchedule,
+  listGroupBackups,
+  listGroupSchedules,
+  restoreGroupBackup,
+  runGroupSchedule,
+  streamLogs,
+  streamStats,
+  updateGroupSchedule,
+  type GroupBackup,
+  type GroupMember,
+  type GroupSchedule,
+  type GroupScheduleAction,
+  type ServerGroup,
+} from '../api';
+import { describeCron } from '../schedulePicker';
+import { ScheduleForm, type NewSchedule } from './ScheduleForm';
 import { formatBytes, formatRelative } from '../format';
 import { useDialog } from './Dialog';
 import { useToast } from './Toast';
@@ -291,6 +310,95 @@ export function GroupBackupsTab({ group, onRun }: { group: ServerGroup; onRun: (
             </span>
           </li>
         ))}
+      </ul>
+    </>
+  );
+}
+
+// ── Schedules ───────────────────────────────────────────────────────────────
+
+const GROUP_SCHEDULE_ACTIONS: { value: GroupScheduleAction; label: string }[] = [
+  { value: 'restart', label: 'Restart' },
+  { value: 'stop', label: 'Stop' },
+  { value: 'start', label: 'Start' },
+  { value: 'backup', label: 'Back up' },
+];
+const actionLabel = (a: string) => GROUP_SCHEDULE_ACTIONS.find((x) => x.value === a)?.label ?? a;
+
+/** The whole group on a schedule: ScheduleForm with the group's actions, then one line per schedule. */
+export function GroupSchedulesTab({ group }: { group: ServerGroup }) {
+  const { toast } = useToast();
+  const [schedules, setSchedules] = useState<GroupSchedule[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setSchedules(await listGroupSchedules(group.id));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load the schedules');
+    }
+  }, [group.id]);
+  useEffect(() => void load(), [load]);
+
+  /** Do something to the list, toasting a refusal; reload either way. */
+  const act = async (what: () => Promise<unknown>, done?: string): Promise<boolean> => {
+    try {
+      await what();
+      if (done) toast(done, 'success', 'Schedule');
+      return true;
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'That did not work', 'error', 'Schedule');
+      return false;
+    } finally {
+      await load();
+    }
+  };
+  const create = async (input: NewSchedule<GroupScheduleAction>) => {
+    setBusy(true);
+    try {
+      return await act(() => createGroupSchedule(group.id, input), 'Schedule created');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <strong style={{ display: 'block', fontSize: '.92rem', marginBottom: 10 }}>
+        Schedules
+        <InfoHint text="Start, stop or restart the whole group in start order, or back every server up together, on a schedule. Times are in the time zone you pick." label="Group schedules help" />
+      </strong>
+      <ScheduleForm busy={busy} onCreate={create} actions={GROUP_SCHEDULE_ACTIONS} />
+      {error && <p role="alert" className="alert alert--error">{error}</p>}
+      {schedules && schedules.length === 0 && <p className="subtle" style={{ fontSize: '.88rem' }}>No group schedules yet.</p>}
+      <ul className="group-rows" aria-label="Group schedules">
+        {schedules?.map((s) => {
+          const zone = (s.timezone || 'UTC').replace(/_/g, ' ');
+          return (
+            <li key={s.id} className="group-row">
+              <span className="group-row__main">
+                <strong>{s.name}</strong>
+                <span className="subtle">
+                  {' '}
+                  · {actionLabel(s.action)} · {describeCron(s.cron) ?? s.cron} ({zone}){!s.enabled && ' · paused'}
+                </span>
+              </span>
+              {s.lastRunAt && <InfoHint text={`Last run ${new Date(s.lastRunAt).toLocaleString()}`} label={`When ${s.name} last ran`} />}
+              <span className="server-group__actions">
+                <button className="btn btn--ghost btn--sm" onClick={() => void act(() => runGroupSchedule(group.id, s.id), `Ran ${s.name}`)}>
+                  Run now
+                </button>
+                <button className="btn btn--ghost btn--sm" aria-pressed={!s.enabled} onClick={() => void act(() => updateGroupSchedule(group.id, s.id, { enabled: !s.enabled }))} aria-label={`${s.enabled ? 'Pause' : 'Resume'} ${s.name}`}>
+                  {s.enabled ? 'Pause' : 'Resume'}
+                </button>
+                <button className="btn btn--ghost btn--sm" onClick={() => void act(() => deleteGroupSchedule(group.id, s.id))} aria-label={`Delete ${s.name}`}>
+                  Delete
+                </button>
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </>
   );

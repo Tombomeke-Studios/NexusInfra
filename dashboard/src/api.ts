@@ -1542,6 +1542,41 @@ export function deleteGroupBackup(id: string, backupId: string): Promise<void> {
   return request(`/groups/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}`, { method: 'DELETE' });
 }
 
+export type GroupScheduleAction = 'start' | 'stop' | 'restart' | 'backup';
+
+/** A recurring task for a whole group, ticked with the servers' own schedules. */
+export interface GroupSchedule {
+  id: string;
+  groupId: string;
+  name: string;
+  cron: string;
+  timezone: string;
+  action: GroupScheduleAction;
+  enabled: boolean;
+  lastRunAt: string | null;
+  createdAt: string;
+}
+
+export function listGroupSchedules(id: string): Promise<GroupSchedule[]> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules`);
+}
+
+export function createGroupSchedule(id: string, input: { name: string; cron: string; timezone: string; action: GroupScheduleAction }): Promise<GroupSchedule> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function updateGroupSchedule(id: string, scheduleId: string, patch: { enabled?: boolean }): Promise<GroupSchedule> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules/${encodeURIComponent(scheduleId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export function runGroupSchedule(id: string, scheduleId: string): Promise<{ status: string }> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules/${encodeURIComponent(scheduleId)}/run`, { method: 'POST' });
+}
+
+export function deleteGroupSchedule(id: string, scheduleId: string): Promise<void> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules/${encodeURIComponent(scheduleId)}`, { method: 'DELETE' });
+}
+
 /** Delete the group with its servers, or ungroup them and keep them as standalone servers. */
 export function deleteGroup(id: string, servers: 'delete' | 'ungroup'): Promise<void> {
   return request(`/groups/${encodeURIComponent(id)}?servers=${servers}`, { method: 'DELETE' });
