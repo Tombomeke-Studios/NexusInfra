@@ -7,6 +7,9 @@ import { EditionProvider } from '../edition';
 import { DialogProvider } from '../components/Dialog';
 import { resetDeploymentDefaults, setDeploymentDefaults } from '../prefs';
 import { permissionsFor } from '../test/permissions';
+import { fireEvent } from '@testing-library/react';
+import { zipSync, strToU8 } from 'fflate';
+import { clearPendingUpload, pendingUploadFor } from '../siteUpload';
 
 // The catalogue the orchestrator serves (#231). The form renders itself from this,
 // so a new egg needs no dashboard change — and these tests assert exactly that.
@@ -34,6 +37,7 @@ function renderForm() {
       <Routes>
         <Route path="/new" element={<NewDeployment />} />
         <Route path="/servers" element={<div>Servers page</div>} />
+        <Route path="/servers/:id" element={<div>Server page</div>} />
       </Routes>
     </MemoryRouter>
   );
@@ -412,6 +416,63 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     // The recipe is the server's: no image, environment or ports from the panel.
     expect(body.dockerImage).toBeUndefined();
     expect(body.env).toBeUndefined();
+  });
+
+  describe('website files', () => {
+    const withRoots = [
+      { ...STATIC_SITE, webRoot: { path: '/usr/share/nginx/html' } },
+      { ...PHP_SITE, webRoot: { path: '/app' } },
+      WORDPRESS,
+      GITEA,
+    ];
+    beforeEach(() => {
+      serve(fetchMock, { apps: withRoots });
+      clearPendingUpload('d1');
+    });
+
+    it('takes a .zip on the Source step and uploads it from the new server\'s page', async () => {
+      renderForm();
+      await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+      await next();
+      await userEvent.click(await screen.findByRole('button', { name: /Static website/ }));
+      const zip = new File([zipSync({ 'site/index.html': strToU8('<h1>hi</h1>') })], 'site.zip');
+      fireEvent.change(screen.getByTestId('site-zip-input'), { target: { files: [zip] } });
+      expect(await screen.findByText(/1 file, 11 B, uploaded to/)).toBeInTheDocument();
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'web');
+      await next();
+      await next();
+      expect(screen.getByRole('button', { name: 'Edit files' })).toBeInTheDocument();
+      await create();
+      await screen.findByText('Server page');
+      const pending = pendingUploadFor('d1');
+      expect(pending).toMatchObject({ webRoot: '/usr/share/nginx/html', clear: true });
+      expect(pending!.site.files.map((f) => f.path)).toEqual(['index.html']);
+      // Files are the panel's to send: nothing about them goes in the create.
+      expect(JSON.stringify(sent(fetchMock))).not.toContain('index.html');
+    });
+
+    it('gives an empty PHP site a placeholder page, never clearing', async () => {
+      renderForm();
+      await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+      await next();
+      await screen.findByRole('button', { name: 'Choose .zip' });
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'site');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Server page');
+      expect(pendingUploadFor('d1')).toMatchObject({ webRoot: '/app', clear: false, site: { label: 'placeholder' } });
+    });
+
+    it('offers no files line for an app without a web root', async () => {
+      renderForm();
+      await next();
+      await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+      await userEvent.click(await screen.findByRole('button', { name: /WordPress/ }));
+      expect(screen.queryByRole('button', { name: 'Choose .zip' })).not.toBeInTheDocument();
+    });
   });
 
   it('sends no database unless one is asked for, and a chosen port as a number', async () => {

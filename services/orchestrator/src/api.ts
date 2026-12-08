@@ -26,7 +26,8 @@ import { outsideRangeError, parsePortRange, rangeOf, type PortPlan } from './por
 import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
 import { getMinecraftVersions } from './minecraftVersions.js';
-import { APPS, AppValidationError, buildAppDeployment, getApp, type AppEntry } from './catalogue.js';
+import { APPS, AppValidationError, buildAppDeployment, getApp, uploadOwnerFor, type AppEntry } from './catalogue.js';
+import { Readable } from 'node:stream';
 import { appLockedKeys, envChanges, envChangeSummary, envFor, lockedKeyProblem, parseEnv, parseSecretKeys, startingSecretKeys } from './envVars.js';
 import { defaultVersion, getImageVersions, type OfferedVersion } from './imageVersions.js';
 import { dockerHubTags, isTrusted, parseHubRepo, parseSearchQuery, searchDockerHub, type SearchAnswer, type TagsAnswer } from './imageSearch.js';
@@ -44,6 +45,9 @@ const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
 // Cap on a single file upload; the body is buffered here and again in the agent,
 // so an unbounded upload is an out-of-memory crash rather than a slow request.
 const MAX_UPLOAD_BYTES = process.env.MAX_UPLOAD_BYTES || '64mb';
+// Cap on a folder upload (a tar, PUT /deployments/:id/files/archive). Streamed,
+// never held; the agent counts and enforces it too (MAX_ARCHIVE_BYTES there).
+const MAX_ARCHIVE_BYTES = Number(process.env.MAX_ARCHIVE_BYTES) > 0 ? Number(process.env.MAX_ARCHIVE_BYTES) : 256 * 1024 * 1024;
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 
 // Short id suffix for an auto-generated node id (not security-sensitive).
@@ -1384,6 +1388,8 @@ export function createApiRouter(deps: ApiDeps): Router {
         image: a.image,
         port: a.port,
         database: a.database ? { engines: a.database.engines, required: a.database.required } : null,
+        // Where uploaded site files go; the owner stays here (uploadOwnerFor).
+        webRoot: a.webRoot ? { path: a.webRoot.path } : null,
         versions: versions[i],
         defaultTag: defaultVersion(versions[i])?.tag ?? null,
       }))
@@ -1700,6 +1706,33 @@ export function createApiRouter(deps: ApiDeps): Router {
         })
       )
   );
+
+  // A whole folder at once — the site upload. The browser sends a tar; it is
+  // streamed to the owning agent, which checks every entry (archive.ts there)
+  // and unpacks it with putArchive. Who owns the files is decided here, from the
+  // catalogue (the image's web user inside its web root), never by the caller.
+  router.put('/deployments/:id/files/archive', requirePermission('file.write'), async (req: Request, res: Response) => {
+    const path = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!path.startsWith('/')) return res.status(400).json({ error: 'path must be an absolute directory, like /app' });
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/x-tar')) {
+      return res.status(415).json({ error: 'send the archive as application/x-tar' });
+    }
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_ARCHIVE_BYTES) {
+      return res.status(413).json({ error: `the upload is larger than ${Math.round(MAX_ARCHIVE_BYTES / 1024 / 1024)} MB` });
+    }
+    const detail = await repo.getDeployment(req.params.id);
+    const owner = detail ? uploadOwnerFor(detail.type, path) : null;
+    const query = new URLSearchParams({ path, clear: req.query.clear === 'true' ? 'true' : 'false', ...(owner ? { uid: String(owner.uid), gid: String(owner.gid) } : {}) });
+    return withContainer(req, res, (c, a) =>
+      agentFetch(`${fileBase(a, c)}/archive?${query}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/x-tar' },
+        body: Readable.toWeb(req) as unknown as ReadableStream,
+        duplex: 'half',
+      } as RequestInit)
+    );
+  });
 
   // ── Console (#68) — run a one-shot command in the running container ─────────
   router.post('/deployments/:id/exec', requirePermission('console.exec'), (req, res) => withContainer(req, res, (c, a) => agentFetch(`${a}/exec/${c}`, asJson('POST', req.body))));

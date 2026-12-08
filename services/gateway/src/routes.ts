@@ -60,3 +60,14 @@ export function matchRoute(path: string, routes: RouteRule[]): MatchedRoute | nu
   }
   return best ? { target: best.target, public: best.public === true, prefix: best.prefix } : null;
 }
+
+/**
+ * Requests whose body is passed on as it arrives instead of read first. The
+ * gateway otherwise reads a body whole (10 MB at most); a folder upload is a
+ * tar of up to 256 MB, which the orchestrator and the agent stream and cap.
+ */
+const STREAMED_BODIES = [/^\/deployments\/[^/]+\/files\/archive$/];
+
+export function streamsRequestBody(path: string): boolean {
+  return STREAMED_BODIES.some((re) => re.test(path));
+}

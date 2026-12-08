@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { defaultRoutes, matchRoute, prefixMatches } from './routes.js';
+import { defaultRoutes, matchRoute, prefixMatches, streamsRequestBody } from './routes.js';
 
 const routes = defaultRoutes('http://orchestrator:9200');
 
@@ -44,5 +44,14 @@ describe('matchRoute', () => {
       { prefix: '/a/b', target: 'y' },
     ];
     expect(matchRoute('/a/b/c', custom)?.target).toBe('y');
+  });
+});
+
+describe('streamsRequestBody', () => {
+  it('streams a folder upload only', () => {
+    expect(streamsRequestBody('/deployments/abc/files/archive')).toBe(true);
+    expect(streamsRequestBody('/deployments/abc/files/binary')).toBe(false);
+    expect(streamsRequestBody('/deployments/abc/files/archive/x')).toBe(false);
+    expect(streamsRequestBody('/deployments/a/b/files/archive')).toBe(false);
   });
 });

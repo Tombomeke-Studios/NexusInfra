@@ -160,6 +160,11 @@ export interface ContainerRuntime {
   renamePath(containerId: string, from: string, to: string): Promise<void>;
   /** Delete a file or directory (recursively). */
   deletePath(containerId: string, path: string): Promise<void>;
+  /**
+   * Unpack a tar into a directory (made when missing), emptied first when `clear`.
+   * The tar is streamed — the caller checks it (archive.ts) on the way.
+   */
+  extractArchive(containerId: string, path: string, tar: NodeJS.ReadableStream, opts: { clear: boolean }): Promise<void>;
 
   // ── Backups (#110) — tar snapshot/restore of a container path ────────────────
   /** Snapshot a container path to a tar buffer. */
@@ -1002,6 +1007,43 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     if (target === '/') throw new Error('refusing to delete the container root');
     const { stderr, exitCode } = await this.exec(containerId, ['rm', '-rf', target]);
     if (exitCode !== 0) throw new Error(stderr.trim() || `cannot delete ${target}`);
+  }
+
+  async extractArchive(containerId: string, path: string, tar: NodeJS.ReadableStream, opts: { clear: boolean }): Promise<void> {
+    const dir = normalizeContainerPath(path);
+    if (opts.clear && dir === '/') throw new Error('refusing to empty the container root');
+    await this.makeDir(containerId, dir);
+    if (opts.clear) {
+      // What is in it, not the directory itself: it may be a volume's mount point.
+      const { stderr, exitCode } = await this.exec(containerId, ['find', dir, '-mindepth', '1', '-delete']);
+      if (exitCode !== 0) throw new Error(stderr.trim() || `cannot empty ${dir}`);
+    }
+    // A stream that fails (a refused entry, a client gone) aborts Docker's
+    // request. It may already have failed while the directory was being made —
+    // then Docker would wait for a body that never comes — so it is watched
+    // from here rather than left to the request.
+    const stream = tar as NodeJS.ReadableStream & { errored?: Error | null; destroyed?: boolean; readableEnded?: boolean };
+    const abort = new AbortController();
+    let failure: Error | null = stream.errored ?? (stream.destroyed && !stream.readableEnded ? new Error('the upload ended early') : null);
+    const onError = (err: Error) => {
+      failure ??= err;
+      abort.abort();
+    };
+    const onClose = () => {
+      if (!stream.readableEnded) onError(new Error('the upload ended early'));
+    };
+    if (failure) throw failure;
+    stream.on('error', onError);
+    stream.on('close', onClose);
+    try {
+      await this.docker.getContainer(containerId).putArchive(tar, { path: dir, abortSignal: abort.signal });
+    } catch (err) {
+      throw failure ?? err;
+    } finally {
+      stream.removeListener('error', onError);
+      stream.removeListener('close', onClose);
+    }
+    if (failure) throw failure;
   }
 
   async snapshotPath(containerId: string, path: string): Promise<Buffer> {
