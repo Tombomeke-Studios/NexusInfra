@@ -781,9 +781,11 @@ export function NewDeployment() {
         nodeName={target?.name ?? null}
         cpuTotal={capacity?.cpuCoresTotal ?? null}
         cpuCommitted={capacity?.cpuCoresCommitted ?? 0}
+        cpuReserved={capacity?.cpuCoresReserved}
         cores={requestedCores}
         ramTotalMb={capacity?.ramTotalMb ?? null}
         ramCommittedMb={capacity?.ramCommittedMb ?? 0}
+        ramReservedMb={capacity?.ramReservedMb}
         ramMb={requestedRamMb}
       />
       {overCapacity && (

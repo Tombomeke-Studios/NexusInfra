@@ -9,16 +9,32 @@ const app = (id: string, category: AppEntry['category'], kind: AppEntry['kind'] 
 describe('cpuCells', () => {
   it('draws one cell per core: what others hold, then this server', () => {
     expect(cpuCells(4, 1.5, 2).cells).toEqual([
-      { other: 1, mine: 0 },
-      { other: 0.5, mine: 0.5 },
-      { other: 0, mine: 1 },
-      { other: 0, mine: 0.5 },
+      { other: 1, stopped: 0, mine: 0 },
+      { other: 0.5, stopped: 0, mine: 0.5 },
+      { other: 0, stopped: 0, mine: 1 },
+      { other: 0, stopped: 0, mine: 0.5 },
     ]);
   });
 
   it('never draws more than the machine has', () => {
     const { cells } = cpuCells(2, 1, 4);
-    expect(cells).toEqual([{ other: 1, mine: 0 }, { other: 0, mine: 1 }]);
+    expect(cells).toEqual([{ other: 1, stopped: 0, mine: 0 }, { other: 0, stopped: 0, mine: 1 }]);
+  });
+
+  it('draws stopped servers after the active ones, then this server', () => {
+    expect(cpuCells(4, 1, 1, 1.5).cells).toEqual([
+      { other: 1, stopped: 0, mine: 0 },
+      { other: 0, stopped: 1, mine: 0 },
+      { other: 0, stopped: 0.5, mine: 0.5 },
+      { other: 0, stopped: 0, mine: 0.5 },
+    ]);
+  });
+
+  it('gives stopped servers only the room this server leaves', () => {
+    // 1 active + 2 requested fit in 4; the 3 stopped cores are not counted, so they shrink to 1.
+    const { cells } = cpuCells(4, 1, 2, 3);
+    expect(cells.reduce((a, c) => a + c.mine, 0)).toBe(2);
+    expect(cells.reduce((a, c) => a + c.stopped, 0)).toBe(1);
   });
 
   it('groups cores on a big machine', () => {
