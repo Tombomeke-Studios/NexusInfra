@@ -727,7 +727,7 @@ export function createApiRouter(deps: ApiDeps): Router {
 
     // Straight into a container group (groupRoutes.ts): the group's owner adds a
     // server on the group's node, under a service name of its own there.
-    let membership: { groupId: string; nodeId: string; serviceName: string; startAfter: StartAfterEntry[] } | null = null;
+    let membership: { groupId: string; nodeId: string; serviceName: string; startAfter: StartAfterEntry[]; groupEnv: Record<string, string> } | null = null;
     if (groupId !== undefined && groupId !== null && groupId !== '') {
       const group = typeof groupId === 'string' ? await repo.getGroup(groupId) : null;
       const memberIds = group ? (await repo.listDeployments()).filter((d) => d.groupId === group.id).map((d) => d.id) : [];
@@ -744,7 +744,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       if (members.some((m) => m.serviceName === service.serviceName)) return res.status(409).json({ error: new ServiceNameTakenError(service.serviceName).message });
       const problem = startAfterProblem({ id: '', serviceName: service.serviceName }, order.startAfter, members);
       if (problem) return res.status(400).json({ error: problem });
-      membership = { groupId: group.id, nodeId: group.nodeId, serviceName: service.serviceName, startAfter: order.startAfter };
+      membership = { groupId: group.id, nodeId: group.nodeId, serviceName: service.serviceName, startAfter: order.startAfter, groupEnv: group.env };
     }
 
     // Enforce the plan's server quota (hosted edition; no-op in community).
@@ -895,7 +895,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     await logOutsideRange(req, deployment.id, node, allocated.outsideRange);
 
     await emit('infra.deployment.created', { type: 'deployment.created', payload: { deploymentId: deployment.id, userId: config.userId, resourceLimits: config.resourceLimits } });
-    const start = () => emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, deployment.id, node.id) });
+    const start = () =>
+      emit(KEY_START, { type: 'server.start', payload: startCommandFor(membership ? { ...config, groupEnv: membership.groupEnv } : config, deployment.id, node.id) });
 
     if ((databaseEngine && databaseCreds) || config.registryCredentialId) {
       // The database first: the server joins its network when it starts (#490),

@@ -1259,9 +1259,10 @@ owner and runs on the group's node. Sharing a group is not there yet.
 
 | Route | What | Needs |
 |---|---|---|
-| `GET /groups` · `GET /groups/:id` | `{ id, name, userId, nodeId, createdAt, allowed: { start, stop, restart, edit, delete } (what the caller may do), status: 'empty'\|'running'\|'partial'\|'stopped', run, members: [{ id, name, serviceName, startAfter, status, health, hasHealthcheck, ports, nodeId }] }` — `run` is the group's current or last start/stop (`{ action, state: 'running'\|'done'\|'failed', step, error, startedAt, finishedAt }`, `null` since the orchestrator started) | `server.view` on every member |
+| `GET /groups` · `GET /groups/:id` | `{ id, name, userId, nodeId, createdAt, envKeys, secretEnvKeys, env? (values only with server.edit on every member), allowed: { start, stop, restart, edit, delete } (what the caller may do), status: 'empty'\|'running'\|'partial'\|'stopped', run, members: [{ id, name, serviceName, startAfter, status, health, hasHealthcheck, ports, nodeId }] }` — `run` is the group's current or last start/stop (`{ action, state: 'running'\|'done'\|'failed', step, error, startedAt, finishedAt }`, `null` since the orchestrator started) | `server.view` on every member |
 | `POST /groups` | `{ name, nodeId }` → `201`; the caller owns it | `servers.create` |
 | `PATCH /groups/:id` | `{ name }` | `server.edit` on every member |
+| `PUT /groups/:id/env` | `{ env, secretEnvKeys? }` — variables every member starts with, same rules as a server's own; a member's own variable of the same name wins. Used from each member's next start; every member's trail names the variables changed (never a value) | `server.edit` on every member |
 | `POST /groups/:id/members` | An existing server joins: `{ deploymentId, serviceName, startAfter? }` → `201`. Same owner and same node, or `409`; a running server joins the network at once (`note` says when its node could not be told — it joins on its next start) | `server.edit` on every member and on the server |
 | `PATCH /groups/:id/members/:deploymentId` | `{ serviceName?, startAfter? }` — a running member is renamed on the network at once; renaming one others wait for by name is `409` | `server.edit` on that member |
 | `DELETE /groups/:id/members/:deploymentId` | The member leaves and is a standalone server; its group hostname stops working | `server.edit` on that member |

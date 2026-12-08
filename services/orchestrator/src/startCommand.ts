@@ -66,7 +66,8 @@ export function startCommandFor(config: ServerConfigRecord, deploymentId: string
     nodeId,
     dockerImage: config.dockerImage,
     containerName: containerNameFor(config.name, deploymentId),
-    env: config.env,
+    // The group's shared variables are the defaults; the server's own win.
+    env: { ...(config.groupEnv ?? {}), ...config.env },
     ports: config.ports,
     resourceLimits: config.resourceLimits,
     ...(dataMount ? { dataMount } : {}),

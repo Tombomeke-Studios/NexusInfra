@@ -190,6 +190,8 @@ before this ignores the new start fields and runs the image as it is.
 is a hostname the other members can use. A member joins it on every start (`runtime.start`, like the
 database and proxy networks); the agent's internal `/groups` routes join a container that is already
 running, take one out, and remove the network with its group. A group lives on one node.
+A group may also hold variables every member starts with; the orchestrator lays each member's own
+over them when it builds the start command, so the agent sees one environment.
 
 **Notifications (#236).** Part of the orchestrator rather than a service of its own: it already holds
 the accounts, who can access which server, and every event worth announcing. A crash report

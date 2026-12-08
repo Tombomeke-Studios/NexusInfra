@@ -329,3 +329,26 @@ describe('deleting a group', () => {
     await request(app()).delete(`/groups/${groupId}?servers=sometimes`).expect(404);
   });
 });
+
+describe("a group's shared variables (group extras)", () => {
+  it('starts every member with them, its own winning a clash, and shows values only to editors', async () => {
+    const groupId = await makeGroup();
+    const db = await addMember(groupId, 'db', { env: { PORT: '5432' } });
+    await repo.createSubuser({ deploymentId: db, email: OPERATOR.email, role: 'operator', userId: OPERATOR.id, status: 'active' });
+    await request(app(OPERATOR)).put(`/groups/${groupId}/env`).send({ env: { TZ: 'UTC' } }).expect(403);
+    await request(app()).put(`/groups/${groupId}/env`).send({ env: { '1bad': 'x' } }).expect(400);
+    const saved = await request(app()).put(`/groups/${groupId}/env`).send({ env: { TZ: 'Europe/Brussels', PORT: '80', TOKEN: 's3cret' }, secretEnvKeys: ['TOKEN', 'GONE'] }).expect(200);
+    expect(saved.body).toMatchObject({ env: { TZ: 'Europe/Brussels', PORT: '80', TOKEN: 's3cret' }, secretEnvKeys: ['TOKEN'] });
+
+    const seen = (await request(app(OPERATOR)).get(`/groups/${groupId}`)).body;
+    expect(seen.env).toBeUndefined();
+    expect(seen.envKeys).toEqual(['TZ', 'PORT', 'TOKEN']);
+    expect((await repo.getDeployment(db))?.events.some((e) => e.message.includes('added TZ, PORT, TOKEN'))).toBe(true);
+
+    published = [];
+    await request(app()).post(`/groups/${groupId}/restart`).expect(202);
+    await settle();
+    const start = published.find((p) => p.key === 'infra.server.start');
+    expect(start?.payload.env).toEqual({ TZ: 'Europe/Brussels', PORT: '5432', TOKEN: 's3cret' });
+  });
+});

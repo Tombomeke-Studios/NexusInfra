@@ -14,6 +14,7 @@ import { resolveAccess } from './accessGuard.js';
 import { can, type Permission } from './access.js';
 import { canOnPlatform } from './platform.js';
 import { isMigrating } from './migrate.js';
+import { envChanges, envChangeSummary, envFor, parseEnv, parseSecretKeys } from './envVars.js';
 import { groupStatus, parseGroupName, parseServiceName, parseStartAfter, startAfterProblem } from './groups.js';
 import { GROUP_ACTIONS, type ControlOutcome, type GroupAction, type GroupRunner } from './groupRun.js';
 import { ServiceNameTakenError, type DeploymentDetail, type Repository, type ServerGroupRecord, type StartAfterEntry } from './types.js';
@@ -73,9 +74,14 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     return { start: all('control.start'), stop: all('control.stop'), restart: all('control.restart'), edit: all('server.edit'), delete: all('server.delete') };
   };
 
-  const view = async (req: Request, group: ServerGroupRecord, members: DeploymentDetail[]) => ({
-    ...group,
-    allowed: await allowedOn(principalOf(req), group, members),
+  const view = async (req: Request, group: ServerGroupRecord, members: DeploymentDetail[]) => {
+    const { env, secretEnvKeys, ...rest } = group;
+    const allowed = await allowedOn(principalOf(req), group, members);
+    return {
+    ...rest,
+    // Values only to who may change them, as a server's own (envVars.ts).
+    ...envFor(env, secretEnvKeys, allowed.edit),
+    allowed,
     status: groupStatus(members),
     run: runner.stateOf(group.id),
     members: members
@@ -91,7 +97,8 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
         nodeId: m.nodeId,
       }))
       .sort((a, b) => (a.serviceName ?? '').localeCompare(b.serviceName ?? '')),
-  });
+    };
+  };
 
   /** The group, its members and whether the caller may see it; null answers 404 like a missing one. */
   const load = async (req: Request): Promise<{ group: ServerGroupRecord; members: DeploymentDetail[] } | null> => {
@@ -148,6 +155,24 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     if ('error' in name) return res.status(400).json({ error: name.error });
     const group = await repo.renameGroup(found.group.id, name.name);
     return res.json(await view(req, group ?? found.group, found.members));
+  });
+
+  // Variables every member starts with (group extras): a member's own of the
+  // same name wins. Used from each member's next start.
+  router.put('/groups/:id/env', async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return res.status(404).json({ error: 'group not found' });
+    if (!(await mayOnGroup(repo, principalOf(req), found.group, found.members, 'server.edit'))) return refuse(res, 'server.edit');
+    const env = parseEnv(req.body?.env);
+    if (!env.ok) return res.status(400).json({ error: env.error });
+    const secrets = parseSecretKeys(req.body?.secretEnvKeys ?? found.group.secretEnvKeys, env.env);
+    if (!secrets.ok) return res.status(400).json({ error: secrets.error });
+    const group = (await repo.setGroupEnv(found.group.id, env.env, secrets.keys)) ?? found.group;
+    const summary = envChangeSummary(envChanges(found.group.env, env.env));
+    if (summary) {
+      for (const m of found.members) await repo.appendDeploymentEvent(m.id, 'env-updated', `group ${found.group.name}: ${summary}`);
+    }
+    return res.json(await view(req, group, found.members));
   });
 
   // An existing server joins (Liam, G7): same node and same owner, and it joins
