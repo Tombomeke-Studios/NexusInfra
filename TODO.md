@@ -474,6 +474,12 @@ Build in order: the scaffold and the client come first, everything else sits on 
 
 - [x] A feature's setting names are separated by spaces, so a feature with several (the reverse proxy's four ports) wraps on a phone instead of pushing the page 167 px past the screen — `dashboard/src/pages/System.tsx` (#571)
 
+### `feature/LS/capacity-active` — node capacity counts active servers, stopped ones shown as reserved
+
+- [x] Committed RAM/CPU, available and `overCommitted` follow servers that hold their cap (`holdsCapacity`: running, pending, crashed with a restart policy); `ramReservedMb` / `cpuCoresReserved` / `overReserved` cover every server — `orchestrator/src/capacity.ts`, `GET /nodes`
+- [x] Node card: committed meters show active servers, a small grey *+ 6.5 GB with stopped* beside them when stopped servers add any — `pages/Overview.tsx`, `statsView.ts`
+- [x] Wizard hardware preview: stopped servers hatched after the active ones (not counted), red only when active + this one overflow, otherwise *Fits, unless its stopped servers start too* — `components/wizard/HardwarePreview.tsx`, `wizard.ts`
+
 ## Done
 
 ### `feature/LS/custom-roles` — platform roles, part 2 of 2: custom roles — merged in #556
