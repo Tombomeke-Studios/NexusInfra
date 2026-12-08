@@ -1583,6 +1583,11 @@ export function createApiRouter(deps: ApiDeps): Router {
       repo,
       runner: groupRunner,
       runSchedule: runGroupSchedule,
+      serverHistory: async (deploymentId, range) => {
+        const now = historyNow();
+        const samples = await repo.listServerSamples(deploymentId, new Date(rangeStart(range, now)).toISOString());
+        return { history: serverHistory(samples, range, now), now };
+      },
       network: deps.groupNetwork ?? defaultGroupNetwork,
       agentUrlFor,
       deleteServer,

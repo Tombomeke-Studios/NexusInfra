@@ -457,3 +457,21 @@ describe("a whole group's schedules (group extras)", () => {
     expect(await repo.listGroupBackups(groupId)).toMatchObject([{ status: 'ready', createdBy: 'schedule' }]);
   });
 });
+
+describe("a whole group's history (group extras)", () => {
+  it('answers each member and the sum, with server.stats on every member', async () => {
+    const groupId = await makeGroup();
+    const db = await addMember(groupId, 'db');
+    const web = await addMember(groupId, 'web');
+    const minute = new Date(Math.floor(Date.now() / 60_000) * 60_000 - 120_000).toISOString();
+    await repo.addServerSamples([
+      { deploymentId: db, at: minute, cpuPercent: 10, cpuCores: 1, memUsedMb: 100, memLimitMb: 512, rxKb: 60, txKb: 60 },
+      { deploymentId: web, at: minute, cpuPercent: 30, cpuCores: 1, memUsedMb: 50, memLimitMb: 512, rxKb: 0, txKb: 0 },
+    ]);
+    const res = await request(app()).get(`/groups/${groupId}/history?range=1h`).expect(200);
+    expect(res.body.total).toMatchObject([{ cpuPercent: 40, memUsedMb: 150 }]);
+    expect(res.body.members.map((m: { name: string }) => m.name).sort()).toEqual(['db', 'web']);
+    await request(app()).get(`/groups/${groupId}/history?range=2y`).expect(400);
+    await request(app(OTHER)).get(`/groups/${groupId}/history`).expect(404);
+  });
+});

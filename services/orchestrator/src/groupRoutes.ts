@@ -19,6 +19,7 @@ import { groupStatus, parseGroupName, parseServiceName, parseStartAfter, startAf
 import { deleteGroupBackup, groupBackupView, takeGroupBackup } from './groupBackups.js';
 import type { BackupDeps } from './backups.js';
 import { isValidCron, isValidTimeZone } from './cron.js';
+import { HISTORY_RANGES, groupHistory, parseRange, type History, type HistoryRange, type ServerHistoryPoint } from './resourceHistory.js';
 import { GROUP_ACTIONS, type ControlOutcome, type GroupAction, type GroupRunner } from './groupRun.js';
 import { ServiceNameTakenError, type DeploymentDetail, type Repository, type ServerGroupRecord, type StartAfterEntry } from './types.js';
 
@@ -40,6 +41,8 @@ export interface GroupRouterDeps {
   backups: () => BackupDeps;
   /** Runs a planned start or stop; tests await it, production lets it run in the background. */
   runInBackground?: (run: () => Promise<void>) => void;
+  /** One member's stored history and the clock it was read at (api.ts, as `GET /deployments/:id/history`). */
+  serverHistory?: (deploymentId: string, range: HistoryRange) => Promise<{ history: History<ServerHistoryPoint>; now: number }>;
   /** A group schedule's action (`createGroupScheduleAction`), for *Run now*. */
   runSchedule?: (groupId: string, action: string) => Promise<void>;
 }
@@ -117,6 +120,8 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
       delete: all('server.delete'),
       backups: all('backup.manage'),
       schedules: all('schedule.manage'),
+      stats: all('server.stats'),
+      logs: all('server.logs'),
     };
   };
 
@@ -370,6 +375,19 @@ export function createGroupRouter(deps: GroupRouterDeps): Router {
     if (runner.isRunning(found.group.id) && runner.stateOf(found.group.id)?.action === 'restore') return res.status(409).json({ error: 'this group is being restored' });
     await deleteGroupBackup(deps.backups(), backup.id);
     return res.status(204).end();
+  });
+
+  // What the whole group used (group extras): each member's history, and summed.
+  router.get('/groups/:id/history', async (req: Request, res: Response) => {
+    const found = await load(req);
+    if (!found) return res.status(404).json({ error: 'group not found' });
+    if (!(await mayOnGroup(repo, principalOf(req), found.group, found.members, 'server.stats'))) return refuse(res, 'server.stats');
+    const range = parseRange(req.query.range);
+    if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
+    if (!deps.serverHistory) return res.status(501).json({ error: 'history is not kept here' });
+    const read = await Promise.all(found.members.map(async (m) => ({ m, ...(await deps.serverHistory!(m.id, range)) })));
+    const now = read[0]?.now ?? Date.now();
+    return res.json(groupHistory(range, now, read.map(({ m, history }) => ({ deploymentId: m.id, name: m.serviceName ?? m.name, history }))));
   });
 
   // Schedules for the whole group (group extras), ticked with the servers' own.
