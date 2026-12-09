@@ -39,6 +39,33 @@ const until = async (check: () => boolean, ms = 2000) => {
   }
 };
 
+describe('streaming request bodies', () => {
+  it('passes a folder upload larger than the buffered limit through as it arrives', async () => {
+    // The gateway reads other bodies whole, up to 10 MB; a site tar may be 256 MB.
+    let received = 0;
+    const backend = await listen(http.createServer((req, res) => {
+      req.on('data', (c: Buffer) => (received += c.length));
+      req.on('end', () => res.end(JSON.stringify({ received })));
+    }));
+    const gateway = await gatewayFor(backend);
+    const size = 12 * 1024 * 1024;
+    const answer = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.request(`${gateway}/deployments/d1/files/archive?path=/app`, {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/x-tar' },
+      }, (res) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      });
+      req.on('error', reject);
+      req.end(Buffer.alloc(size, 1));
+    });
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.body)).toEqual({ received: size });
+  });
+});
+
 describe('streaming responses', () => {
   it('delivers a server-sent event before the stream ends', async () => {
     // A log tail never ends. Buffered, not one line of it ever reached the browser.

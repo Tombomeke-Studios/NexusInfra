@@ -1,3 +1,5 @@
+import { endExpiredSession } from './session';
+import type { PlatformPermission } from './platformAccess';
 // Typed client for the Orchestrator HTTP API (:9200). In dev the base URL is
 // `/api`, which Vite proxies to the Orchestrator (see vite.config.ts); override
 // with VITE_ORCHESTRATOR_URL for other setups. The JWT (set by the login page)
@@ -41,6 +43,15 @@ export interface NodeView {
    * from live usage.
    */
   capacity?: NodeCapacity;
+  /**
+   * Where the node is — only for `nodes.network` (absent otherwise): its
+   * address, its agent's URL, how the control plane reaches it, and whether an
+   * outbound node's link is up.
+   */
+  ipAddress?: string | null;
+  agentUrl?: string | null;
+  connection?: 'direct' | 'outbound';
+  linked?: boolean;
 }
 
 /** One GPU on a node. A figure the driver cannot report is absent, never 0. */
@@ -55,14 +66,21 @@ export interface NodeGpu {
 
 export interface NodeCapacity {
   ramTotalMb: number | null;
+  /** Caps of the servers that hold capacity now: running, starting, or crashed with a restart policy. */
   ramCommittedMb: number;
+  /** Caps of every server on the node, stopped ones included. Absent from an older orchestrator. */
+  ramReservedMb?: number;
   ramUsedMb: number | null;
   ramAvailableMb: number | null;
   cpuCoresTotal: number | null;
   cpuCoresCommitted: number;
+  cpuCoresReserved?: number;
   cpuUsedPercent: number | null;
   cpuCoresAvailable: number | null;
+  /** Active servers promised more than the node has. */
   overCommitted: boolean;
+  /** Would be over if the stopped servers started too. */
+  overReserved?: boolean;
 }
 
 export interface DeploymentView {
@@ -100,8 +118,21 @@ export interface DeploymentDetail extends DeploymentView {
   events: DeploymentEvent[];
   /** Host port → container port, as configured at creation (#217). */
   ports: Record<string, string>;
-  /** The server's own environment variables (#218). */
-  env: Record<string, string>;
+  /**
+   * The server's own environment variables (#218) — **only for who may edit the
+   * server** (`server.edit`); everyone else gets `envKeys` alone.
+   */
+  env?: Record<string, string>;
+  /** The private registry login the image is pulled with (`GET /registries`), or none. */
+  registryCredentialId?: string | null;
+  /** The variables' names, for everyone who can see the server. Absent on older responses. */
+  envKeys?: string[];
+  /** Names whose values the panel masks. */
+  secretEnvKeys?: string[];
+  /** Variables a catalogue app keeps for itself: shown, not editable. */
+  lockedEnvKeys?: string[];
+  /** Seconds it gets to shut down when stopped; null or absent = Docker's 10. */
+  stopTimeoutSec?: number | null;
   resourceLimits: ResourceLimits;
   autoRestart: boolean;
   /**
@@ -209,6 +240,8 @@ export interface AppEntry {
   image: string;
   port: number;
   database: { engines: DatabaseEngine[]; required: boolean } | null;
+  /** Where uploaded site files go, for the website apps; null for the rest. */
+  webRoot?: { path: string } | null;
   versions: AppVersion[];
   defaultTag: string | null;
 }
@@ -256,7 +289,13 @@ export type CreateDeploymentInput = CreateDeploymentBase &
     dockerImage?: never;
     /** Import an existing directory on the node as this server's data (#268). */
     dataPath?: string;
-  } | { dockerImage: string; eggId?: never; appId?: never }
+  } | {
+    dockerImage: string;
+    /** A private registry's login to pull it with (`registries.use`). */
+    registryCredentialId?: string | null;
+    eggId?: never;
+    appId?: never;
+  }
   | {
     /** From the app catalogue: the entry decides image, port and data directories. */
     appId: string;
@@ -273,7 +312,11 @@ export type CreateDeploymentInput = CreateDeploymentBase &
 interface CreateDeploymentBase {
   name: string;
   ports?: Record<string, string>;
+  /** An administrator's "Continue anyway" for ports outside the node's range (#520); refused (403) for anyone else. */
+  allowPortsOutsideRange?: boolean;
   env?: Record<string, string>;
+  /** Which of `env` the panel masks; generated passwords are added by the API. */
+  secretEnvKeys?: string[];
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   type?: string;
@@ -302,6 +345,27 @@ export class ApiError extends Error {
   }
 }
 
+/** The server's mark on a 401 that means this sign-in is over (orchestrator `auth.ts`). */
+export const SESSION_EXPIRED = 'session_expired';
+
+/**
+ * A 401 that says the sign-in is over goes to the login page — but only when this
+ * request carried a session (a wrong password on a form is a 401 too, without the
+ * mark). `body` is the error body when the caller already read it.
+ */
+async function endIfSessionExpired(res: Response, token: string | null, body?: unknown): Promise<void> {
+  if (res.status !== 401 || !token) return;
+  let parsed = body;
+  if (parsed === undefined) {
+    try {
+      parsed = await res.json();
+    } catch {
+      parsed = null;
+    }
+  }
+  if ((parsed as { code?: unknown } | null)?.code === SESSION_EXPIRED) endExpiredSession();
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const res = await fetch(`${BASE}${path}`, {
@@ -322,6 +386,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // non-JSON error body; keep the status text
     }
+    await endIfSessionExpired(res, token, parsed);
     throw new ApiError(res.status, message, parsed);
   }
 
@@ -336,18 +401,39 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 // ── Accounts (#174) ───────────────────────────────────────────────────────────
-export type PlatformRole = 'owner' | 'admin' | 'user';
+/** A platform role's slug: `owner`, `admin`, `observer`, `user`, or one an administrator made. */
+export type PlatformRole = string;
 
 export interface CurrentUser {
   id: string;
   email: string;
   displayName: string;
   platformRole: PlatformRole;
+  /** The role's name (`GET /me` only). */
+  platformRoleName?: string;
   createdAt: string;
   /** Whether this account has a second factor confirmed (#229). */
   twoFactorEnabled?: boolean;
   /** Whether the address has been confirmed by a mailed link (#367). */
   emailVerified?: boolean;
+  /** Locked out by an administrator: no sign-in, API tokens or SFTP. */
+  disabled?: boolean;
+  /** What this account may do to the panel (`GET /me` only) — read it with `hasPermission`. */
+  permissions?: PlatformPermission[];
+  /** The roles this account may create others with (`GET /me`, account managers only). */
+  creatableRoles?: PlatformRole[];
+  /** The role every new account gets — what the new-account form starts on (`GET /me`, account managers only). */
+  defaultRole?: PlatformRole;
+}
+
+/** What the caller may do to one account — the orchestrator's rank rules, answered per row. */
+export type AccountAction = 'password' | 'edit' | 'role' | 'disable' | 'delete';
+
+/** An account as `GET /users` lists it. */
+export interface AccountRow extends CurrentUser {
+  allowed: AccountAction[];
+  /** The roles the caller may change this account to. */
+  assignableRoles: PlatformRole[];
 }
 
 /**
@@ -357,8 +443,30 @@ export interface CurrentUser {
  * the server tells them apart and asking someone which kind they are holding is
  * a question about our implementation, not theirs.
  */
-export function login(email: string, password: string, code?: string): Promise<{ token: string; mustEnrolTotp?: boolean }> {
-  return request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, ...(code ? { code } : {}) }) });
+/** What the person ticked on the login page. Each is sent only when ticked. */
+export interface LoginOptions {
+  /** A 7-day session instead of 12 hours. */
+  keepSignedIn?: boolean;
+  /** With a code: this browser may skip the code for the installation's days. */
+  rememberDevice?: boolean;
+}
+
+export function login(
+  email: string,
+  password: string,
+  code?: string,
+  options: LoginOptions = {}
+): Promise<{ token: string; mustEnrolTotp?: boolean }> {
+  return request('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      password,
+      ...(code ? { code } : {}),
+      ...(options.keepSignedIn ? { keepSignedIn: true } : {}),
+      ...(code && options.rememberDevice ? { rememberDevice: true } : {}),
+    }),
+  });
 }
 
 // ── Two-factor authentication (#229) ────────────────────────────────────────
@@ -421,6 +529,32 @@ export function endOtherSessions(): Promise<void> {
   return request('/me/sessions', { method: 'DELETE' });
 }
 
+// ── Remembered devices — browsers that may skip the 2FA code a while ────────
+export interface RememberedDevice {
+  id: string;
+  /** Browser and system, from its user agent ("Firefox on Windows"); null when it sent none. */
+  label: string | null;
+  createdAt: string;
+  /** When it stops skipping the code — fixed when it was ticked, never renewed. */
+  expiresAt: string;
+  lastUsedAt: string | null;
+  /** The browser making this request. */
+  current: boolean;
+}
+
+export function listRememberedDevices(): Promise<RememberedDevice[]> {
+  return request('/me/devices');
+}
+
+/** Forget one: that browser is asked for the code at its next sign-in. */
+export function forgetDevice(id: string): Promise<void> {
+  return request(`/me/devices/${id}`, { method: 'DELETE' });
+}
+
+export function forgetAllDevices(): Promise<void> {
+  return request('/me/devices', { method: 'DELETE' });
+}
+
 // ── API tokens (#228) — a credential a script can hold ──────────────────────
 /** `write` covers anything that changes state; `admin` covers the panel itself. */
 export type ApiScope = 'write' | 'admin';
@@ -461,7 +595,7 @@ export function changePassword(currentPassword: string, newPassword: string): Pr
 }
 
 /** Administrator-only account list — how a panel admin sees who has access. */
-export function listUsers(): Promise<CurrentUser[]> {
+export function listUsers(): Promise<AccountRow[]> {
   return request('/users');
 }
 
@@ -473,9 +607,88 @@ export function resetUserPassword(id: string, newPassword: string): Promise<void
   return request(`/users/${id}/password`, { method: 'POST', body: JSON.stringify({ newPassword }) });
 }
 
+/** Change an account's role, name, address or whether it is disabled — the rank rules decide. */
+export function updateUser(
+  id: string,
+  patch: { platformRole?: PlatformRole; displayName?: string; email?: string; disabled?: boolean }
+): Promise<CurrentUser> {
+  return request(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/**
+ * Delete an account. One that owns servers or teams needs `newOwnerId` — without
+ * it the API answers 409 with `{ servers, teams }` (an `ApiError` whose `body` has them).
+ */
+export function deleteUser(id: string, newOwnerId?: string): Promise<{ serversMoved: number; teamsMoved: number }> {
+  return request(`/users/${id}`, { method: 'DELETE', body: JSON.stringify(newOwnerId ? { newOwnerId } : {}) });
+}
+
 /** Administrator-created account: the way in when self-registration is closed. */
 export function createUser(input: { email: string; password: string; displayName?: string; platformRole?: PlatformRole }): Promise<CurrentUser> {
   return request('/users', { method: 'POST', body: JSON.stringify(input) });
+}
+
+// ── Platform roles ────────────────────────────────────────────────────────────
+/** How the Roles editor groups permissions. */
+export type PermissionGroup = 'servers' | 'nodes' | 'proxy' | 'accounts' | 'system' | 'other';
+
+/** One platform permission, with the words the panel shows — from the orchestrator, never copied here. */
+export interface PermissionInfo {
+  id: PlatformPermission;
+  group: PermissionGroup;
+  label: string;
+  /** A permission this one only adds to: a role holds it only with that one too. */
+  requires?: PlatformPermission;
+}
+
+/** A platform role as `GET /roles` lists it, with what the caller may do to it. */
+export interface PlatformRoleInfo {
+  slug: PlatformRole;
+  name: string;
+  builtIn: boolean;
+  /** Owner and admin: every permission, always. */
+  locked: boolean;
+  permissions: PlatformPermission[];
+  /** How many accounts have it. */
+  accounts: number;
+  editable: boolean;
+  deletable: boolean;
+  /** Permissions this role can never be given here (the default role on hosted). */
+  forbidden: PlatformPermission[];
+  /** Every new account gets this role. */
+  isDefault: boolean;
+  /** Whether the caller may make it the default. */
+  canMakeDefault: boolean;
+}
+
+export interface RolesAnswer {
+  permissions: PermissionInfo[];
+  roles: PlatformRoleInfo[];
+  canCreate: boolean;
+  /** The slug of the role every new account gets. */
+  defaultRole: PlatformRole;
+}
+
+export function listRoles(): Promise<RolesAnswer> {
+  return request('/roles');
+}
+
+export function createRole(input: { name: string; permissions: PlatformPermission[] }): Promise<PlatformRoleInfo> {
+  return request('/roles', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function updateRole(slug: string, patch: { name?: string; permissions?: PlatformPermission[] }): Promise<PlatformRoleInfo> {
+  return request(`/roles/${encodeURIComponent(slug)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** Make a role the one every new account gets. */
+export function setDefaultRole(slug: string): Promise<PlatformRoleInfo> {
+  return request('/roles/default', { method: 'PUT', body: JSON.stringify({ slug }) });
+}
+
+/** Delete a role; its accounts move to `replacement` (the default role when absent). */
+export function deleteRole(slug: string, replacement?: string): Promise<{ accountsMoved: number }> {
+  return request(`/roles/${encodeURIComponent(slug)}`, { method: 'DELETE', body: JSON.stringify(replacement ? { replacement } : {}) });
 }
 
 // ── Runtime config (edition flag) ─────────────────────────────────────────────
@@ -636,6 +849,68 @@ export interface SystemReport {
 
 export function getSystemReport(): Promise<SystemReport> {
   return request('/admin/system');
+}
+
+// ── Private registry logins (community; orchestrator registryRoutes.ts) ────────
+export type RegistryTestResult = 'ok' | 'unauthorized' | 'unreachable';
+
+/** A stored login as a manager sees it. The password or token is never sent back. */
+export interface RegistryLogin {
+  id: string;
+  label: string;
+  host: string;
+  username?: string;
+  hasSecret?: true;
+  createdBy?: string;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  lastTestedAt?: string | null;
+  lastTestResult?: RegistryTestResult | null;
+  lastTestMessage?: string | null;
+  lastUsedAt?: string | null;
+  /** Managers only: the servers that pull with it. */
+  servers?: { deploymentId: string; name: string }[];
+}
+
+export interface RegistryList {
+  /** False without a usable SECRETS_KEY: nothing can be stored. */
+  available: boolean;
+  problem: string | null;
+  items: RegistryLogin[];
+}
+
+export interface RegistryTest {
+  result: RegistryTestResult;
+  message: string;
+}
+
+export function listRegistries(): Promise<RegistryList> {
+  return request('/registries');
+}
+
+export function addRegistry(input: { label?: string; host: string; username: string; secret: string }): Promise<{ credential: RegistryLogin; test: RegistryTest }> {
+  return request('/registries', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function testRegistry(id: string): Promise<{ credential: RegistryLogin; test: RegistryTest }> {
+  return request(`/registries/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+export function removeRegistry(id: string): Promise<void> {
+  return request(`/registries/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export interface RegistryTags {
+  reachable: boolean;
+  unauthorized: boolean;
+  tags: string[];
+  message?: string;
+}
+
+/** An image's tags on its private registry, asked with a login (`registries.use`). */
+export function registryTags(id: string, image: string): Promise<RegistryTags> {
+  return request(`/registries/${encodeURIComponent(id)}/tags?image=${encodeURIComponent(image)}`);
 }
 
 // ── Billing (hosted edition; proxied through the orchestrator, #149) ───────────
@@ -1027,14 +1302,22 @@ export function listDeploymentEvents(id: string, opts: { limit?: number; offset?
 
 export interface UpdateDeploymentInput {
   name?: string;
+  /** An administrator's "Continue anyway" for ports outside the node's range (#520); refused (403) for anyone else. */
+  allowPortsOutsideRange?: boolean;
   /** Edit an egg server through its own variables (#272), validated server-side. */
   eggValues?: Record<string, string>;
   dockerImage?: string;
   ports?: Record<string, string>;
   env?: Record<string, string>;
+  /** Which variables to mask; omitted keeps the stored marks for the names still there. */
+  secretEnvKeys?: string[];
+  /** Seconds to shut down when stopped (1–600); null = Docker's default. */
+  stopTimeoutSec?: number | null;
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];
+  /** Attach, change (`registries.use`) or drop (`null`) the registry login the image is pulled with. */
+  registryCredentialId?: string | null;
 }
 
 /**
@@ -1117,8 +1400,8 @@ export function updateImage(id: string): Promise<{ status: string; recreate: boo
  * Platform administrators only. Answers once the move is accepted; progress is
  * in the server's activity.
  */
-export function migrateDeployment(id: string, nodeId: string): Promise<{ status: string; nodeId: string }> {
-  return request(`/deployments/${id}/migrate`, { method: 'POST', body: JSON.stringify({ nodeId }) });
+export function migrateDeployment(id: string, nodeId: string, allowPortsOutsideRange = false): Promise<{ status: string; nodeId: string }> {
+  return request(`/deployments/${id}/migrate`, { method: 'POST', body: JSON.stringify({ nodeId, ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}) }) });
 }
 
 /** Make one of a server's host ports the one shown first (#233). */
@@ -1145,12 +1428,22 @@ export function setNodePortRange(nodeId: string, range: { start: number; end: nu
 
 // ── The built-in reverse proxy (orchestrator proxyRoutes.ts) — administrators, community edition ──
 
+/**
+ * What a route speaks on its entry port. HTTP, HTTPS and Minecraft are routed
+ * by the name a client used; TCP and UDP carry none, so their entry port goes
+ * to one server whatever the domain.
+ */
+export type RouteProtocol = 'http' | 'https' | 'minecraft' | 'tcp' | 'udp';
+
 export interface ProxyRoute {
   id: string;
   deploymentId: string;
   domain: string;
   containerPort: number;
   lanOnly: boolean;
+  /** The entry node port it answers on: 80 is always HTTP, 443 HTTPS and 25565 Minecraft; any other port says in `protocol`. */
+  entryPort: number;
+  protocol: RouteProtocol;
   createdBy: string;
   createdAt: string;
 }
@@ -1167,7 +1460,15 @@ export interface ProxyAgentStatus {
   running: boolean;
   role: ProxyRole;
   /** What it publishes: an internal node only its forwarding port. */
-  ports: { forward: number; http?: number; https?: number } | null;
+  ports: {
+    forward: number;
+    http?: number;
+    https?: number;
+    /** The extra web entry ports an entry node publishes. */
+    extra?: number[];
+    /** Its TCP and UDP routes' ports. */
+    streams?: Array<{ port: number; protocol: 'tcp' | 'udp' }>;
+  } | null;
   routes: number | null;
   configuredPorts: { http: number; https: number; forward: number } | null;
   problem: string | null;
@@ -1212,8 +1513,6 @@ export type ProxyOverviewNode = Omit<NodeProxy, 'routes' | 'entryNodes'> & { id:
 /** One domain on the Proxy tab, with where it answers. */
 export interface ProxyOverviewRoute extends ProxyRoute {
   serverName: string | null;
-  /** A Minecraft server players join by this name, not a website. */
-  game?: boolean;
   node: { id: string; name: string } | null;
   /** The entry nodes that answer for it. */
   entryNodeIds: string[];
@@ -1221,15 +1520,22 @@ export interface ProxyOverviewRoute extends ProxyRoute {
   problem: string | null;
 }
 
-/** The whole cluster's reverse proxy at once — every node and every domain (administrators, community). */
-export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[] }> {
+/**
+ * The whole cluster's reverse proxy at once — every node and every route,
+ * sorted by domain, then entry port (administrators, community). `entryPorts`:
+ * the ports beside 80, 443 and 25565 the routes use, which every entry node
+ * opens — "9000", "7777/udp".
+ */
+export function getProxyOverview(): Promise<{ nodes: ProxyOverviewNode[]; routes: ProxyOverviewRoute[]; entryPorts?: string[] }> {
   return request('/proxy');
 }
 
 /** A server's domains, the node it is on, and which entry nodes answer for them. */
 export interface ServerRoutes {
-  /** `game`: a Minecraft server's own port, so players join by it. `gamePortProblem`: why this domain cannot work. */
-  routes: Array<ProxyRoute & { game?: boolean; gamePortProblem?: string | null }>;
+  /** `gamePortProblem`: why this route cannot work (a game's port over HTTP). `problem`: why not every entry node answers it. */
+  routes: Array<ProxyRoute & { gamePortProblem?: string | null; problem?: string | null }>;
+  /** The ports other servers hold on these same domains, and every other server's TCP and UDP ports (those hold the port for every name). */
+  elsewhere?: Array<{ domain: string; entryPort: number; protocol: RouteProtocol; serverName: string | null }>;
   node: { id: string; name: string; role: ProxyRole } | null;
   entryNodes: Array<ProxyEntryNode & { serves: boolean }>;
   /** Why some or all entry nodes do not answer for them; null when every one does. */
@@ -1240,8 +1546,24 @@ export function listServerRoutes(id: string): Promise<ServerRoutes> {
   return request(`/deployments/${id}/routes`);
 }
 
-export function addServerRoute(id: string, route: { domain: string; containerPort: number; lanOnly: boolean }): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+/**
+ * One route: a domain on an entry port and protocol, to one of this server's
+ * container ports. `tcp+udp` makes two, on the same port.
+ */
+export function addServerRoute(
+  id: string,
+  route: { domain: string; containerPort: number; lanOnly: boolean; entryPort: number; protocol: RouteProtocol | 'tcp+udp' },
+): Promise<{ route: ProxyRoute; routes?: ProxyRoute[]; sync: ProxySyncOutcome }> {
   return request(`/deployments/${id}/routes`, { method: 'POST', body: JSON.stringify(route) });
+}
+
+/** Change where a route goes, who may use it, and its entry port and protocol; the domain itself stays. */
+export function updateServerRoute(
+  id: string,
+  routeId: string,
+  change: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol },
+): Promise<{ route: ProxyRoute; sync: ProxySyncOutcome }> {
+  return request(`/deployments/${id}/routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', body: JSON.stringify(change) });
 }
 
 export function removeServerRoute(id: string, routeId: string): Promise<{ sync: ProxySyncOutcome }> {
@@ -1282,7 +1604,10 @@ async function streamSse(path: string, onData: (data: string) => void, signal: A
     headers: token ? { authorization: `Bearer ${token}` } : {},
     signal,
   });
-  if (!res.ok || !res.body) throw new ApiError(res.status, 'stream unavailable');
+  if (!res.ok || !res.body) {
+    await endIfSessionExpired(res, token);
+    throw new ApiError(res.status, 'stream unavailable');
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
@@ -1340,14 +1665,44 @@ export async function uploadFile(id: string, path: string, file: Blob): Promise<
   });
   if (!res.ok) {
     let message = res.statusText;
+    let body: { error?: string } | null = null;
     try {
-      const body = (await res.json()) as { error?: string };
+      body = (await res.json()) as { error?: string };
       if (body?.error) message = body.error;
     } catch {
       // non-JSON error body; keep the status text
     }
+    await endIfSessionExpired(res, token, body);
     throw new ApiError(res.status, message);
   }
+}
+
+/**
+ * Upload a whole folder: a tar (built by `siteUpload.ts`) unpacked into `dir`,
+ * emptied first when `clear`. The server sets owner and mode.
+ */
+export async function uploadArchive(id: string, dir: string, tar: Blob, clear: boolean): Promise<{ files: number; dirs: number; bytes: number }> {
+  const token = getToken();
+  const res = await fetch(`${BASE}/deployments/${id}/files/archive?path=${encodeURIComponent(dir)}&clear=${clear}`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/x-tar',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: tar,
+  });
+  type Answer = { error?: string; files?: number; dirs?: number; bytes?: number };
+  let body: Answer | null = null;
+  try {
+    body = (await res.json()) as Answer;
+  } catch {
+    // no JSON body
+  }
+  if (!res.ok) {
+    await endIfSessionExpired(res, token, body);
+    throw new ApiError(res.status, body?.error ?? res.statusText);
+  }
+  return { files: body?.files ?? 0, dirs: body?.dirs ?? 0, bytes: body?.bytes ?? 0 };
 }
 
 export function makeDir(id: string, path: string): Promise<void> {
@@ -1430,6 +1785,7 @@ export async function downloadBackup(id: string, backupId: string): Promise<{ bl
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    await endIfSessionExpired(res, token, body);
     throw new ApiError(res.status, body?.error ?? res.statusText, body);
   }
   const disposition = res.headers.get('content-disposition') ?? '';

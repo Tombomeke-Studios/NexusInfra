@@ -36,6 +36,31 @@ model User {
   totpEnabledAt DateTime?
   // When the address was shown to reach its owner (#367); null until then.
   emailVerifiedAt DateTime?
+  // Set while an administrator has locked the account out: no sign-in, API
+  // token or SFTP. Its servers keep running; clearing it restores everything.
+  disabledAt DateTime?
+}
+
+// A platform role: what an account's `platformRole` points at. The four
+// built-ins are seeded by their migration; owner and admin always hold every
+// permission whatever is stored (platform.ts). Accounts point at the slug.
+model PlatformRole {
+  slug        String                @id
+  name        String
+  // Space-separated platform permissions; one this release does not know is ignored.
+  permissions String                @default("")
+  createdAt   DateTime              @default(now())
+  defaultFor  PlatformRoleDefault[]
+}
+
+// Which platform role every new account gets: one row, always id 1, seeded as
+// `user` by its migration. A row rather than a flag on each role, so there is
+// exactly one default by construction, and its foreign key refuses deleting
+// the role that is the default. Never owner or admin (platformRoles.ts).
+model PlatformRoleDefault {
+  id   Int          @id
+  slug String
+  role PlatformRole @relation(fields: [slug], references: [slug], onDelete: Restrict)
 }
 
 // One unused recovery code (#229) — the answer to a lost phone. Stored as a
@@ -160,9 +185,19 @@ model ServerConfig {
   // as a JSON list. The egg's own data directory is not stored here — it
   // follows the catalogue, like dataPath's mount point does.
   persistPaths    String       @default("[]")
+  // Which environment variables the panel masks, as a JSON list of names. A
+  // display hint, not protection: who may see values at all is the API's call.
+  secretEnvKeys   String       @default("[]")
+  // Seconds the server gets to shut down when stopped (the container's
+  // StopTimeout). Null: Docker's default of 10.
+  stopTimeoutSec  Int?
   // How many backups to keep, and for how long (#232), as JSON. Empty keeps
   // everything, which is what every server did before this existed.
   backupRetention String       @default("{}")
+  // The panel's registry login (Credential) its image is pulled with, if any.
+  // No foreign key, so adding it is a plain new column: removing the login
+  // clears it in the same transaction. The server keeps running.
+  registryCredentialId String?
   type            String       @default("generic")
   createdAt       DateTime     @default(now())
   deployments     Deployment[]
@@ -199,12 +234,19 @@ model ProxyRoute {
   id            String     @id
   deployment    Deployment @relation(fields: [deploymentId], references: [id])
   deploymentId  String
-  domain        String     @unique
+  domain        String
+  // The entry port it answers on and what it speaks there: http, https,
+  // minecraft, tcp or udp. One domain on one entry port and protocol goes to one
+  // place: this index is the guard against two at once. The rest (HTTP and
+  // HTTPS on one port, a TCP or UDP port for one server) is checked before.
+  entryPort     Int        @default(80)
+  protocol      String     @default("http")
   containerPort Int
   lanOnly       Boolean    @default(true)
   createdBy     String
   createdAt     DateTime   @default(now())
 
+  @@unique([domain, entryPort, protocol])
   @@index([deploymentId])
 }
 
@@ -305,6 +347,50 @@ model ApiToken {
   createdAt  DateTime  @default(now())
   lastUsedAt DateTime?
   expiresAt  DateTime?
+
+  @@index([userId])
+}
+
+// A login the panel holds for something outside it — today a private container
+// registry it pulls images from, later a Git host or a DNS provider. Panel-wide
+// and kept by administrators. `kinds` is a set (comma-separated) so one token
+// may serve several purposes. `secret` is sealed with SECRETS_KEY (secretBox.ts)
+// and is never returned by the API; who added and changed it, and when it was
+// last tested and used, are kept beside it.
+model Credential {
+  id              String    @id
+  label           String
+  kinds           String    @default("registry")
+  // The registry's host (and port), normalized: Docker Hub is always docker.io.
+  host            String
+  username        String
+  secret          String
+  createdBy       String
+  updatedBy       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now())
+  lastTestedAt    DateTime?
+  // ok, unauthorized or unreachable — what the last test said.
+  lastTestResult  String?
+  lastTestMessage String?
+  lastUsedAt      DateTime?
+
+  @@index([host])
+}
+
+// A browser that may skip the two-factor code for a while ("Remember this
+// device"). The browser keeps the secret; only its digest is stored. Ends at
+// expiresAt, fixed when it was ticked, and is forgotten by anything that says
+// someone else may be in the account.
+model RememberedDevice {
+  id         String    @id
+  userId     String
+  secretHash String    @unique
+  // Which browser, from its user agent, so a person can recognise it in a list.
+  label      String?
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  lastUsedAt DateTime?
 
   @@index([userId])
 }

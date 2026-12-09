@@ -52,6 +52,20 @@ export interface AppEntry {
   database?: AppDatabase;
   /** Kept for servers made from it; no longer offered. */
   hidden?: boolean;
+  /**
+   * Where the site's files go, for a server that serves files you upload: the
+   * wizard offers a folder or .zip for it, and the Files tab opens there. `uid`
+   * and `gid` own what is uploaded — the image's web user — when the image
+   * needs that; without them uploads are root's (the official images read
+   * root's files fine). Not on WordPress: its files are its own.
+   */
+  webRoot?: WebRoot;
+}
+
+export interface WebRoot {
+  path: string;
+  uid?: number;
+  gid?: number;
 }
 
 /** The variables the PHP website and any generic app get: one name each, no surprises. */
@@ -70,6 +84,7 @@ export const APPS: AppEntry[] = [
     versions: { hubRepo: 'library/nginx', tagPattern: '^(\\d+\\.\\d+)-alpine$', tagTemplate: '{v}-alpine', fallback: ['1.31', '1.30'], max: 2 },
     port: 80,
     persistPaths: ['/usr/share/nginx/html'],
+    webRoot: { path: '/usr/share/nginx/html' },
   },
   {
     // webdevops/php-nginx: nginx and PHP-FPM in one image, with the extensions a
@@ -87,6 +102,10 @@ export const APPS: AppEntry[] = [
     port: 80,
     persistPaths: ['/app'],
     env: { WEB_DOCUMENT_ROOT: '/app' },
+    // PHP-FPM runs as the image's `application` user, uid/gid 1000
+    // (APPLICATION_UID/GID in the image), so a site that writes its own files
+    // (uploads, caches) can.
+    webRoot: { path: '/app', uid: 1000, gid: 1000 },
     database: { engines: ['mariadb', 'mysql', 'postgres'], required: false, env: GENERIC_DB_ENV },
   },
 
@@ -214,6 +233,7 @@ export const APPS: AppEntry[] = [
     versions: { hubRepo: 'library/nginx', tagPattern: '^(\\d+\\.\\d+)-alpine$', tagTemplate: '{v}-alpine', fallback: ['1.31', '1.30'], max: 2 },
     port: 80,
     persistPaths: ['/usr/share/nginx/html', '/etc/nginx/conf.d'],
+    webRoot: { path: '/usr/share/nginx/html' },
   },
   {
     id: 'caddy',
@@ -238,6 +258,7 @@ export const APPS: AppEntry[] = [
     versions: { hubRepo: 'library/httpd', tagPattern: '^(\\d+\\.\\d+)-alpine$', tagTemplate: '{v}-alpine', fallback: ['2.4'], max: 1 },
     port: 80,
     persistPaths: ['/usr/local/apache2/htdocs'],
+    webRoot: { path: '/usr/local/apache2/htdocs' },
   },
 
   // ── Databases on their own ─────────────────────────────────────────────────
@@ -316,6 +337,24 @@ export const APPS: AppEntry[] = [
 
 export function getApp(id: string): AppEntry | null {
   return APPS.find((a) => a.id === id) ?? null;
+}
+
+/** The catalogue entry a server was made from (`type` is `app:<id>`), or null. */
+export function appOfType(type: string): AppEntry | null {
+  return type.startsWith('app:') ? getApp(type.slice(4)) : null;
+}
+
+/**
+ * Who owns what is uploaded into `dir` on a server of this type: the web root's
+ * user for the web root and anything under it, otherwise nobody in particular
+ * (null — root, as any other upload). `dir` is an absolute container path.
+ */
+export function uploadOwnerFor(type: string, dir: string): { uid: number; gid: number } | null {
+  const root = appOfType(type)?.webRoot;
+  if (!root || root.uid === undefined || root.gid === undefined) return null;
+  const clean = '/' + dir.split('/').filter((s) => s && s !== '.').join('/');
+  if (dir.split('/').includes('..')) return null;
+  return clean === root.path || clean.startsWith(`${root.path}/`) ? { uid: root.uid, gid: root.gid } : null;
 }
 
 export class AppValidationError extends Error {}

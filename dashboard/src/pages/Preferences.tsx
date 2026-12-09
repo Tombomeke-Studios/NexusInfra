@@ -35,7 +35,7 @@ export function Preferences() {
         </strong>
 
         <Field label="Default type">
-          <Seg options={[{ value: 'game', label: 'Game server' }, { value: 'website', label: 'Website' }, { value: 'app', label: 'Application' }]} value={d.type} onChange={(v) => set('type', v as DeploymentDefaults['type'])} />
+          <Seg options={[{ value: 'app', label: 'Application' }, { value: 'website', label: 'Website' }, { value: 'game', label: 'Game server' }]} value={d.type} onChange={(v) => set('type', v as DeploymentDefaults['type'])} />
         </Field>
 
         <Field label="Default size">

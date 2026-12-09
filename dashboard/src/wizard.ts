@@ -36,28 +36,37 @@ export function formatCores(cores: number): string {
 }
 
 /**
- * One cell of the CPU preview: how much of it other servers hold and how much
- * this one would, each from 0 to 1. Cells are cores, or groups of cores on a
- * machine too big to draw one per core.
+ * One cell of the CPU preview: how much of it other active servers hold, how much
+ * stopped servers would take if started (drawn, not counted), and how much this
+ * one would, each from 0 to 1. Cells are cores, or groups of cores on a machine
+ * too big to draw one per core.
  */
 export interface CpuCell {
   other: number;
+  stopped: number;
   mine: number;
 }
 
 const MAX_CELLS = 16;
 
-export function cpuCells(total: number, committed: number, requested: number): { cells: CpuCell[]; coresPerCell: number } {
+/**
+ * Cells in order: other active servers, then this server, then stopped ones.
+ * Stopped servers are not counted, so they only get the room this server leaves:
+ * a request that fits is never pushed off the end by them.
+ */
+export function cpuCells(total: number, committed: number, requested: number, stopped = 0): { cells: CpuCell[]; coresPerCell: number } {
   if (!(total > 0)) return { cells: [], coresPerCell: 1 };
   const coresPerCell = total <= MAX_CELLS ? 1 : Math.ceil(total / MAX_CELLS);
   const count = Math.ceil(total / coresPerCell);
   const other = Math.max(0, committed) / coresPerCell;
   const mine = Math.max(0, requested) / coresPerCell;
+  const idle = Math.max(0, Math.min(stopped, total - committed - requested)) / coresPerCell;
   const cells: CpuCell[] = [];
   for (let i = 0; i < count; i++) {
     const o = clamp01(other - i);
     const m = clamp01(other + mine - i) - o;
-    cells.push({ other: round2(o), mine: round2(Math.max(0, m)) });
+    const s = clamp01(other + mine + idle - i) - o - m;
+    cells.push({ other: round2(o), stopped: round2(Math.max(0, s)), mine: round2(Math.max(0, m)) });
   }
   return { cells, coresPerCell };
 }
@@ -166,6 +175,46 @@ export function imageReference(input: { registry: string; host: string; name: st
   if (!IMAGE_TAG.test(tag)) return { ref: null, problem: 'A tag is letters, digits and . _ - (at most 128), not starting with . or -.' };
   const ref = `${host ? `${host}/` : ''}${name}:${tag}`;
   return looksLikeImage(ref) ? { ref, problem: null } : { ref: null, problem: 'That is not an image Docker can pull.' };
+}
+
+/** Docker Hub's own names for itself: a reference naming one is a Docker Hub image. */
+const DOCKER_HUB_HOSTS = ['docker.io', 'index.docker.io', 'registry-1.docker.io'];
+
+/**
+ * A whole reference pasted into the "another image" form's Image field
+ * (`ghcr.io/fluxerapp/fluxer:2026.1204.133614`), split into the form's fields,
+ * so nobody has to take a registry's copy-paste line apart by hand.
+ *
+ * `registry: null` means the text named no registry: only the tag is split off
+ * and the registry already chosen stays. A known host picks its entry; any other
+ * becomes "Another registry…" with that address — `imageReference` still checks
+ * it. Null when there is nothing to split (a plain name, an empty field) or the
+ * reference pins a digest, which the form has no field for.
+ */
+export function splitImageReference(text: string): { registry: string | null; host: string; name: string; tag: string } | null {
+  let rest = text.trim().replace(/^docker\s+pull\s+/i, '').replace(/^(?:docker|https?):\/\//i, '');
+  if (!rest || /\s/.test(rest) || rest.includes('@')) return null;
+  let host: string | null = null;
+  const slash = rest.indexOf('/');
+  if (slash > 0) {
+    const first = rest.slice(0, slash);
+    // Docker's own rule: a first part with a dot or a port, or localhost, is a registry.
+    if (first.includes('.') || first.includes(':') || first.toLowerCase() === 'localhost') {
+      host = first.toLowerCase();
+      rest = rest.slice(slash + 1);
+    }
+  }
+  let tag = '';
+  const colon = rest.lastIndexOf(':');
+  if (colon > rest.lastIndexOf('/')) {
+    tag = rest.slice(colon + 1);
+    rest = rest.slice(0, colon);
+  }
+  if (host === null && !tag) return null;
+  if (host === null) return { registry: null, host: '', name: rest, tag };
+  if (DOCKER_HUB_HOSTS.includes(host)) return { registry: 'docker-hub', host: '', name: rest.replace(/^library\//, ''), tag };
+  const known = REGISTRIES.find((r) => r.host === host && r.host !== '');
+  return known ? { registry: known.id, host: '', name: rest, tag } : { registry: 'other', host, name: rest, tag };
 }
 
 export const SOURCE_LABELS: Record<ImageSource, string> = {

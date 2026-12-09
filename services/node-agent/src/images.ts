@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
-import type { ContainerRuntime } from './runtime.js';
+import type { ContainerRuntime, RegistryAuth } from './runtime.js';
+import { parsePullRequest } from './pullRoutes.js';
 
 // Is there a newer image for a server's tag (#239)?
 //
@@ -37,20 +38,34 @@ export function imageUpdateStatus(facts: Omit<ImageFacts, 'image'>): ImageUpdate
   return local.includes(facts.remoteDigest) ? 'current' : 'update-available';
 }
 
-/** Internal HTTP: `GET /images/status?image=&containerId=` — the orchestrator asks, the panel shows. */
+/**
+ * Internal HTTP: `GET /images/status?image=&containerId=` — the orchestrator asks,
+ * the panel shows. `POST /images/status` with `{ image, containerId?, auth }` asks
+ * a private registry with a login, in memory only (pullRoutes.ts) — a login never
+ * goes in a query string, which proxies and logs keep.
+ */
 export function createImageRouter(runtime: ContainerRuntime): Router {
   const router = Router();
-  router.get('/images/status', async (req: Request, res: Response) => {
-    const image = typeof req.query.image === 'string' ? req.query.image.trim() : '';
-    if (!image) return res.status(400).json({ error: 'image is required' });
-    const containerId = typeof req.query.containerId === 'string' && req.query.containerId ? req.query.containerId : undefined;
+  const answer = async (res: Response, image: string, containerId: string | undefined, auth: RegistryAuth | undefined) => {
     try {
-      const facts = await runtime.imageFacts(image, containerId);
+      const facts = await runtime.imageFacts(image, containerId, auth);
       const localDigest = facts.localRepoDigests.map(digestOf).find(Boolean) ?? null;
       return res.json({ image, status: imageUpdateStatus(facts), remoteDigest: facts.remoteDigest, localDigest, checkedAt: new Date().toISOString() });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'could not inspect the image' });
     }
+  };
+  router.get('/images/status', async (req: Request, res: Response) => {
+    const image = typeof req.query.image === 'string' ? req.query.image.trim() : '';
+    if (!image) return res.status(400).json({ error: 'image is required' });
+    const containerId = typeof req.query.containerId === 'string' && req.query.containerId ? req.query.containerId : undefined;
+    return answer(res, image, containerId, undefined);
+  });
+  router.post('/images/status', async (req: Request, res: Response) => {
+    const parsed = parsePullRequest(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    const containerId = typeof req.body?.containerId === 'string' && req.body.containerId ? req.body.containerId : undefined;
+    return answer(res, parsed.image, containerId, parsed.auth ?? undefined);
   });
   return router;
 }

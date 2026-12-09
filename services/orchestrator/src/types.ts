@@ -25,6 +25,20 @@ export interface UserRecord {
   totpEnabledAt?: string | null;
   /** When the address was shown to reach its owner (#367); null or absent until then. */
   emailVerifiedAt?: string | null;
+  /** Set while an administrator has locked the account out; null or absent otherwise. */
+  disabledAt?: string | null;
+}
+
+/** A platform role as stored: built-in or made by an administrator. `platform.ts` turns these into the role table. */
+export interface PlatformRoleRecord {
+  /** What an account's `platformRole` names. Never changes. */
+  slug: string;
+  name: string;
+  /** Platform permissions; one this release does not know is ignored when read. */
+  permissions: string[];
+  createdAt: string;
+  /** Whether every new account gets this role — exactly one role is. */
+  isDefault: boolean;
 }
 
 export interface CreateUserInput {
@@ -35,6 +49,15 @@ export interface CreateUserInput {
   platformRole: string;
   /** Set when whoever creates the account vouches for the address (#367). */
   emailVerifiedAt?: string | null;
+}
+
+export interface UpdateUserInput {
+  platformRole?: string;
+  displayName?: string;
+  /** Already normalised and checked to be free by the caller. */
+  email?: string;
+  /** Lock the account out (a time) or let it back in (null). */
+  disabledAt?: string | null;
 }
 
 export type NodeHealth = 'healthy' | 'degraded' | 'offline';
@@ -151,8 +174,14 @@ export interface ServerConfigRecord {
    * application — which has no egg to say where its data lives — keeps it.
    */
   persistPaths: string[];
+  /** Environment variables the panel masks (names); generated passwords start here. */
+  secretEnvKeys: string[];
+  /** Seconds the server gets to shut down when stopped; null = Docker's 10 (shared `stopTimeout.ts`). */
+  stopTimeoutSec: number | null;
   /** How many backups to keep and for how long (#232); empty keeps all. */
   backupRetention: BackupRetention;
+  /** The panel's registry login this server's image is pulled with; null for a public image. */
+  registryCredentialId: string | null;
   type: string;
   createdAt: string;
 }
@@ -231,15 +260,27 @@ export interface DeploymentView extends DeploymentRecord {
 
 export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgres';
 
+/**
+ * What a route speaks on its entry port. http, https and minecraft are routed
+ * by the name a client used; tcp and udp carry no name, so their entry port
+ * goes to one server whatever the domain.
+ */
+export type RouteProtocol = 'http' | 'https' | 'minecraft' | 'tcp' | 'udp';
+export const ROUTE_PROTOCOLS: RouteProtocol[] = ['http', 'https', 'minecraft', 'tcp', 'udp'];
+
 /** A domain the node's reverse proxy sends to one of a server's container ports (proxyRoutes.ts). */
 export interface ProxyRouteRecord {
   id: string;
   deploymentId: string;
-  /** Lower case, unique across the platform. */
+  /** Lower case. Unique per entry port across the platform. */
   domain: string;
   containerPort: number;
   /** Answered only for addresses in the node's LAN ranges. */
   lanOnly: boolean;
+  /** The entry port it answers on: 80 (HTTP), 443 (HTTPS), 25565 (Minecraft) or any other, which the entry nodes open while a route uses it. */
+  entryPort: number;
+  /** What it speaks there. 80 is always http and 443 always https. */
+  protocol: RouteProtocol;
   /** The administrator who made it. */
   createdBy: string;
   createdAt: string;
@@ -416,7 +457,11 @@ export interface DeploymentDetail extends DeploymentView {
   autoRestart: boolean;
   /** Directories kept across restarts in addition to the egg's own (#324). */
   persistPaths: string[];
+  secretEnvKeys: string[];
+  stopTimeoutSec: number | null;
   backupRetention: BackupRetention;
+  /** The registry login the image is pulled with (registry logins); null for none. */
+  registryCredentialId: string | null;
 }
 
 export interface UpsertNodeInput {
@@ -448,6 +493,9 @@ export interface CreateServerConfigInput {
   /** Import an existing host directory as this server's data directory (#268). */
   dataPath?: string | null;
   persistPaths?: string[];
+  secretEnvKeys?: string[];
+  stopTimeoutSec?: number | null;
+  registryCredentialId?: string | null;
   type?: string;
 }
 
@@ -495,7 +543,11 @@ export interface UpdateServerConfigInput {
   resourceLimits?: ResourceLimits;
   autoRestart?: boolean;
   persistPaths?: string[];
+  secretEnvKeys?: string[];
+  stopTimeoutSec?: number | null;
   backupRetention?: BackupRetention;
+  /** Attach a registry login, or with null detach it. */
+  registryCredentialId?: string | null;
 }
 
 /** One signed-in session (#227). A token names one; deleting it ends that login. */
@@ -530,6 +582,77 @@ export interface ApiTokenRecord {
   createdAt: string;
   lastUsedAt: string | null;
   expiresAt: string | null;
+}
+
+/**
+ * A browser allowed to skip the two-factor code until `expiresAt` ("Remember
+ * this device"). Like an API token, only the secret's digest is kept.
+ */
+export interface RememberedDeviceRecord {
+  id: string;
+  userId: string;
+  secretHash: string;
+  label: string | null;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface CreateRememberedDeviceInput {
+  userId: string;
+  secretHash: string;
+  label?: string | null;
+  expiresAt: string;
+}
+
+/** What a stored login is for (credentials.ts). A set: one token may serve several. */
+export type CredentialKind = 'registry' | 'git' | 'dns';
+
+/** How the last test of a login went (registryAuth.ts). */
+export type CredentialTestResult = 'ok' | 'unauthorized' | 'unreachable';
+
+/**
+ * A login the panel holds for something outside it — a private registry today.
+ * `secret` is sealed (secretBox.ts) and never leaves the orchestrator: every
+ * answer goes through `publicCredential`.
+ */
+export interface CredentialRecord {
+  id: string;
+  label: string;
+  kinds: CredentialKind[];
+  /** Normalized registry host (and port); Docker Hub is `docker.io`. */
+  host: string;
+  username: string;
+  secret: string;
+  createdBy: string;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastTestedAt: string | null;
+  lastTestResult: CredentialTestResult | null;
+  lastTestMessage: string | null;
+  lastUsedAt: string | null;
+}
+
+export interface CreateCredentialInput {
+  /** Chosen by the caller: the sealed secret is bound to it. */
+  id: string;
+  label: string;
+  kinds: CredentialKind[];
+  host: string;
+  username: string;
+  secret: string;
+  createdBy: string;
+}
+
+export interface UpdateCredentialInput {
+  label?: string;
+  kinds?: CredentialKind[];
+  host?: string;
+  username?: string;
+  secret?: string;
+  updatedBy?: string;
+  lastTest?: { at: string; result: CredentialTestResult; message: string | null };
 }
 
 export interface CreateApiTokenInput {
@@ -568,6 +691,49 @@ export interface Repository {
   listUsers(): Promise<UserRecord[]>;
   countUsers(): Promise<number>;
   setUserPassword(id: string, passwordHash: string): Promise<UserRecord | null>;
+  /** Change an account's role, name or address; an omitted field is left alone. Null when there is no such account. */
+  updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null>;
+  /**
+   * Move an account to another address, as one change: the account (confirmed —
+   * an administrator vouches for it), its shares (looked up by address; a
+   * pending invitation to the new address on a server it already shares is
+   * dropped), invitations waiting for the new address, and its email
+   * notification channels, which may only ever mail the account's own address.
+   */
+  changeUserEmail(id: string, email: string): Promise<UserRecord | null>;
+  /** Stop every webhook of this account reaching private addresses — it no longer may. */
+  restrictUserWebhooks(userId: string): Promise<void>;
+  /** What an account owns that must go to someone else before it can be deleted. */
+  accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }>;
+  /**
+   * Delete an account, in one transaction: its servers and the teams it owns go
+   * to `heirId` (whose now-redundant share or membership there is dropped), and
+   * everything that was only the account's — sessions, tokens, recovery codes,
+   * remembered devices, reset and confirmation links, notification channels,
+   * its shares and team memberships — goes with it. `heirId` may be null only
+   * when it owns nothing. Null when there is no such account.
+   */
+  deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null>;
+
+  // Platform roles (custom roles).
+  /** Every platform role, the built-ins included, oldest first; the one new accounts get says `isDefault`. */
+  listPlatformRoles(): Promise<PlatformRoleRecord[]>;
+  createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord>;
+  /**
+   * Make `slug` the role every new account gets, in place of the one that was.
+   * There is one default by construction, so two changes at once leave the
+   * later one. False when there is no such role.
+   */
+  setDefaultPlatformRole(slug: string): Promise<boolean>;
+  /** Rename a role or replace its permissions; null when there is no such role. */
+  updatePlatformRole(slug: string, patch: { name?: string; permissions?: string[] }): Promise<PlatformRoleRecord | null>;
+  /**
+   * Delete a role and move every account that has it to `replacement`, in one
+   * transaction — an account never points at a role that is gone. Answers the
+   * ids of the accounts moved, null when there is no such role, or
+   * `'is-default'` (nothing changed) when it is the role new accounts get.
+   */
+  deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null | 'is-default'>;
 
   // Teams (#177).
   createTeam(input: { id: string; name: string; ownerId: string }): Promise<TeamRecord>;
@@ -626,6 +792,34 @@ export interface Repository {
   deleteApiToken(id: string): Promise<void>;
   /** Record that a token was used, so a list can show what is still in service. */
   touchApiToken(id: string, at: string): Promise<void>;
+
+  // ── Remembered devices — a browser that may skip the 2FA code a while ─────
+  createRememberedDevice(input: CreateRememberedDeviceInput): Promise<RememberedDeviceRecord>;
+  /** The sign-in lookup: by digest, because the secret is never stored. */
+  getRememberedDeviceByHash(secretHash: string): Promise<RememberedDeviceRecord | null>;
+  listRememberedDevices(userId: string): Promise<RememberedDeviceRecord[]>;
+  getRememberedDevice(id: string): Promise<RememberedDeviceRecord | null>;
+  deleteRememberedDevice(id: string): Promise<void>;
+  /** Forget every device of an account — the code is asked again everywhere. */
+  deleteRememberedDevicesForUser(userId: string): Promise<void>;
+  touchRememberedDevice(id: string, at: string): Promise<void>;
+
+  // ── Stored logins (credentials.ts) — panel-wide, kept by administrators ────
+  createCredential(input: CreateCredentialInput): Promise<CredentialRecord>;
+  /** Every login, oldest first. */
+  listCredentials(): Promise<CredentialRecord[]>;
+  getCredential(id: string): Promise<CredentialRecord | null>;
+  /** Changes what is given; `updatedAt` moves on every change except a test result alone. */
+  updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null>;
+  /**
+   * Remove a login and detach it from every server that pulls with it, in one
+   * go. Returns those servers' deployment ids, so each can say so in its activity.
+   */
+  deleteCredential(id: string): Promise<string[]>;
+  /** The servers that pull with a login: deployment id and name. */
+  listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]>;
+  /** Record that a login was just used to pull. */
+  touchCredential(id: string, at: string): Promise<void>;
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
   /** Store (or clear) a TOTP secret and whether it has been confirmed. */
@@ -717,11 +911,14 @@ export interface Repository {
   getDatabase(id: string): Promise<ServerDatabaseRecord | null>;
   deleteDatabase(id: string): Promise<void>;
 
-  // The built-in reverse proxy's routes (proxyRoutes.ts). A taken domain is a
-  // `ProxyDomainTakenError` from create, whatever the storage underneath.
+  // The built-in reverse proxy's routes (proxyRoutes.ts): a domain on one entry
+  // port. A domain already routed on that port is a `ProxyDomainTakenError`
+  // from create and update, whatever the storage underneath.
   createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord>;
   /** One server's routes, or every route when no server is named. Oldest first. */
   listProxyRoutes(deploymentId?: string): Promise<ProxyRouteRecord[]>;
+  /** Change where a route goes, who may use it, and its entry port and protocol; the domain stays. Null when there is no such route. */
+  updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol }): Promise<ProxyRouteRecord | null>;
   deleteProxyRoute(id: string): Promise<void>;
 
   // Backups (#110).
@@ -754,9 +951,9 @@ export interface Repository {
   deleteSubuser(id: string): Promise<void>;
 }
 
-/** A route's domain is already routed somewhere on this platform. */
+/** A route's domain is already routed on that entry port somewhere on this platform. */
 export class ProxyDomainTakenError extends Error {
-  constructor(domain: string) {
-    super(`${domain} is already routed`);
+  constructor(domain: string, port?: number) {
+    super(port === undefined ? `${domain} is already routed` : `${domain} is already routed on port ${port}`);
   }
 }

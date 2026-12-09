@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { defaultRoutes, matchRoute, prefixMatches } from './routes.js';
+import { defaultRoutes, matchRoute, prefixMatches, streamsRequestBody } from './routes.js';
 
 const routes = defaultRoutes('http://orchestrator:9200');
 
@@ -24,6 +24,7 @@ describe('matchRoute', () => {
     expect(matchRoute('/auth/login', routes)?.public).toBe(true);
     expect(matchRoute('/config', routes)?.public).toBe(true);
     // The agent link carries its own credential, checked by the orchestrator (#416).
+    expect(matchRoute('/registries/r1/test', routes)).toEqual({ target: 'http://orchestrator:9200', public: false, prefix: '/registries' });
     expect(matchRoute('/agent-link', routes)).toEqual({ target: 'http://orchestrator:9200', public: true, prefix: '/agent-link' });
   });
 
@@ -31,6 +32,7 @@ describe('matchRoute', () => {
     expect(matchRoute('/billing/wallet', routes)?.public).toBe(false);
     expect(matchRoute('/monitoring', routes)?.public).toBe(false);
     expect(matchRoute('/proxy', routes)).toEqual({ target: 'http://orchestrator:9200', public: false, prefix: '/proxy' });
+    expect(matchRoute('/roles/support', routes)).toEqual({ target: 'http://orchestrator:9200', public: false, prefix: '/roles' });
   });
 
   it('returns null for an unknown path', () => {
@@ -43,5 +45,14 @@ describe('matchRoute', () => {
       { prefix: '/a/b', target: 'y' },
     ];
     expect(matchRoute('/a/b/c', custom)?.target).toBe('y');
+  });
+});
+
+describe('streamsRequestBody', () => {
+  it('streams a folder upload only', () => {
+    expect(streamsRequestBody('/deployments/abc/files/archive')).toBe(true);
+    expect(streamsRequestBody('/deployments/abc/files/binary')).toBe(false);
+    expect(streamsRequestBody('/deployments/abc/files/archive/x')).toBe(false);
+    expect(streamsRequestBody('/deployments/a/b/files/archive')).toBe(false);
   });
 });

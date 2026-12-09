@@ -31,6 +31,14 @@ describe('featureChecklist (#447)', () => {
     expect(f.sftp.summary).toContain('port 22');
   });
 
+  it('says how long a device may skip the two-factor code, or that it never does', () => {
+    expect(byId(featureChecklist({}, false))['remember-device']).toMatchObject({ state: 'on', variables: ['TOTP_REMEMBER_DAYS'] });
+    expect(byId(featureChecklist({}, false))['remember-device'].summary).toContain('7 days');
+    expect(byId(featureChecklist({ TOTP_REMEMBER_DAYS: '1' }, false))['remember-device'].summary).toContain('1 day ');
+    expect(byId(featureChecklist({ TOTP_REMEMBER_DAYS: '0' }, false))['remember-device'].state).toBe('off');
+    expect(byId(featureChecklist({ TOTP_REMEMBER_DAYS: '30' }, false))['remember-device'].state).toBe('warning');
+  });
+
   it('adds the hosted rows: QR needs a valid payee, test tools are a warning', () => {
     const f = byId(featureChecklist({ FINVAULT_MERCHANT_NAME: 'NexusInfra', FINVAULT_MERCHANT_IBAN: 'not an iban', BILLING_TEST_TOOLS: 'true' }, true));
     expect(f['qr-topup'].state).toBe('off');
@@ -44,6 +52,17 @@ describe('featureChecklist (#447)', () => {
     const on = byId(featureChecklist({ FLEET_RUNNER_URL: 'http://nexusfleet-runner:9500' }, false))['fleet-install'];
     expect(on.state).toBe('on');
     expect(on.variables).toEqual(['FLEET_RUNNER_URL']);
+  });
+
+  it('says whether registry logins can be stored, in community only', () => {
+    const key = 'ab'.repeat(32);
+    expect(byId(featureChecklist({}, false)).registries).toMatchObject({ state: 'warning', variables: ['SECRETS_KEY', 'SECRETS_KEY_PREVIOUS'] });
+    expect(byId(featureChecklist({}, false)).registries.summary).toMatch(/SECRETS_KEY is not set/);
+    expect(byId(featureChecklist({ SECRETS_KEY: 'short' }, false)).registries.summary).toMatch(/not a 32-byte key/);
+    expect(byId(featureChecklist({ SECRETS_KEY: key }, false)).registries.state).toBe('on');
+    expect(byId(featureChecklist({ SECRETS_KEY: key, SECRETS_KEY_PREVIOUS: 'cd'.repeat(32) }, false)).registries).toMatchObject({ state: 'warning', summary: expect.stringMatching(/mid-rotation/) });
+    expect(byId(featureChecklist({ SECRETS_KEY: key }, true)).registries).toBeUndefined();
+    expect(JSON.stringify(featureChecklist({ SECRETS_KEY: key }, false))).not.toContain(key);
   });
 
   it('names variables, never their values', () => {

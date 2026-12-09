@@ -27,6 +27,33 @@ Cross-project security design: [`../../CONCEPTS/integration/security.md`](../../
   issues, and in the hosted edition the broker is shared with FinVault. Log any new connection URL
   through it.
 
+### Stored secrets (`SECRETS_KEY`)
+
+Some secrets the panel has to give back later — a private registry's password it pulls an image with,
+and later a Git token — so a digest will not do. They are sealed with AES-256-GCM (`secretBox.ts`)
+under `SECRETS_KEY`, a 32-byte key from the environment (64 hex characters or base64; a passphrase is
+refused rather than stretched). The key never enters the database, so a copied database or backup
+holds no usable secret on its own.
+
+- **Each sealed value names its key** by a short fingerprint, and carries associated data saying which
+  record and what kind of secret it is: a value copied into another row, or used as another kind of
+  secret, does not open.
+- **No key, no feature.** Without a valid `SECRETS_KEY` the features that store secrets are off and the
+  System page says why — never on with a made-up key, which a restart would lose along with every
+  secret sealed with it. The installer writes one for a new installation; the all-in-one image makes
+  one on its first start and keeps it on its data volume.
+- **Write-only.** A stored secret is never returned by the API, to anyone; the panel shows whether one
+  is set. It is opened only at the moment it is used, in memory.
+- **Never on the broker, never on disk on a node.** A registry login reaches a node agent only in the
+  body of an internal HTTP request (token-guarded) for one pull, never in a RabbitMQ command, which the
+  broker stores. The agent passes it to Docker in memory and does not log or keep it; errors it
+  returns have the password masked. Attaching a login to a server needs `registries.use`; a server
+  keeps its login when someone without it edits other settings.
+- **Rotating.** Put the new key in `SECRETS_KEY` and the old one in `SECRETS_KEY_PREVIOUS`, restart the
+  orchestrator: it opens anything sealed with the old key and seals it again with the new one at start.
+  Then remove `SECRETS_KEY_PREVIOUS`. Losing the key loses the secrets, not the rest of the panel: the
+  logins have to be typed again.
+
 ## Authentication (#174)
 
 The panel owns its own identity. Each person has an account; signing in returns a short-lived
@@ -88,15 +115,104 @@ immediately rather than whenever the holder's token happens to expire.
 | **admin** | The above, plus writing files, databases, backups, schedules, managing access, and editing the server's configuration (#220) |
 | **owner** | The above, plus transferring (#230) and deleting the server |
 
-### How a node is reached is for administrators only
+### Platform permissions
+
+What an account may do to the panel itself is a list of named permissions (`platform.ts`), and the code
+asks for a permission, never a role name — "is an administrator" used to be written out by hand in a
+dozen places, which is a dozen places to update for every new role and one place to forget.
+
+| Role | Holds |
+|---|---|
+| **user** | `servers.create` — servers of their own, and whatever is shared with them |
+| **observer** | `servers.all.view`, `nodes.view`, `nodes.stats`, `nodes.network`, `accounts.view`, `system.view`, node notifications — every server as its **viewer** (status, stats, logs, settings; never environment values, files, the console or the terminal, which can hold passwords), the nodes whole, the accounts and the System page. Changes nothing and cannot create or own a server: a transfer to one, or making someone who owns servers one, is refused |
+| **admin**, **owner** | Every permission: all servers, nodes, the reverse proxy, accounts, platform roles (`roles.manage`), the System page, ports outside a node's range, exposing databases, node notifications, private webhooks, private registry logins (`registries.manage` to keep them, `registries.use` to attach one to a server), and (hosted) the provider's billing pages |
+
+An API token may use the permissions that administer the installation (`nodes.*`, `proxy.*`,
+`accounts.*`, `roles.manage`, `system.view`, `databases.expose`, `billing.admin`, `registries.manage`) only with the `admin`
+scope (#228). A scope never adds what the account's role lacks.
+
+**Node visibility is three permissions.** `nodes.view` opens the node pages (and who holds which port on a
+node); `nodes.stats` adds a node's resource history and its disk use per server; `nodes.network` adds where
+a machine is — its address, agent URL, connection and link state, and its proxy address. The last two only
+add to `nodes.view`: a role cannot be given one without it, and a stored role that somehow holds one alone
+is read as not holding it. Every account, whatever it holds, keeps the member view of the node list.
+
+An account's role is kept as stored. A role that does not exist holds nothing — it is never read as
+`user`.
+
+Roles are rows of one table — the four built-ins, seeded by their migration, and any an administrator
+makes. The orchestrator holds the table in memory and reads it again after every role change (and once
+a minute, in case another process changed it), so a change applies on the next request. Owner and admin
+hold every permission whatever their rows say, including permissions added by a later release; until
+the table has been read, only the built-ins exist, so a custom role holds nothing rather than too much.
+
+**Custom roles** (`roles.manage`, `platformRoles.ts`). An owner or admin — or a custom role given
+`roles.manage` — makes roles from the same permissions. Owner and admin cannot be changed; observer and
+user keep their names and cannot be deleted, but their permissions can change. The subset rule holds
+here too: you put into a role only permissions you hold, and edit or delete only a role whose
+permissions you all hold, so nobody makes a role stronger than their own. On the hosted edition the
+default role — the one every customer signs up with — can never hold `accounts.*`, `roles.manage` or
+`billing.admin`, checked by the API whatever the panel shows: the default role cannot be given them, and
+a role that holds any of them cannot be made the default. Role changes run one at a time, each checked
+against the table as the previous change left it, so two at once cannot together give the default role
+what neither could alone. Deleting a role moves its accounts to a
+replacement below admin in the same transaction, so no account is left pointing at a role that is gone.
+Server roles stay fixed.
+
+**The default role** is the one every new account gets: a hosted sign-up, and an account an
+administrator makes without naming a role. It is `user` until changed, stored as a single row, so there
+is always exactly one; the first-run owner is still made an owner. Changing it (`roles.manage`) follows
+the subset rule — you make the default only a role whose permissions you all hold — and owner and admin
+can never be it, so no sign-up is ever handed administration of the installation. The default role cannot be deleted
+— the database refuses it too — until another role is made the default, and it is where a deleted
+role's accounts go when no replacement is named.
+
+**Rank — whose account you may touch** (`accountActionProblem`). The permissions say whether you manage
+accounts; rank says whose. There may be several owners. An owner's account is changed only by that owner,
+who may step down but never as the last owner; an admin's only by an owner; a user's by anyone who manages
+accounts. Only an owner makes someone an admin or an owner, and nobody disables or deletes their own
+account. Without this, any administrator an owner appointed could lock that owner out and take the
+installation. Custom roles rank with user and observer, below admin.
+
+**The subset rule.** You give a role, or touch an account that has one, only when you hold every
+permission of that role yourself. A custom role that manages accounts therefore never reaches an account
+stronger than its own, and never hands out a role that is. Owner and admin hold everything, so for them
+only rank applies. A consequence worth knowing: an owner who forgets their password is let back in only by
+the mailed reset (#344) — another owner cannot do it for them.
+
+**Disabling an account** locks it out without deleting anything: its sessions end at once, and every way
+in — the panel, API tokens, SFTP (checked again on each operation, so an open session ends too), the
+terminal — refuses it. Its servers keep running and administrators still manage them; enabling it
+restores everything, tokens included. Only someone who has the password is told the account is
+disabled.
+
+The role is read from the account on every request, never from the token: a token carries the role it
+was signed with, and a demoted administrator must stop administering on their next request, not when
+that token runs out.
+
+### Environment values are for who may change them
+
+A server's environment holds its secrets: generated database passwords, an app's SMTP password, API
+keys. `GET /deployments/:id` used to send every value to anyone who could see the server, so sharing a
+server with a **viewer** handed them all over. Values now go only to callers with `server.edit`; others
+get the names (`envVars.ts`). An **operator** still has a shell in the container (`console.connect`)
+and can read the environment there — that role is trusted with the running process, and hiding the
+values from its API answers would only look like protection.
+
+Values are stored as before, in the orchestrator's database. Which variables the panel masks
+(`secretEnvKeys`) is a display choice so a value is not on screen by accident; it is not encryption. An
+environment edit is logged by variable name only, never by value.
+
+### How a node is reached is `nodes.network` only
 
 `GET /nodes` is open to every signed-in account, because creating and resizing a server needs the
 nodes' names, health and capacity. It used to return each node's whole record, so any account — a
-hosted customer included — could read the fleet's internal addresses and agent URLs. Now only a
-platform administrator (and, for an API token, one with the `admin` scope) sees a node whole; everyone
-else gets the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection` and
-`linked`. The member view is an **allowlist**: a field added to the node record later stays hidden from
-members until someone adds it there on purpose. A node's `gpus` were added on purpose: the model and how
+hosted customer included — could read the fleet's internal addresses and agent URLs. Now everyone gets
+the member view in `nodeView.ts`, which leaves out `ipAddress`, `agentUrl`, `connection`, `linked` and the
+proxy fields; only `nodes.network` (with `nodes.view`, and for an API token the `admin` scope) adds them.
+Owner, admin and observer hold it. Both lists are **allowlists**: a field added to the node record later
+stays hidden from everyone until someone adds it to one on purpose. The Proxy tab (`proxy.view`) shows the
+entry nodes' addresses on its own, since that is where DNS must point. A node's `gpus` were added on purpose: the model and how
 busy each card is help choose where a server goes, like CPU and RAM. They come from the agent, which may
 run on a machine of its own, so the orchestrator checks them before anyone sees them (`nodeGpus.ts`):
 a bounded list, plain-text names, figures in range.
@@ -146,6 +262,13 @@ The check lives in one place, `checkSessionToken` in `services/orchestrator/src/
 way in uses it — the HTTP middleware and the terminal's WebSocket handshake. The handshake used to
 verify only the signature, so a session that had been signed out, ended from another device, or
 cleared by a password change could still open a **root shell** until its token expired.
+
+**How long a session lasts.** 12 hours, or 7 days when "Keep me signed in" is ticked at sign-in. The
+length is fixed when the token is issued — use does not extend it — and the choice rides on the token,
+so the fresh token 2FA enrolment hands back keeps it. A longer session is no harder to end: signing
+out, a password change or reset, and "sign out everywhere" end it at once, as they end any other.
+When a session is over, the API's `401` carries `code: "session_expired"` and the panel goes to its
+login page; a wrong password on a form is a `401` without it and signs nobody out.
 
 ### Password reset by email (#344)
 
@@ -202,6 +325,18 @@ Two consequences worth stating plainly:
   correct — unavoidable, since the person has to be told to reach for their phone, and only ever said
   to someone who already holds the password. A missing or wrong code still counts as a failed attempt
   against the login limiter (#225), so the code field is not an unlimited guessing surface.
+- **"Remember this device" skips the code, never the password.** A browser that gave a TOTP code and
+  ticked the box holds a random 256-bit secret in an **httpOnly, SameSite=Strict** cookie — no script
+  on the page can read it, and no other site's request carries it; only its SHA-256 digest is stored,
+  with the account, the browser's name, and when it ends. It counts for at most 7 days from when it was
+  ticked (`TOTP_REMEMBER_DAYS` may only shorten that, and lowering it shortens devices already
+  remembered; `0` turns it off), and is never renewed by use. Everything that says someone else may be
+  in the account forgets **every** remembered device: a password change or reset, turning 2FA off,
+  "sign out everywhere" — and using a recovery code, which is what you do when the phone is gone; the
+  browser that used one is not remembered. A person sees and forgets their devices on the Account page.
+  A failed or missing code still counts against the login limiter; a device belonging to another
+  account is ignored. The cookie is `Secure` when the request reached the orchestrator over HTTPS as
+  Express sees it (`TRUST_PROXY`).
 - **API tokens are unaffected.** One was created by somebody who had already satisfied the
   requirement, and blocking them would take CI down the moment the flag flips without adding a factor
   any script could supply. A token cannot change how you sign in.
@@ -474,6 +609,26 @@ a top-up — a payment request in somebody's FinVault account — for any user a
   which gates them on a running deployment. User-facing authorisation rides on the same JWT as the rest
   of the API; per-server subuser scoping is a later slice (#112).
 
+### Folder uploads (the site upload)
+
+`PUT /deployments/:id/files/archive` unpacks a tar the browser built into one directory. It is checked
+on the agent as it streams through to Docker (`archive.ts`), header by header, before any of an entry
+reaches Docker:
+
+- **Plain files and folders only.** Symlinks and hard links are refused — a link is a way to write
+  somewhere else with the next entry — as are devices, fifos and extended (PAX/GNU) headers, since a PAX
+  header can rename the entry after it past the check.
+- **Inside the target.** An absolute name, a `..` segment, a backslash or a control character is
+  refused. Docker's own extraction is confined to the container; this keeps it to the directory named.
+- **Owner and mode are not the uploader's.** Every header is rewritten: files `0644` (`0755` if they
+  were executable), folders `0755` — no setuid/setgid/sticky — and owned by the uid/gid the
+  orchestrator names from the catalogue (the image's web user, inside its web root only) or root.
+  A uid the browser wrote is never used.
+- **Capped while streaming**: `MAX_ARCHIVE_BYTES` (256 MB) and `MAX_ARCHIVE_ENTRIES` (10 000) on the
+  agent, the byte cap also on the orchestrator. Nothing is held whole on the way.
+- A refused entry stops the upload there; what was unpacked before it stays, and with *Clear the web
+  root first* the directory was emptied before the first entry. Needs `file.write`, like any upload.
+
 ### SFTP (#235)
 
 SFTP is a second way in to the same files, so it is held to the same rules rather than given its own:
@@ -522,6 +677,14 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   database. It should be encrypted at rest (the `FINVAULT_MESSAGE_KEY` primitives already exist) or
   vaulted before production — tracked with the auth/secrets hardening (#21).
 
+## Host ports outside a node's range (#520)
+
+A node's port range is the administrator's say over which host ports servers may publish. Only a
+**platform administrator** may step outside it (`allowPortsOutsideRange`, checked in the API — a
+server owner or a per-server role gets `403`, whatever the panel shows), only for explicit ports
+(`auto` stays inside), and never onto a port another server or container already holds. Each such
+port is written to the server's activity with who allowed it, so an exception can be found later.
+
 ## The built-in reverse proxy
 
 - **One Traefik per node, run by the agent, with as little as Traefik can have.** No Docker socket,
@@ -535,7 +698,11 @@ SFTP is a second way in to the same files, so it is held to the same rules rathe
   answers **only the entry nodes' addresses** (an `ipAllowList` on the connection's source address), and
   only for the domains of servers on its own node — so it is no way around an entry node's LAN-only
   check, which happens there. `X-Forwarded-For` is trusted on the forwarding port from the entry nodes
-  only, so a server sees its visitor's address and nobody else can set it. The traffic between nodes is
+  only, so a server sees its visitor's address and nobody else can set it. Which **entry port** a
+  forwarded request came in on travels in `X-Nexusinfra-Entry`: the entry node *sets* it (a client's own
+  value is replaced), the receiving node routes on it — one domain may go to different servers on
+  different entry ports — and removes it before the server sees it. Only the entry nodes' addresses get
+  through that port at all, so nobody else can choose another route with it. The traffic between nodes is
   not encrypted: the same as the agents' own traffic, a LAN you control is assumed. A node's address is
   never taken from a heartbeat: it is an administrator's override, else the IP in the agent URL the
   administrator gave, else what the node's agent reports over the authenticated internal API (checked

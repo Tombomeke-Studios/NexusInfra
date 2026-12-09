@@ -10,6 +10,7 @@ import { ThemeToggle } from './ThemeToggle';
 import { IntroTour } from './IntroTour';
 import { IconHexagon, IconLogout } from './Icons';
 import { nextNavFit, type NavFitState } from '../navFit';
+import { hasPermission } from '../platformAccess';
 
 // App shell: sticky top bar with brand, primary nav, theme toggle, a help entry
 // point, and a sign-out action kept separate from navigation. The routed page
@@ -36,7 +37,13 @@ export function Layout() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [menuOpen]);
-  const isPlatformAdmin = user?.platformRole === 'admin' || user?.platformRole === 'owner';
+  // Until /me has answered, offer New Deployment as before: hiding it for
+  // everyone while the request runs would make the bar jump for nearly all.
+  const createsServers = !user || hasPermission(user, 'servers.create');
+  const seesProxy = hasPermission(user, 'proxy.manage');
+  const seesAccounts = hasPermission(user, 'accounts.view');
+  const seesSystem = hasPermission(user, 'system.view');
+  const seesCustomers = hasPermission(user, 'billing.admin');
 
   // Measured before paint, so the bar never shows overflowing for a frame.
   const measureBar = () => {
@@ -45,7 +52,7 @@ export function Layout() {
   };
   // A different set of links (the account loaded, the edition resolved) needs a
   // fresh measurement of the full bar.
-  const barContent = `${isPlatformAdmin}|${isHosted}|${user?.displayName ?? ''}`;
+  const barContent = `${(user?.permissions ?? []).join(',')}|${isHosted}|${user?.displayName ?? ''}`;
   useLayoutEffect(() => setFit({ compact: false, neededWidth: null }), [barContent]);
   useLayoutEffect(measureBar, [fit, barContent]);
   useEffect(() => {
@@ -109,14 +116,16 @@ export function Layout() {
           <NavLink to="/" end className="navlink" data-ripple>
             Overview
           </NavLink>
-          <NavLink to="/new" className="navlink" data-ripple>
-            New Deployment
-          </NavLink>
+          {createsServers && (
+            <NavLink to="/new" className="navlink" data-ripple>
+              New Deployment
+            </NavLink>
+          )}
           <NavLink to="/servers" className="navlink" data-ripple>
             Servers
           </NavLink>
           {/* The cluster's reverse proxy: administrators, community — as its API. */}
-          {isPlatformAdmin && !isHosted && (
+          {seesProxy && !isHosted && (
             <NavLink to="/proxy" className="navlink" data-ripple>
               Proxy
             </NavLink>
@@ -129,18 +138,18 @@ export function Layout() {
           </NavLink>
           {/* Account administration is admin-only. Hiding the link is convenience,
               not security — /users answers 403 to anyone else regardless (#222). */}
-          {isPlatformAdmin && (
+          {seesAccounts && (
             <NavLink to="/users" className="navlink" data-ripple>
               Accounts
             </NavLink>
           )}
-          {isPlatformAdmin && (
+          {seesSystem && (
             <NavLink to="/system" className="navlink" data-ripple>
               System
             </NavLink>
           )}
           {/* The provider's view of accounts and plans (#369): hosted, administrators. */}
-          {BILLING_INCLUDED && isHosted && isPlatformAdmin && (
+          {BILLING_INCLUDED && isHosted && seesCustomers && (
             <NavLink to="/customers" className="navlink" data-ripple>
               Customers
             </NavLink>
@@ -164,7 +173,7 @@ export function Layout() {
               to="/account"
               className="navlink appbar__user"
               data-ripple
-              title={`${user.email} · ${user.platformRole} — open your account`}
+              title={`${user.email} · ${user.platformRoleName ?? user.platformRole} — open your account`}
             >
               <span className="appbar__user-name">{user.displayName}</span>
               {/* Only shown in the phone menu, where a bare name does not read as a link. */}

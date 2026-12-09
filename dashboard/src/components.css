@@ -391,7 +391,20 @@
   text-align: left;
   white-space: normal;
   pointer-events: none;
-  animation: pop 140ms var(--ease-out);
+  /* Its own keyframes: the shared `pop` animates `transform`, which replaced
+     the translateX(-50%) above while it ran — the bubble appeared half its
+     width to the right, then jumped to its place. */
+  animation: info-hint-pop 140ms var(--ease-out);
+}
+@keyframes info-hint-pop {
+  from {
+    transform: translateX(-50%) scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) scale(1);
+    opacity: 1;
+  }
 }
 
 /* ── First-run intro tour ───────────────────────────────────────────────── */
@@ -565,7 +578,97 @@
     display: none;
   }
 }
+/* Columns that need more room still: Servers hides its image below 860 px, its
+   limits and age below 1150 px and its container id below 1400 px — the server's page has them. */
+@media (max-width: 860px) {
+  .md-only {
+    display: none;
+  }
+}
+@media (max-width: 1150px) {
+  .lg-only {
+    display: none;
+  }
+}
+@media (max-width: 1400px) {
+  .xwide-only {
+    display: none;
+  }
+}
+/* Servers tab: search and status on one line, the count at the end. */
+.servers-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: var(--space-4);
+}
+.servers-bar input {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+.servers-bar select {
+  flex: none;
+  width: auto;
+}
+/* A server's name and kind on one line; a long name wraps, flush left. */
+.server-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.server-name .name-btn {
+  text-align: left;
+}
+.server-kind {
+  flex: none;
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-subtle);
+}
+/* Every row as tall as one with buttons, whatever its state (placing…, view only). */
+.server-actions {
+  min-height: 32px;
+  align-items: center;
+}
+@media (max-width: 560px) {
+  .servers-bar input {
+    flex: 1 1 150px;
+  }
+  /* On a phone the kind would wrap under the name; the server's page says it. */
+  .server-kind {
+    display: none;
+  }
+}
+/* A long image reference (ghcr.io/org/app:2026.1204.133614) is cut, not the
+   table widened: the whole name is its title, and on the server's page. */
+.server-image {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* On a phone the server actions are their icons; each button keeps its name. */
+@media (max-width: 700px) {
+  .server-actions .btn__label {
+    display: none;
+  }
+  .server-actions {
+    gap: var(--space-1);
+  }
+  .server-actions .btn {
+    padding-inline: 7px;
+  }
+}
 .table-wrap {
+  /* The box absolutely positioned content (a .sr-only header label) is placed
+     in, so it is clipped by this scroll box rather than stretching the page. */
+  position: relative;
   overflow-x: auto;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -599,6 +702,13 @@
 }
 .table tbody tr:hover {
   background: var(--color-surface-2);
+}
+/* After the padding above, so it wins: a phone has room for the cells, not for 16 px of padding on both sides of each. */
+@media (max-width: 700px) {
+  .table thead th,
+  .table tbody td {
+    padding-inline: var(--space-2);
+  }
 }
 
 /* ── Range slider (resource limits) ─────────────────────────────────────── */
@@ -653,6 +763,60 @@ input[type='range']::-moz-range-thumb {
   transition: width var(--transition);
 }
 
+/* A checkbox with its label on one line, under a form's fields (the login page). */
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--space-4);
+  font-size: 0.86rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.check-line input {
+  margin: 0;
+}
+
+/* A remembered device on the Account page: one line; the browser's name gives
+   way first, so the badge, the date and Forget always fit, a phone included. */
+.device-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 0.84rem;
+}
+.device-line__name {
+  flex: 0 1 auto;
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-line__fixed {
+  flex: none;
+  white-space: nowrap;
+}
+.device-line__until {
+  margin-right: auto;
+}
+@media (max-width: 480px) {
+  .device-line {
+    padding: 8px 10px;
+  }
+  .device-line__word {
+    display: none;
+  }
+  .device-line .badge {
+    padding: 1px 6px;
+    font-size: 0.7rem;
+  }
+  .device-line .btn {
+    padding-inline: 10px;
+  }
+}
+
 /* ── Alerts ─────────────────────────────────────────────────────────────── */
 .alert {
   padding: var(--space-3) var(--space-4);
@@ -687,6 +851,12 @@ input[type='range']::-moz-range-thumb {
 }
 .link-button:hover {
   text-decoration-thickness: 2px;
+}
+/* A link-style button that cannot be used now. */
+.link-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+  text-decoration: none;
 }
 
 /* ── Auth (login) ───────────────────────────────────────────────────────── */
@@ -1476,6 +1646,9 @@ a.appbar__brand:focus-visible {
   gap: var(--space-4);
   flex-wrap: wrap;
 }
+.danger-zone__row + .danger-zone__row {
+  margin-top: var(--space-3);
+}
 .danger-zone__row p {
   margin: 2px 0 0;
   font-size: 0.82rem;
@@ -1581,6 +1754,13 @@ a.appbar__brand:focus-visible {
 .wz-line .mono { display: block; font-size: .76rem; color: var(--color-text-subtle); overflow-wrap: anywhere; }
 .wz-switchrow { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 14px; border: 1px solid var(--color-border); border-radius: var(--radius); margin-top: 18px; }
 .wz-switchrow p { margin: 2px 0 0; font-size: .8rem; color: var(--color-text-subtle); }
+/* The site upload: the wizard's line, the new server's progress line, the Files tab's confirm line. */
+.site-files.is-over { border-style: dashed; border-color: var(--color-primary); }
+.site-files__line .mono { overflow-wrap: anywhere; }
+.site-files__clear { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: .8rem; color: var(--color-text-muted); }
+.site-upload-line { margin: 10px 0 0; font-size: .84rem; }
+.site-upload-confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-surface-2); font-size: .84rem; }
+.site-upload-confirm .site-files__clear { margin-top: 0; }
 .wz-more { border-top: 1px solid var(--color-border); margin-top: 16px; }
 .wz-more > summary { cursor: pointer; font-weight: 600; font-size: .86rem; padding: 12px 0 8px; color: var(--color-text-muted); }
 
@@ -1636,11 +1816,15 @@ a.appbar__brand:focus-visible {
 .wz-hw__top { display: flex; justify-content: space-between; gap: 8px; font-size: .8rem; margin-bottom: 7px; }
 .wz-hw__top > span:first-child { font-weight: 600; }
 .wz-cells { display: flex; gap: 4px; }
-.wz-cells span { flex: 1; height: 18px; border-radius: 4px; border: 1px solid var(--color-border); background: var(--color-surface-2); }
+.wz-cells span { flex: 1; height: 18px; border-radius: 4px; border: 1px solid var(--color-border); background: var(--color-surface-2); display: flex; overflow: hidden; }
+.wz-cells i { height: 100%; }
 .wz-bar { height: 18px; border-radius: 4px; display: flex; overflow: hidden; background: var(--color-surface-2); border: 1px solid var(--color-border); }
 .wz-bar > span { transition: width 380ms cubic-bezier(.22, 1, .36, 1); }
 .wz-hw__other { background: var(--color-border-strong); }
 .wz-hw__mine { background: var(--color-primary-solid); }
+/* Stopped servers: drawn, not counted. Hatched grey after the active ones. */
+.wz-hw__stopped { background: repeating-linear-gradient(135deg, var(--color-border-strong) 0 2px, transparent 2px 5px); }
+.wz-hw__note { font-size: .76rem; color: var(--color-text-subtle); margin-top: 8px; }
 .wz-hw__over { background: var(--color-danger-solid); }
 .wz-key { display: flex; flex-wrap: wrap; gap: 14px; font-size: .74rem; color: var(--color-text-subtle); margin-top: 10px; }
 .wz-key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
@@ -1649,3 +1833,598 @@ a.appbar__brand:focus-visible {
 .wz-review > .k { color: var(--color-text-subtle); font-size: .8rem; }
 .wz-review > span { display: flex; gap: 8px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .wz-review { grid-template-columns: 84px minmax(0, 1fr) auto; } }
+
+/* Environment variables editor (EnvEditor.tsx) */
+.env-editor__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.env-editor__line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 36px 36px 36px;
+  gap: 8px;
+  align-items: center;
+}
+.env-editor__line > .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+.env-editor__line > input[readonly] {
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+}
+.env-editor .icon-btn.is-active {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.env-editor__managed {
+  grid-column: span 2;
+  justify-self: start;
+  white-space: nowrap;
+}
+.env-editor__problem {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--color-danger);
+}
+.env-editor__empty {
+  margin: 0 0 10px;
+  font-size: 0.86rem;
+}
+.env-editor__text {
+  width: 100%;
+  resize: vertical;
+}
+.env-editor__notes {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+.env-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+@media (max-width: 560px) {
+  /* Name on its own line; value and buttons under it. A rule between variables. */
+  .env-editor__rows {
+    gap: 12px;
+  }
+  .env-editor__row + .env-editor__row {
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+  .env-editor__line {
+    grid-template-columns: minmax(0, 1fr) 36px 36px 36px;
+  }
+  .env-editor__line > input:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* A server's domains (ProxyCards.tsx): domain, port and reach, actions on one
+   line; on a phone the domain gets a line of its own. */
+.domain-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  font-size: 0.84rem;
+}
+.domain-list__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.domain-list__item:first-child {
+  border-top: 1px solid var(--color-border);
+}
+.domain-list__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.domain-list__meta,
+.domain-list__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.domain-list__edit {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.domain-list__port .input {
+  width: 120px;
+}
+.domain-list__lan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+.domain-list__warn {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.8rem;
+}
+@media (max-width: 560px) {
+  .domain-list__item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .domain-list__name,
+  .domain-list__edit {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Domain groups (ProxyCards.tsx DomainGroups, on the Proxy tab and a server's
+   Domains card): a domain folded to its name; open, one line per entry port —
+   server, entry port, container port, who may use it, actions — in columns. */
+.domain-groups__bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.domain-groups__add {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 260px;
+  max-width: 440px;
+  min-width: 0;
+}
+.domain-groups__add .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.domain-groups__filter {
+  flex: 0 1 220px;
+  margin-left: auto;
+}
+.domain-groups__note {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+}
+.domain-group {
+  border-top: 1px solid var(--color-border);
+}
+.domain-group:last-child {
+  border-bottom: 1px solid var(--color-border);
+}
+.domain-group__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 4px 0;
+  cursor: pointer;
+  list-style: none;
+}
+.domain-group__head::-webkit-details-marker {
+  display: none;
+}
+summary.domain-group__head::before {
+  content: '▸';
+  width: 1em;
+  color: var(--color-text-subtle, currentColor);
+}
+.domain-group[open] > summary.domain-group__head::before {
+  content: '▾';
+}
+.domain-group__head--new {
+  cursor: default;
+  padding-left: 1em;
+}
+.domain-group__name {
+  font-weight: 600;
+  /* Breaks after a dot (ProxyCards atDots); mid-word only when one part alone is too wide. */
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+.domain-group__count {
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.domain-group__add {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.domain-group__add:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.domain-group__add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.domain-group__routes {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0 0 0 1em;
+}
+
+/* Accounts page (Users.tsx AccountLine): one line per account in the domain
+   groups' look — name and email, then badges. On a phone the email takes its
+   own line under the name instead of wrapping every few letters. */
+.account-line__who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+.account-line__email {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+/* No fold to open: indented by the arrow and its gap, so the names line up. */
+.account-line--plain {
+  cursor: default;
+  padding-left: calc(1em + 8px);
+}
+.account-line__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+/* On a phone: name, then the full email, then the badges — each on its own
+   line, the badges lined up under the name. */
+@media (max-width: 560px) {
+  .account-line {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding-block: 6px;
+  }
+  .account-line__who {
+    flex-basis: calc(100% - 1em - 8px);
+  }
+  .account-line__email {
+    flex-basis: 100%;
+  }
+  .account-line__meta {
+    margin-left: calc(1em + 8px);
+  }
+  .account-line--plain .account-line__who {
+    flex-basis: 100%;
+  }
+  .account-line--plain .account-line__meta {
+    margin-left: 0;
+  }
+}
+
+/* Roles on the Accounts page (PlatformRoles.tsx): a role's permissions as
+   ticks, one small group per area, side by side where they fit. A box the
+   caller may not tick is greyed, with why in its title. */
+.role-perms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 4px 16px;
+  margin-bottom: 12px;
+}
+.role-perms__group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.role-perms__group legend {
+  padding: 0;
+  margin-bottom: 2px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-subtle, currentColor);
+}
+.role-perm {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.86rem;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.role-perm--locked {
+  opacity: 0.55;
+  cursor: default;
+}
+/* A permission that only adds to the one above it (node stats and addresses
+   on top of seeing the nodes): indented under it. */
+.role-perm--adds {
+  padding-left: 1.4em;
+}
+/* Select all / Clear all: small text buttons, one for the whole list above
+   it and one on each group's heading line. */
+.role-perms__all-line {
+  margin-bottom: 4px;
+  font-size: 0.8rem;
+}
+.role-perms__all {
+  margin-left: 8px;
+  font-size: 0.78rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.role-perms__all-line .role-perms__all {
+  margin-left: 0;
+}
+
+/* Proxy tab nodes (Proxy.tsx ProxyNode): one line per node — name, role,
+   address, status — in the domain groups' look; open, its settings. */
+.proxy-node + .proxy-node {
+  border-top: 1px solid var(--color-border);
+}
+.proxy-node .domain-group,
+.proxy-node .domain-group:last-child {
+  border: 0;
+}
+.proxy-node__line {
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 0;
+}
+.proxy-node__what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.proxy-node__status {
+  font-size: 0.82rem;
+  min-width: 0;
+}
+.proxy-node__settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 16px;
+  padding: 2px 0 10px 1em;
+  font-size: 0.86rem;
+}
+.proxy-node__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.proxy-node__label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.proxy-node__address {
+  display: flex;
+  gap: 8px;
+}
+.proxy-node__address .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.proxy-node__address .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.proxy-node__source {
+  font-size: 0.78rem;
+}
+.proxy-node__settings .input {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 0.84rem;
+}
+.proxy-node__ranges {
+  flex-basis: 100%;
+}
+.proxy-node__ranges > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 0.84rem;
+}
+.proxy-node__ranges textarea.input {
+  display: block;
+  height: auto;
+  margin: 8px 0;
+  padding: 6px 8px;
+  font-size: 0.82rem;
+  resize: vertical;
+}
+.proxy-node__note {
+  margin: 0 0 8px 1em;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+@media (max-width: 560px) {
+  /* The status wraps under the name, not under the fold mark. */
+  .proxy-node__status {
+    flex-basis: 100%;
+    padding-left: calc(1em + 8px);
+  }
+}
+
+/* One route on one line. The columns are the same width in every group so
+   lines read down the page; .route--no-server (a server's own card) drops the
+   first one. */
+.route {
+  display: grid;
+  grid-template-columns: minmax(0, 9rem) 9.5rem 6rem auto minmax(0, 1fr) auto;
+  grid-template-areas: 'server entry to access . actions' 'note note note note note note';
+  align-items: center;
+  column-gap: 12px;
+  min-height: 36px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 0.86rem;
+}
+.route--no-server {
+  grid-template-columns: 9.5rem 6rem auto minmax(0, 1fr) auto;
+  grid-template-areas: 'entry to access . actions' 'note note note note note';
+}
+.route:hover,
+.route--form {
+  background: var(--color-surface-2);
+}
+.route--form {
+  padding-block: 6px;
+  /* A form's fields are wider than a line's text: they flow, wrapping where they must. */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.route--form .route__server {
+  flex: 0 0 9rem;
+}
+.route--form .route__actions {
+  margin-left: auto;
+}
+.route--form .route__note {
+  flex-basis: 100%;
+}
+.route__server {
+  grid-area: server;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.route__entry {
+  grid-area: entry;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.route__to {
+  grid-area: to;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.route__access {
+  grid-area: access;
+  min-width: 0;
+}
+.route__lan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.route__lan--off {
+  opacity: 0.55;
+}
+.route__actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.route__actions .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+.route__note {
+  grid-area: note;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+  font-size: 0.78rem;
+  color: var(--color-text-subtle, inherit);
+}
+.route__warn {
+  color: var(--color-warning);
+}
+.route__error {
+  color: var(--color-danger, var(--color-warning));
+}
+.route .input {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 0.84rem;
+}
+.route__num {
+  width: 4.4rem;
+}
+.route__proto {
+  width: auto;
+}
+.route__server select {
+  width: 100%;
+}
+@media (max-width: 560px) {
+  .route {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: 'server server server actions' 'entry to access access' 'note note note note';
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .route--no-server {
+    grid-template-areas: 'entry to access actions' 'note note note note';
+  }
+  /* The form as a small grid: server; port and protocol; container port and
+     LAN only; the buttons; the notes. */
+  .route--form {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: 'server server' 'entry entry' 'to access' 'actions actions' 'note note';
+    gap: 6px 12px;
+  }
+  .route--form.route--no-server {
+    grid-template-areas: 'entry entry' 'to access' 'actions actions' 'note note';
+  }
+  .route--form .route__server {
+    flex-basis: auto;
+  }
+  .route--form .route__actions {
+    margin-left: 0;
+  }
+  .route--form .route__proto {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .domain-groups__filter {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+  .domain-group__add {
+    width: 34px;
+    height: 34px;
+  }
+  .domain-group__add svg {
+    width: 18px;
+    height: 18px;
+  }
+}

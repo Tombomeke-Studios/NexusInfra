@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { AppEntry } from './api';
-import { cpuCells, filterApps, formatMemory, hostPortProblem, imageReference, looksLikeImage, shortImageName, supportNote } from './wizard';
+import { cpuCells, filterApps, formatMemory, hostPortProblem, imageReference, looksLikeImage, shortImageName, splitImageReference, supportNote } from './wizard';
 
 const app = (id: string, category: AppEntry['category'], kind: AppEntry['kind'] = 'app'): AppEntry => ({
   id, name: id[0].toUpperCase() + id.slice(1), kind, category, logo: id, description: `${id} app`, image: id, port: 80, database: null, versions: [], defaultTag: null,
@@ -9,16 +9,32 @@ const app = (id: string, category: AppEntry['category'], kind: AppEntry['kind'] 
 describe('cpuCells', () => {
   it('draws one cell per core: what others hold, then this server', () => {
     expect(cpuCells(4, 1.5, 2).cells).toEqual([
-      { other: 1, mine: 0 },
-      { other: 0.5, mine: 0.5 },
-      { other: 0, mine: 1 },
-      { other: 0, mine: 0.5 },
+      { other: 1, stopped: 0, mine: 0 },
+      { other: 0.5, stopped: 0, mine: 0.5 },
+      { other: 0, stopped: 0, mine: 1 },
+      { other: 0, stopped: 0, mine: 0.5 },
     ]);
   });
 
   it('never draws more than the machine has', () => {
     const { cells } = cpuCells(2, 1, 4);
-    expect(cells).toEqual([{ other: 1, mine: 0 }, { other: 0, mine: 1 }]);
+    expect(cells).toEqual([{ other: 1, stopped: 0, mine: 0 }, { other: 0, stopped: 0, mine: 1 }]);
+  });
+
+  it('draws the active servers, then this server, then the stopped ones', () => {
+    expect(cpuCells(4, 1, 1, 1.5).cells).toEqual([
+      { other: 1, stopped: 0, mine: 0 },
+      { other: 0, stopped: 0, mine: 1 },
+      { other: 0, stopped: 1, mine: 0 },
+      { other: 0, stopped: 0.5, mine: 0 },
+    ]);
+  });
+
+  it('gives stopped servers only the room this server leaves', () => {
+    // 1 active + 2 requested fit in 4; the 3 stopped cores are not counted, so they shrink to 1.
+    const { cells } = cpuCells(4, 1, 2, 3);
+    expect(cells.reduce((a, c) => a + c.mine, 0)).toBe(2);
+    expect(cells.reduce((a, c) => a + c.stopped, 0)).toBe(1);
   });
 
   it('groups cores on a big machine', () => {
@@ -98,6 +114,32 @@ describe('imageReference', () => {
     expect(ref('ghcr', 'org/app:1').problem).toMatch(/lower-case/);
     expect(ref('ghcr', 'org/app', '-x').problem).toMatch(/tag/);
     expect(ref('nowhere', 'org/app').problem).toMatch(/registry/);
+  });
+});
+
+describe('splitImageReference', () => {
+  it('splits a full reference into registry, image and tag', () => {
+    expect(splitImageReference('ghcr.io/fluxerapp/fluxer:2026.1204.133614')).toEqual({ registry: 'ghcr', host: '', name: 'fluxerapp/fluxer', tag: '2026.1204.133614' });
+    expect(splitImageReference(' quay.io/keycloak/keycloak ')).toEqual({ registry: 'quay', host: '', name: 'keycloak/keycloak', tag: '' });
+    expect(splitImageReference('registry.gitlab.com/group/project/app:v1')).toEqual({ registry: 'gitlab', host: '', name: 'group/project/app', tag: 'v1' });
+    expect(splitImageReference('Registry.LAN:5000/team/app:1.4')).toEqual({ registry: 'other', host: 'registry.lan:5000', name: 'team/app', tag: '1.4' });
+    expect(splitImageReference('localhost:5000/app')).toEqual({ registry: 'other', host: 'localhost:5000', name: 'app', tag: '' });
+  });
+
+  it('reads Docker Hub in every spelling, without library/', () => {
+    expect(splitImageReference('docker.io/library/nginx:1.27')).toEqual({ registry: 'docker-hub', host: '', name: 'nginx', tag: '1.27' });
+    expect(splitImageReference('index.docker.io/linuxserver/jellyfin')).toEqual({ registry: 'docker-hub', host: '', name: 'linuxserver/jellyfin', tag: '' });
+    expect(splitImageReference('docker pull ghcr.io/org/app:2')).toEqual({ registry: 'ghcr', host: '', name: 'org/app', tag: '2' });
+  });
+
+  it('splits only the tag off a reference without a registry, keeping the chosen one', () => {
+    expect(splitImageReference('fluxerapp/fluxer:1.0')).toEqual({ registry: null, host: '', name: 'fluxerapp/fluxer', tag: '1.0' });
+  });
+
+  it('leaves a plain name, an empty field and a digest alone', () => {
+    expect(splitImageReference('fluxerapp/fluxer')).toBeNull();
+    expect(splitImageReference('  ')).toBeNull();
+    expect(splitImageReference(`ghcr.io/org/app@sha256:${'a'.repeat(64)}`)).toBeNull();
   });
 });
 

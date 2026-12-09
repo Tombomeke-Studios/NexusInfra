@@ -115,6 +115,14 @@ describe('resolveRole', () => {
     expect(resolveRole({ principal: principal(OTHER_ID), ownerId: OWNER_ID })).toBeNull();
   });
 
+  it('lets an observer see every server as its viewer, and a share give more', () => {
+    const observer = { id: OTHER_ID, platformRole: 'observer' as const };
+    expect(resolveRole({ principal: observer, ownerId: OWNER_ID })).toBe('viewer');
+    expect(can(resolveRole({ principal: observer, ownerId: OWNER_ID }), 'file.read')).toBe(false);
+    expect(can(resolveRole({ principal: observer, ownerId: OWNER_ID }), 'console.exec')).toBe(false);
+    expect(resolveRole({ principal: observer, ownerId: OWNER_ID, grant: { role: 'operator' } })).toBe('operator');
+  });
+
   it('applies a direct share', () => {
     expect(resolveRole({ principal: principal(OTHER_ID), ownerId: OWNER_ID, grant: { role: 'operator' } })).toBe('operator');
   });

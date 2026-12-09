@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { copyDatabase, copyOrder, delegateName, modelsFromDmmf, type TableDelegate } from './copyDatabase.js';
+import { MIGRATION_SEEDED_MODELS, copyDatabase, copyOrder, delegateName, modelsFromDmmf, type TableDelegate } from './copyDatabase.js';
 
 // Moving an installation from SQLite to PostgreSQL (#241).
 
@@ -18,6 +18,11 @@ function table(rows: Array<Record<string, unknown>> = [], onCreate?: () => void)
       onCreate?.();
       rows.push(...(data as Array<Record<string, unknown>>));
       return { count: data.length };
+    },
+    async deleteMany() {
+      const count = rows.length;
+      rows.splice(0);
+      return { count };
     },
   };
 }
@@ -88,6 +93,48 @@ describe('copyDatabase', () => {
     const dst = { Parent: table(), Child: table([{ id: 'already' }]) };
     await expect(copyDatabase({ models, from: (m) => src[m as 'Parent'], to: (m) => dst[m as 'Parent'] })).rejects.toThrow(/already has rows in Child/);
     expect(dst.Parent.rows).toEqual([]);
+  });
+
+  describe('a target whose only rows are its migrations\' seeds', () => {
+    const roleModels = [
+      { name: 'PlatformRole', dependsOn: [], idFields: ['slug'] },
+      { name: 'PlatformRoleDefault', dependsOn: ['PlatformRole'], idFields: ['id'] },
+      { name: 'User', dependsOn: [], idFields: ['id'] },
+    ];
+    const seeds = () => ({
+      PlatformRole: table([{ id: 'owner' }, { id: 'admin' }, { id: 'observer' }, { id: 'user' }]),
+      PlatformRoleDefault: table([{ id: 1, slug: 'user' }]),
+      User: table(),
+    });
+    type Name = keyof ReturnType<typeof seeds>;
+
+    it('replaces the seeded rows with the source\'s, children cleared first', async () => {
+      const src = {
+        PlatformRole: table([{ id: 'owner' }, { id: 'admin' }, { id: 'observer' }, { id: 'user' }, { id: 'member' }]),
+        PlatformRoleDefault: table([{ id: 1, slug: 'member' }]),
+        User: table([{ id: 'u1' }]),
+      };
+      const dst = seeds();
+      const lines: string[] = [];
+      const result = await copyDatabase({ models: roleModels, from: (m) => src[m as Name], to: (m) => dst[m as Name], seeded: MIGRATION_SEEDED_MODELS, log: (l) => lines.push(l) });
+      expect(result).toEqual([{ model: 'PlatformRole', rows: 5 }, { model: 'PlatformRoleDefault', rows: 1 }, { model: 'User', rows: 1 }]);
+      expect(dst.PlatformRoleDefault.rows).toEqual([{ id: 1, slug: 'member' }]);
+      expect(dst.PlatformRole.rows.map((r) => r.id)).toContain('member');
+      expect(lines.slice(0, 2)).toEqual(['PlatformRoleDefault: 1 seeded row replaced', 'PlatformRole: 4 seeded rows replaced']);
+    });
+
+    it('still refuses when any other table has rows, and then clears nothing', async () => {
+      const dst = { ...seeds(), User: table([{ id: 'someone' }]) };
+      await expect(
+        copyDatabase({ models: roleModels, from: () => table(), to: (m) => dst[m as Name], seeded: MIGRATION_SEEDED_MODELS })
+      ).rejects.toThrow(/already has rows in User/);
+      expect(dst.PlatformRole.rows).toHaveLength(4);
+      expect(dst.PlatformRoleDefault.rows).toHaveLength(1);
+    });
+
+    it('refuses the seeded rows too when not told they are seeds', async () => {
+      await expect(copyDatabase({ models: roleModels, from: () => table(), to: (m) => seeds()[m as Name] })).rejects.toThrow(/already has rows in PlatformRole, PlatformRoleDefault/);
+    });
   });
 
   it('notices a source that changed during the copy', async () => {

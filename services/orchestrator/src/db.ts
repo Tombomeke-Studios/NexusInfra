@@ -5,9 +5,14 @@ import { fileURLToPath } from 'url';
 import { assertMigrated, isPostgresUrl, migrationsDirFor, shippedMigrations, type AppliedMigration } from 'shared';
 import { parseRetention, type BackupRetention } from './retention.js';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
+import { ProxyDomainTakenError, ROUTE_PROTOCOLS, type ProxyRouteRecord, type RouteProtocol } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerConfigInput,
+  CreateCredentialInput,
+  CredentialKind,
+  CredentialRecord,
+  CredentialTestResult,
+  UpdateCredentialInput,
   DeploymentDetail,
   DeploymentRecord,
   DeploymentStatus,
@@ -23,6 +28,8 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   SessionRecord,
   ApiTokenRecord,
   CreateApiTokenInput,
+  CreateRememberedDeviceInput,
+  RememberedDeviceRecord,
   CreateSessionInput,
   TransferOwnershipInput,
   UpdateServerConfigInput,
@@ -42,6 +49,8 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UserRecord,
   NodeSampleRecord,
   ServerSampleRecord,
+  UpdateUserInput,
+  PlatformRoleRecord,
 } from './types.js';
 
 // Prisma-backed Repository (SQLite). The mapping helpers below convert between
@@ -154,8 +163,25 @@ function toUserRecord(u: PrismaUser): UserRecord {
     totpSecret: u.totpSecret,
     totpEnabledAt: iso(u.totpEnabledAt),
     emailVerifiedAt: iso(u.emailVerifiedAt),
+    disabledAt: iso(u.disabledAt),
   };
 }
+
+function toPlatformRoleRecord(r: { slug: string; name: string; permissions: string; createdAt: Date; defaultFor?: unknown[] }): PlatformRoleRecord {
+  return {
+    slug: r.slug,
+    name: r.name,
+    permissions: r.permissions.split(/\s+/).filter(Boolean),
+    createdAt: r.createdAt.toISOString(),
+    isDefault: (r.defaultFor?.length ?? 0) > 0,
+  };
+}
+
+/** The one row that names the role new accounts get. */
+const DEFAULT_ROLE_ROW = 1;
+
+/** A foreign key refused the write: the role named is gone, or is still the default. */
+const isForeignKeyError = (err: unknown) => (err as { code?: string }).code === 'P2003';
 
 function toSessionRecord(s: {
   id: string;
@@ -172,6 +198,45 @@ function toSessionRecord(s: {
     lastSeenAt: s.lastSeenAt.toISOString(),
     userAgent: s.userAgent,
     ipAddress: s.ipAddress,
+  };
+}
+
+function toRememberedDeviceRecord(d: {
+  id: string;
+  userId: string;
+  secretHash: string;
+  label: string | null;
+  createdAt: Date;
+  expiresAt: Date;
+  lastUsedAt: Date | null;
+}): RememberedDeviceRecord {
+  return {
+    id: d.id,
+    userId: d.userId,
+    secretHash: d.secretHash,
+    label: d.label,
+    createdAt: d.createdAt.toISOString(),
+    expiresAt: d.expiresAt.toISOString(),
+    lastUsedAt: iso(d.lastUsedAt),
+  };
+}
+
+const CREDENTIAL_KINDS_STORED: readonly CredentialKind[] = ['registry', 'git', 'dns'];
+const TEST_RESULTS: readonly CredentialTestResult[] = ['ok', 'unauthorized', 'unreachable'];
+
+function toCredentialRecord(c: {
+  id: string; label: string; kinds: string; host: string; username: string; secret: string;
+  createdBy: string; updatedBy: string | null; createdAt: Date; updatedAt: Date;
+  lastTestedAt: Date | null; lastTestResult: string | null; lastTestMessage: string | null; lastUsedAt: Date | null;
+}): CredentialRecord {
+  return {
+    ...c,
+    kinds: c.kinds.split(',').filter((k): k is CredentialKind => (CREDENTIAL_KINDS_STORED as readonly string[]).includes(k)),
+    createdAt: c.createdAt.toISOString(),
+    updatedAt: c.updatedAt.toISOString(),
+    lastTestedAt: iso(c.lastTestedAt),
+    lastTestResult: (TEST_RESULTS as readonly string[]).includes(c.lastTestResult ?? '') ? (c.lastTestResult as CredentialTestResult) : null,
+    lastUsedAt: iso(c.lastUsedAt),
   };
 }
 
@@ -208,8 +273,18 @@ function parseLanRanges(raw: string | null): string[] | null {
   }
 }
 
-function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
-  return { id: r.id, deploymentId: r.deploymentId, domain: r.domain, containerPort: r.containerPort, lanOnly: r.lanOnly, createdBy: r.createdBy, createdAt: r.createdAt.toISOString() };
+function toProxyRouteRecord(r: { id: string; deploymentId: string; domain: string; entryPort: number; protocol: string; containerPort: number; lanOnly: boolean; createdBy: string; createdAt: Date }): ProxyRouteRecord {
+  return {
+    id: r.id,
+    deploymentId: r.deploymentId,
+    domain: r.domain,
+    entryPort: r.entryPort,
+    protocol: (ROUTE_PROTOCOLS as string[]).includes(r.protocol) ? (r.protocol as RouteProtocol) : 'http',
+    containerPort: r.containerPort,
+    lanOnly: r.lanOnly,
+    createdBy: r.createdBy,
+    createdAt: r.createdAt.toISOString(),
+  };
 }
 
 function toNodeRecord(n: PrismaNode): NodeRecord {
@@ -294,7 +369,10 @@ function toConfigRecord(c: PrismaConfig): ServerConfigRecord {
     autoRestart: c.autoRestart,
     dataPath: c.dataPath,
     persistPaths: parseStringList(c.persistPaths),
+    secretEnvKeys: parseStringList(c.secretEnvKeys),
+    stopTimeoutSec: c.stopTimeoutSec ?? null,
     backupRetention: parseRetentionColumn(c.backupRetention),
+    registryCredentialId: c.registryCredentialId ?? null,
     type: c.type,
     createdAt: c.createdAt.toISOString(),
   };
@@ -405,6 +483,131 @@ export class PrismaRepository implements Repository {
       return toUserRecord(await this.client.user.update({ where: { id }, data: { passwordHash } }));
     } catch {
       return null; // no such user
+    }
+  }
+
+  async updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null> {
+    const data: { platformRole?: string; displayName?: string; email?: string; disabledAt?: Date | null } = {};
+    if (patch.platformRole !== undefined) data.platformRole = patch.platformRole;
+    if (patch.displayName !== undefined) data.displayName = patch.displayName;
+    if (patch.email !== undefined) data.email = patch.email;
+    if (patch.disabledAt !== undefined) data.disabledAt = patch.disabledAt ? new Date(patch.disabledAt) : null;
+    try {
+      return toUserRecord(await this.client.user.update({ where: { id }, data }));
+    } catch {
+      return null; // no such user
+    }
+  }
+
+  async changeUserEmail(id: string, email: string): Promise<UserRecord | null> {
+    const user = await this.client.user.findUnique({ where: { id } });
+    if (!user) return null;
+    const shared = (await this.client.serverSubuser.findMany({ where: { userId: id }, select: { deploymentId: true } })).map((s) => s.deploymentId);
+    const [updated] = await this.client.$transaction([
+      this.client.user.update({ where: { id }, data: { email, emailVerifiedAt: new Date() } }),
+      // An invitation to the new address on a server the account already shares
+      // would collide with its share there, and grants nothing it does not have.
+      // (`OR`, not `NOT`: a pending invitation has no user, and `NOT userId = x`
+      // is never true of a NULL in SQL.)
+      this.client.serverSubuser.deleteMany({ where: { email, deploymentId: { in: shared }, OR: [{ userId: null }, { userId: { not: id } }] } }),
+      this.client.serverSubuser.updateMany({ where: { userId: id }, data: { email } }),
+      this.client.serverSubuser.updateMany({ where: { email, status: { not: 'active' } }, data: { userId: id, status: 'active' } }),
+      this.client.notificationChannel.updateMany({ where: { userId: id, kind: 'email' }, data: { target: email } }),
+    ]);
+    return toUserRecord(updated);
+  }
+
+  async accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }> {
+    const [deployments, teams] = await Promise.all([
+      this.client.deployment.findMany({ where: { serverConfig: { userId } }, select: { id: true } }),
+      this.client.team.findMany({ where: { ownerId: userId }, select: { id: true } }),
+    ]);
+    return { serverIds: deployments.map((d) => d.id), teamIds: teams.map((t) => t.id) };
+  }
+
+  async deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null> {
+    return this.client.$transaction(async (tx) => {
+      if (!(await tx.user.findUnique({ where: { id } }))) return null;
+      const [deployments, teams] = await Promise.all([
+        tx.deployment.findMany({ where: { serverConfig: { userId: id } }, select: { id: true } }),
+        tx.team.findMany({ where: { ownerId: id }, select: { id: true } }),
+      ]);
+      const serverIds = deployments.map((d) => d.id);
+      const teamIds = teams.map((t) => t.id);
+      if ((serverIds.length || teamIds.length) && !heirId) throw new Error('an account that owns servers or teams needs an heir');
+      if (heirId) {
+        await tx.serverConfig.updateMany({ where: { userId: id }, data: { userId: heirId } });
+        await tx.serverSubuser.deleteMany({ where: { userId: heirId, deploymentId: { in: serverIds } } });
+        await tx.team.updateMany({ where: { ownerId: id }, data: { ownerId: heirId } });
+        await tx.teamMember.deleteMany({ where: { userId: heirId, teamId: { in: teamIds } } });
+      }
+      const channels = (await tx.notificationChannel.findMany({ where: { userId: id }, select: { id: true } })).map((c) => c.id);
+      await tx.notificationDelivery.deleteMany({ where: { channelId: { in: channels } } });
+      await tx.notificationChannel.deleteMany({ where: { userId: id } });
+      await tx.serverSubuser.deleteMany({ where: { userId: id } });
+      await tx.teamMember.deleteMany({ where: { userId: id } });
+      await tx.session.deleteMany({ where: { userId: id } });
+      await tx.apiToken.deleteMany({ where: { userId: id } });
+      await tx.recoveryCode.deleteMany({ where: { userId: id } });
+      await tx.rememberedDevice.deleteMany({ where: { userId: id } });
+      await tx.passwordReset.deleteMany({ where: { userId: id } });
+      await tx.emailVerification.deleteMany({ where: { userId: id } });
+      await tx.user.delete({ where: { id } });
+      return { serverIds, teamIds };
+    });
+  }
+
+  async restrictUserWebhooks(userId: string): Promise<void> {
+    await this.client.notificationChannel.updateMany({ where: { userId }, data: { allowPrivate: false } });
+  }
+
+  // ── Platform roles ──────────────────────────────────────────────────────────
+  async listPlatformRoles(): Promise<PlatformRoleRecord[]> {
+    return (
+      await this.client.platformRole.findMany({ orderBy: [{ createdAt: 'asc' }, { slug: 'asc' }], include: { defaultFor: { select: { id: true } } } })
+    ).map(toPlatformRoleRecord);
+  }
+
+  async setDefaultPlatformRole(slug: string): Promise<boolean> {
+    // One row: a second change at once replaces the first, never adds a default.
+    try {
+      await this.client.platformRoleDefault.upsert({ where: { id: DEFAULT_ROLE_ROW }, create: { id: DEFAULT_ROLE_ROW, slug }, update: { slug } });
+      return true;
+    } catch (err) {
+      if (isForeignKeyError(err)) return false; // no such role
+      throw err;
+    }
+  }
+
+  async createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord> {
+    return toPlatformRoleRecord(await this.client.platformRole.create({ data: { ...input, permissions: input.permissions.join(' ') } }));
+  }
+
+  async updatePlatformRole(slug: string, patch: { name?: string; permissions?: string[] }): Promise<PlatformRoleRecord | null> {
+    const data: { name?: string; permissions?: string } = {};
+    if (patch.name !== undefined) data.name = patch.name;
+    if (patch.permissions !== undefined) data.permissions = patch.permissions.join(' ');
+    try {
+      return toPlatformRoleRecord(await this.client.platformRole.update({ where: { slug }, data, include: { defaultFor: { select: { id: true } } } }));
+    } catch {
+      return null; // no such role
+    }
+  }
+
+  async deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null | 'is-default'> {
+    try {
+      return await this.client.$transaction(async (tx) => {
+        if (!(await tx.platformRole.findUnique({ where: { slug } }))) return null;
+        if ((await tx.platformRoleDefault.findUnique({ where: { id: DEFAULT_ROLE_ROW } }))?.slug === slug) return 'is-default' as const;
+        const accountIds = (await tx.user.findMany({ where: { platformRole: slug }, select: { id: true } })).map((u) => u.id);
+        await tx.user.updateMany({ where: { platformRole: slug }, data: { platformRole: replacement } });
+        await tx.platformRole.delete({ where: { slug } });
+        return { accountIds };
+      });
+    } catch (err) {
+      // Made the default by another request in between: the foreign key refused, and the transaction undid the move.
+      if (isForeignKeyError(err)) return 'is-default';
+      throw err;
     }
   }
 
@@ -609,6 +812,46 @@ export class PrismaRepository implements Repository {
   }
 
   // ── API tokens (#228) ──────────────────────────────────────────────────────
+  async createRememberedDevice(input: CreateRememberedDeviceInput): Promise<RememberedDeviceRecord> {
+    const device = await this.client.rememberedDevice.create({
+      data: {
+        id: randomUUID(),
+        userId: input.userId,
+        secretHash: input.secretHash,
+        label: input.label ?? null,
+        expiresAt: new Date(input.expiresAt),
+      },
+    });
+    return toRememberedDeviceRecord(device);
+  }
+
+  async getRememberedDeviceByHash(secretHash: string): Promise<RememberedDeviceRecord | null> {
+    const device = await this.client.rememberedDevice.findUnique({ where: { secretHash } });
+    return device ? toRememberedDeviceRecord(device) : null;
+  }
+
+  async listRememberedDevices(userId: string): Promise<RememberedDeviceRecord[]> {
+    const rows = await this.client.rememberedDevice.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } });
+    return rows.map(toRememberedDeviceRecord);
+  }
+
+  async getRememberedDevice(id: string): Promise<RememberedDeviceRecord | null> {
+    const device = await this.client.rememberedDevice.findUnique({ where: { id } });
+    return device ? toRememberedDeviceRecord(device) : null;
+  }
+
+  async deleteRememberedDevice(id: string): Promise<void> {
+    await this.client.rememberedDevice.deleteMany({ where: { id } });
+  }
+
+  async deleteRememberedDevicesForUser(userId: string): Promise<void> {
+    await this.client.rememberedDevice.deleteMany({ where: { userId } });
+  }
+
+  async touchRememberedDevice(id: string, at: string): Promise<void> {
+    await this.client.rememberedDevice.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
+  }
+
   async createApiToken(input: CreateApiTokenInput): Promise<ApiTokenRecord> {
     const token = await this.client.apiToken.create({
       data: {
@@ -644,6 +887,57 @@ export class PrismaRepository implements Repository {
 
   async touchApiToken(id: string, at: string): Promise<void> {
     await this.client.apiToken.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
+  }
+
+  // ── Stored logins (credentials.ts) ────────────────────────────────────────
+  async createCredential(input: CreateCredentialInput): Promise<CredentialRecord> {
+    const row = await this.client.credential.create({
+      data: { ...input, kinds: input.kinds.join(',') },
+    });
+    return toCredentialRecord(row);
+  }
+
+  async listCredentials(): Promise<CredentialRecord[]> {
+    const rows = await this.client.credential.findMany({ orderBy: { createdAt: 'asc' } });
+    return rows.map(toCredentialRecord);
+  }
+
+  async getCredential(id: string): Promise<CredentialRecord | null> {
+    const row = await this.client.credential.findUnique({ where: { id } });
+    return row ? toCredentialRecord(row) : null;
+  }
+
+  async updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null> {
+    const { lastTest, kinds, ...fields } = patch;
+    const data: Record<string, unknown> = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    if (kinds !== undefined) data.kinds = kinds.join(',');
+    if (Object.keys(data).length) data.updatedAt = new Date();
+    if (lastTest) Object.assign(data, { lastTestedAt: new Date(lastTest.at), lastTestResult: lastTest.result, lastTestMessage: lastTest.message });
+    const { count } = await this.client.credential.updateMany({ where: { id }, data });
+    return count ? this.getCredential(id) : null;
+  }
+
+  async deleteCredential(id: string): Promise<string[]> {
+    const detached = await this.listServersUsingCredential(id);
+    // One transaction: a login gone while a server still names it would be a pull that fails without saying why.
+    await this.client.$transaction([
+      this.client.serverConfig.updateMany({ where: { registryCredentialId: id }, data: { registryCredentialId: null } }),
+      this.client.credential.deleteMany({ where: { id } }),
+    ]);
+    return detached.map((s) => s.deploymentId);
+  }
+
+  async listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]> {
+    const rows = await this.client.deployment.findMany({
+      where: { serverConfig: { registryCredentialId: id } },
+      select: { id: true, serverConfig: { select: { name: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map((r) => ({ deploymentId: r.id, name: r.serverConfig.name }));
+  }
+
+  async touchCredential(id: string, at: string): Promise<void> {
+    await this.client.credential.updateMany({ where: { id }, data: { lastUsedAt: new Date(at) } });
   }
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
@@ -788,6 +1082,9 @@ export class PrismaRepository implements Repository {
         autoRestart: input.autoRestart ?? false,
         dataPath: input.dataPath ?? null,
         persistPaths: JSON.stringify(input.persistPaths ?? []),
+        secretEnvKeys: JSON.stringify(input.secretEnvKeys ?? []),
+        stopTimeoutSec: input.stopTimeoutSec ?? null,
+        registryCredentialId: input.registryCredentialId ?? null,
         type: input.type ?? 'generic',
       },
     });
@@ -886,7 +1183,10 @@ export class PrismaRepository implements Repository {
         ...(provided(patch.resourceLimits) ? { resourceLimits: JSON.stringify(patch.resourceLimits) } : {}),
         ...(provided(patch.autoRestart) ? { autoRestart: patch.autoRestart } : {}),
         ...(provided(patch.persistPaths) ? { persistPaths: JSON.stringify(patch.persistPaths) } : {}),
+        ...(provided(patch.secretEnvKeys) ? { secretEnvKeys: JSON.stringify(patch.secretEnvKeys) } : {}),
+        ...(provided(patch.stopTimeoutSec) ? { stopTimeoutSec: patch.stopTimeoutSec } : {}),
         ...(provided(patch.backupRetention) ? { backupRetention: JSON.stringify(patch.backupRetention) } : {}),
+        ...(provided(patch.registryCredentialId) ? { registryCredentialId: patch.registryCredentialId } : {}),
       },
     });
     return toConfigRecord(updated);
@@ -986,9 +1286,9 @@ export class PrismaRepository implements Repository {
     try {
       return toProxyRouteRecord(await this.client.proxyRoute.create({ data: { id: randomUUID(), ...input } }));
     } catch (err) {
-      // The unique index on the domain is the real guard: two administrators
+      // The unique (domain, entry port, protocol) index is the guard: two administrators
       // adding the same domain at once both pass any check made before this.
-      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain);
+      if ((err as { code?: string }).code === 'P2002') throw new ProxyDomainTakenError(input.domain, input.entryPort);
       throw err;
     }
   }
@@ -999,6 +1299,22 @@ export class PrismaRepository implements Repository {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     return rows.map(toProxyRouteRecord);
+  }
+
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol }): Promise<ProxyRouteRecord | null> {
+    let count: number;
+    try {
+      ({ count } = await this.client.proxyRoute.updateMany({ where: { id }, data: patch }));
+    } catch (err) {
+      if ((err as { code?: string }).code === 'P2002') {
+        const row = await this.client.proxyRoute.findUnique({ where: { id } });
+        throw new ProxyDomainTakenError(row?.domain ?? 'that domain', patch.entryPort ?? row?.entryPort);
+      }
+      throw err;
+    }
+    if (!count) return null;
+    const row = await this.client.proxyRoute.findUnique({ where: { id } });
+    return row ? toProxyRouteRecord(row) : null;
   }
 
   async deleteProxyRoute(id: string): Promise<void> {
@@ -1262,7 +1578,10 @@ export class PrismaRepository implements Repository {
       resourceLimits: config.resourceLimits,
       autoRestart: config.autoRestart,
       persistPaths: config.persistPaths,
+      secretEnvKeys: config.secretEnvKeys,
+      stopTimeoutSec: config.stopTimeoutSec,
       backupRetention: config.backupRetention,
+      registryCredentialId: config.registryCredentialId,
       events: d.events.map((e) => ({
         id: e.id,
         deploymentId: e.deploymentId,

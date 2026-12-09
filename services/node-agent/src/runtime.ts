@@ -29,17 +29,20 @@ import {
   proxyAliasFor,
   proxyNetworkFor,
   routedDeployments,
+  streamPorts,
   traefikContainerSpec,
   traefikDynamicConfig,
   type ProxyPorts,
   type ProxyRole,
   type ProxyState,
+  type StreamProtocol,
 } from './proxy.js';
 import {
   GAME_CONFIG_DIR,
   GAME_CONFIG_FILE,
   GAME_CONFIG_VOLUME,
   GAME_ROUTER_CONTAINER,
+  gameListenPorts,
   gameQueryCommand,
   gameRouterConfig,
   gameRouterContainerSpec,
@@ -78,6 +81,18 @@ export interface StartSpec {
   deploymentId?: string;
   /** Container directories to keep in the server's named volumes across restarts (#324). */
   persistPaths?: string[];
+  /**
+   * Seconds the server gets to shut down when stopped, set as the container's
+   * `StopTimeout` (shared `stopTimeout.ts`); absent = Docker's 10 s.
+   */
+  stopTimeoutSec?: number;
+}
+
+/** A registry login for one pull, as Docker takes it (`X-Registry-Auth`). */
+export interface RegistryAuth {
+  username: string;
+  password: string;
+  serveraddress: string;
 }
 
 /**
@@ -123,10 +138,14 @@ export interface ContainerRuntime {
   watchContainers(onEvent: (event: ContainerEvent) => void): () => void;
   /** A container's state, or null when it no longer exists. */
   inspectContainer(containerId: string): Promise<{ running: boolean; exitCode: number; oomKilled: boolean } | null>;
-  /** Pull an image even when a copy exists — how a tag picks up a new version (#239). */
-  pullImage(image: string): Promise<{ imageId: string; digest: string | null }>;
-  /** What the registry, this node and a container each say an image is (#239). */
-  imageFacts(image: string, containerId?: string): Promise<ImageFacts>;
+  /**
+   * Pull an image even when a copy exists — how a tag picks up a new version (#239).
+   * `auth` is a registry login for this one pull (pullRoutes.ts): handed to Docker
+   * in memory, never written down or logged.
+   */
+  pullImage(image: string, auth?: RegistryAuth): Promise<{ imageId: string; digest: string | null }>;
+  /** What the registry, this node and a container each say an image is (#239); `auth` asks a private registry. */
+  imageFacts(image: string, containerId?: string, auth?: RegistryAuth): Promise<ImageFacts>;
   collectResources(): Promise<NodeResources>;
   /** Follow a container's logs, invoking `onLine` per line. Returns an unsubscribe. */
   logs(containerId: string, onLine: (line: string) => void): () => void;
@@ -152,6 +171,11 @@ export interface ContainerRuntime {
   renamePath(containerId: string, from: string, to: string): Promise<void>;
   /** Delete a file or directory (recursively). */
   deletePath(containerId: string, path: string): Promise<void>;
+  /**
+   * Unpack a tar into a directory (made when missing), emptied first when `clear`.
+   * The tar is streamed — the caller checks it (archive.ts) on the way.
+   */
+  extractArchive(containerId: string, path: string, tar: NodeJS.ReadableStream, opts: { clear: boolean }): Promise<void>;
 
   // ── Backups (#110) — tar snapshot/restore of a container path ────────────────
   /** Snapshot a container path to a tar buffer. */
@@ -206,11 +230,12 @@ export interface ProxyRuntime {
 /** Traefik could not take its host ports — something else on the machine holds one. */
 export class ProxyPortTakenError extends Error {}
 
-export type PublishedProxyPorts = { forward: number; http?: number; https?: number };
+/** `extra`: the cluster's extra web entry ports this entry node publishes; `streams`: its TCP and UDP ones. */
+export type PublishedProxyPorts = { forward: number; http?: number; https?: number; extra?: number[]; streams?: { port: number; protocol: StreamProtocol }[] };
 
 /** The ports a proxy in this role actually publishes: an internal node only its forwarding port. */
-function publishedPorts(role: ProxyRole, ports: Omit<ProxyPorts, 'game'>): PublishedProxyPorts {
-  return role === 'entry' ? { http: ports.http, https: ports.https, forward: ports.forward } : { forward: ports.forward };
+function publishedPorts(role: ProxyRole, ports: Omit<ProxyPorts, 'game'>, extra: number[] = [], streams: { port: number; protocol: StreamProtocol }[] = []): PublishedProxyPorts {
+  return role === 'entry' ? { http: ports.http, https: ports.https, forward: ports.forward, extra, streams } : { forward: ports.forward };
 }
 
 /**
@@ -323,6 +348,9 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       OpenStdin: true,
       StdinOnce: false,
       Tty: false,
+      // Every `docker stop` / restart of this container waits this long before
+      // the kill — the stop button, an update's recreate and a move alike.
+      ...(spec.stopTimeoutSec ? { StopTimeout: spec.stopTimeoutSec } : {}),
       HostConfig: {
         PortBindings: portBindings,
         ...limits,
@@ -386,12 +414,13 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
     await this.ensureImage(TRAEFIK_IMAGE);
     await this.docker.createVolume({ Name: volume, Labels: { [PROXY_LABEL]: 'config' } });
-    const traefik = await this.ensureTraefik(state.role, ports, state.entryAddresses);
+    const streams = streamPorts([...state.streamRoutes, ...state.remoteStreamRoutes]);
+    const traefik = await this.ensureTraefik(state.role, ports, state.entryAddresses, state.entryPorts, streams);
 
     // Each routed server's own network, holding that server and what carries its
-    // domains: Traefik for web ones, the game router for Minecraft ones.
-    const web = new Set(routedDeployments(state.routes));
-    const wanted = routedDeployments([...state.routes, ...state.gameRoutes]);
+    // domains: Traefik for web, TCP and UDP ones, the game router for Minecraft ones.
+    const web = new Set(routedDeployments([...state.routes, ...state.streamRoutes]));
+    const wanted = routedDeployments([...state.routes, ...state.streamRoutes, ...state.gameRoutes]);
     const have = new Set(networks.map((n) => n.Name));
     for (const deploymentId of wanted) {
       const name = proxyNetworkFor(deploymentId, instance);
@@ -412,7 +441,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
     // The routes, once their networks exist. Traefik notices the file change itself.
     const content = traefikDynamicConfig(state);
-    const routes = state.routes.length + state.remoteRoutes.length;
+    const routes = state.routes.length + state.remoteRoutes.length + state.streamRoutes.length + state.remoteStreamRoutes.length;
     if (this.proxyConfigWritten?.content !== content) {
       await this.docker.getContainer(traefik).putArchive(buildTarball(PROXY_CONFIG_FILE, content), { path: PROXY_CONFIG_DIR });
       this.proxyConfigWritten = { content, routes };
@@ -428,7 +457,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       await new Promise((resolve) => setTimeout(resolve, PROXY_SETTLE_MS));
       for (const n of stale) await this.removeNetworkWithMembers(n.Name);
     }
-    return { running: true, role: state.role, ports: publishedPorts(state.role, ports), routes, gameProblem: this.gameProblem };
+    return { running: true, role: state.role, ports: publishedPorts(state.role, ports, state.entryPorts, streams), routes, gameProblem: this.gameProblem };
   }
 
   /** The router for Minecraft domains, there only while a domain needs it. Why it cannot run, or null. */
@@ -441,7 +470,8 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     const info = await this.docker.getContainer(games).inspect().catch(() => null);
     const image = await ownImage(this.docker);
     if (!image) return 'Minecraft domains need the node agent to run in a container';
-    const spec = gameRouterContainerSpec({ name: games, volume: gamesVolume, image, port });
+    const extraPorts = gameListenPorts(state);
+    const spec = gameRouterContainerSpec({ name: games, volume: gamesVolume, image, port, extraPorts });
     let id: string;
     if (info?.State?.Running && info.Config?.Labels?.[PROXY_SPEC_LABEL] === spec.Labels[PROXY_SPEC_LABEL]) {
       id = info.Id;
@@ -455,7 +485,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       } catch (err) {
         await container.remove({ force: true, v: true }).catch(() => undefined);
         if (/port is already allocated|address already in use/i.test((err as Error).message)) {
-          return `port ${port} is still in use on this machine — a server that published it keeps it until it is stopped and started`;
+          return `port ${[port, ...extraPorts].join(' or ')} is still in use on this machine — a server that published it keeps it until it is stopped and started`;
         }
         throw err;
       }
@@ -492,18 +522,30 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     const labels = info.Config?.Labels ?? {};
     const role: ProxyRole = labels['nexusinfra.proxy.role'] === 'internal' ? 'internal' : 'entry';
     const [http, https, forward] = (labels['nexusinfra.proxy.ports'] ?? '').split(',').map(Number);
+    const extras = (labels['nexusinfra.proxy.entry-ports'] ?? '').split(',').filter((x) => /^[0-9]{1,5}$/.test(x)).map(Number);
+    const streams = (labels['nexusinfra.proxy.stream-ports'] ?? '')
+      .split(',')
+      .map((x) => /^([0-9]{1,5})\/(tcp|udp)$/.exec(x))
+      .filter((m): m is RegExpExecArray => Boolean(m))
+      .map((m) => ({ port: Number(m[1]), protocol: m[2] as StreamProtocol }));
     return {
       running: Boolean(info.State?.Running),
       role,
-      ports: http && https && forward ? publishedPorts(role, { http, https, forward }) : null,
+      ports: http && https && forward ? publishedPorts(role, { http, https, forward }, extras, streams) : null,
       routes: this.proxyConfigWritten?.routes ?? null,
       gameProblem: this.gameProblem,
     };
   }
 
   /** Traefik's container as the role, ports and pinned image say it should be, running. Its id. */
-  private async ensureTraefik(role: Exclude<ProxyRole, 'off'>, ports: ProxyPorts, entryAddresses: string[]): Promise<string> {
-    const spec = traefikContainerSpec({ name: this.proxy.container, volume: this.proxy.volume, role, ports, entryAddresses });
+  private async ensureTraefik(
+    role: Exclude<ProxyRole, 'off'>,
+    ports: ProxyPorts,
+    entryAddresses: string[],
+    entryPorts: number[],
+    streamPorts: { port: number; protocol: StreamProtocol }[]
+  ): Promise<string> {
+    const spec = traefikContainerSpec({ name: this.proxy.container, volume: this.proxy.volume, role, ports, entryAddresses, entryPorts, streamPorts });
     const info = await this.docker.getContainer(this.proxy.container).inspect().catch(() => null);
     // The spec label covers the image, the command and the ports: a change in
     // any of them (a role, an entry node added) means a container made again.
@@ -978,6 +1020,43 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     if (exitCode !== 0) throw new Error(stderr.trim() || `cannot delete ${target}`);
   }
 
+  async extractArchive(containerId: string, path: string, tar: NodeJS.ReadableStream, opts: { clear: boolean }): Promise<void> {
+    const dir = normalizeContainerPath(path);
+    if (opts.clear && dir === '/') throw new Error('refusing to empty the container root');
+    await this.makeDir(containerId, dir);
+    if (opts.clear) {
+      // What is in it, not the directory itself: it may be a volume's mount point.
+      const { stderr, exitCode } = await this.exec(containerId, ['find', dir, '-mindepth', '1', '-delete']);
+      if (exitCode !== 0) throw new Error(stderr.trim() || `cannot empty ${dir}`);
+    }
+    // A stream that fails (a refused entry, a client gone) aborts Docker's
+    // request. It may already have failed while the directory was being made —
+    // then Docker would wait for a body that never comes — so it is watched
+    // from here rather than left to the request.
+    const stream = tar as NodeJS.ReadableStream & { errored?: Error | null; destroyed?: boolean; readableEnded?: boolean };
+    const abort = new AbortController();
+    let failure: Error | null = stream.errored ?? (stream.destroyed && !stream.readableEnded ? new Error('the upload ended early') : null);
+    const onError = (err: Error) => {
+      failure ??= err;
+      abort.abort();
+    };
+    const onClose = () => {
+      if (!stream.readableEnded) onError(new Error('the upload ended early'));
+    };
+    if (failure) throw failure;
+    stream.on('error', onError);
+    stream.on('close', onClose);
+    try {
+      await this.docker.getContainer(containerId).putArchive(tar, { path: dir, abortSignal: abort.signal });
+    } catch (err) {
+      throw failure ?? err;
+    } finally {
+      stream.removeListener('error', onError);
+      stream.removeListener('close', onClose);
+    }
+    if (failure) throw failure;
+  }
+
   async snapshotPath(containerId: string, path: string): Promise<Buffer> {
     const stream = await this.docker.getContainer(containerId).getArchive({ path: normalizeContainerPath(path) });
     const chunks: Buffer[] = [];
@@ -1152,10 +1231,10 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
   // Pull the image if it isn't present locally, so start() doesn't fail on a
   // fresh host. No-op when the image already exists.
-  async pullImage(image: string): Promise<{ imageId: string; digest: string | null }> {
+  async pullImage(image: string, auth?: RegistryAuth): Promise<{ imageId: string; digest: string | null }> {
     await new Promise<void>((resolve, reject) => {
-      this.docker.pull(image, (err: unknown, stream: NodeJS.ReadableStream) => {
-        if (err) return reject(err as Error);
+      this.docker.pull(image, auth ? { authconfig: auth } : {}, (err: unknown, stream?: NodeJS.ReadableStream) => {
+        if (err || !stream) return reject((err as Error) ?? new Error('the pull gave no progress stream'));
         this.docker.modem.followProgress(stream, (doneErr: unknown) => (doneErr ? reject(doneErr as Error) : resolve()));
       });
     });
@@ -1163,7 +1242,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     return { imageId: info.Id, digest: (info.RepoDigests ?? []).map(digestOf).find(Boolean) ?? null };
   }
 
-  async imageFacts(image: string, containerId?: string): Promise<ImageFacts> {
+  async imageFacts(image: string, containerId?: string, auth?: RegistryAuth): Promise<ImageFacts> {
     let localImageId: string | null = null;
     let localRepoDigests: string[] = [];
     try {
@@ -1176,7 +1255,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
 
     let remoteDigest: string | null = null;
     try {
-      const dist = (await this.docker.getImage(image).distribution()) as { Descriptor?: { digest?: string } };
+      const dist = (await this.docker.getImage(image).distribution(auth ? { authconfig: auth } : {})) as { Descriptor?: { digest?: string } };
       remoteDigest = dist.Descriptor?.digest ?? null;
     } catch {
       // Registry unreachable, rate limited, or a private image without credentials:

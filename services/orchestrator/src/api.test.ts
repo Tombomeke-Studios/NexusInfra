@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { readPayload, type EventEnvelope } from 'shared';
 import { InMemoryRepository } from './repository.js';
 import { createApiRouter } from './api.js';
 import { createUserService } from './users.js';
+import { BUILT_IN_ROLE_TABLE, roleTable, setActiveRoleTable } from './platform.js';
 import { FALLBACK_VERSIONS, offeredVersions } from './minecraftVersions.js';
 
 // API tests use a real Express app with the in-memory repo and a captured
@@ -26,7 +27,7 @@ const noStanding: Parameters<typeof createApiRouter>[0]['getStanding'] = async (
 export const OWNER = { id: 'user-owner', email: 'owner@example.com', platformRole: 'user' as const };
 const PLATFORM_ADMIN = { id: 'user-root', email: 'root@example.com', platformRole: 'admin' as const };
 
-function asPrincipal(principal: { id: string; platformRole: 'owner' | 'admin' | 'user' } = OWNER): express.RequestHandler {
+function asPrincipal(principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' } = OWNER): express.RequestHandler {
   return (req, _res, next) => {
     (req as express.Request & { principal?: unknown; userId?: string }).principal = principal;
     (req as express.Request & { userId?: string }).userId = principal.id;
@@ -42,7 +43,7 @@ async function seedUser(repo: InMemoryRepository, user = OWNER) {
 function buildApp(
   repo: InMemoryRepository,
   published: Array<{ key: string; envelope: EventEnvelope }>,
-  principal: { id: string; platformRole: 'owner' | 'admin' | 'user' } = OWNER
+  principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' } = OWNER
 ) {
   const app = express();
   app.use(express.json());
@@ -313,6 +314,83 @@ describe('deployment API', () => {
         .send({ name: 'svc', dockerImage: 'nginx', ports: { '8080': '80' }, env: { A: '1' } });
       return created.body.id as string;
     }
+
+    it('refuses a bad variable name or value, and stores nothing', async () => {
+      const id = await makeServer();
+      const bad = await request(app).patch(`/deployments/${id}`).send({ env: { '1ABC': 'x' } });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error).toMatch(/1ABC/);
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: { A: { nested: true } } })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: 'A=1' })).status).toBe(400);
+      expect((await repo.getDeploymentConfig(id))?.env).toEqual({ A: '1' });
+      // The same rule at creation.
+      expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'nginx', env: { 'A B': '1' } })).status).toBe(400);
+    });
+
+    it('stores which variables are secret, and forgets one that is removed', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app)
+        .post('/deployments')
+        .send({ name: 'chat', dockerImage: 'ghcr.io/fluxerapp/fluxer:1', env: { FLUXER_DOMAIN: 'chat.lan', SMTP_PASSWORD: 's' }, secretEnvKeys: ['SMTP_PASSWORD', 'NOT_THERE'] });
+      expect(created.status).toBe(201);
+      expect(created.body.secretEnvKeys).toEqual(['SMTP_PASSWORD']);
+      const id = created.body.id as string;
+      const edited = await request(app).patch(`/deployments/${id}`).send({ env: { FLUXER_DOMAIN: 'chat.lan' } });
+      expect(edited.body.secretEnvKeys).toEqual([]);
+      const marked = await request(app).patch(`/deployments/${id}`).send({ secretEnvKeys: ['FLUXER_DOMAIN'] });
+      expect(marked.body.secretEnvKeys).toEqual(['FLUXER_DOMAIN']);
+      expect((await request(app).patch(`/deployments/${id}`).send({ secretEnvKeys: 'FLUXER_DOMAIN' })).status).toBe(400);
+    });
+
+    it('stores how long the server gets to stop, and sends it with every start', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'chat', dockerImage: 'img', stopTimeoutSec: 130 });
+      expect(created.status).toBe(201);
+      expect(created.body.stopTimeoutSec).toBe(130);
+      const start = published.find((p) => p.key === 'infra.server.start');
+      expect((readPayload(start!.envelope.event) as Record<string, unknown>).stopTimeoutSec).toBe(130);
+
+      const id = created.body.id as string;
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 0 })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 601 })).status).toBe(400);
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: '45' })).body.stopTimeoutSec).toBe(45);
+      // Null goes back to Docker's default.
+      expect((await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: null })).body.stopTimeoutSec).toBeNull();
+      // Leaving it out leaves it alone.
+      await request(app).patch(`/deployments/${id}`).send({ stopTimeoutSec: 90 });
+      expect((await request(app).patch(`/deployments/${id}`).send({ name: 'renamed' })).body.stopTimeoutSec).toBe(90);
+      expect((await request(app).post('/deployments').send({ name: 'x', dockerImage: 'img', stopTimeoutSec: 'soon' })).status).toBe(400);
+    });
+
+    it('logs which variables changed, by name only', async () => {
+      const id = await makeServer();
+      await request(app).patch(`/deployments/${id}`).send({ env: { A: 'secret-value', B: 'other' } });
+      const events = (await repo.getDeployment(id))!.events;
+      const line = events.find((e) => e.event === 'env-updated');
+      expect(line?.message).toBe('environment changed: added B; changed A');
+      expect(JSON.stringify(events)).not.toContain('secret-value');
+    });
+
+    it('keeps a catalogue app\'s generated secret: masked from the start, and locked', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'db', appId: 'postgres', hostPort: 15432 });
+      expect(created.status).toBe(201);
+      const id = created.body.id as string;
+      expect(created.body.secretEnvKeys).toContain('POSTGRES_PASSWORD');
+      expect(created.body.lockedEnvKeys).toContain('POSTGRES_PASSWORD');
+      const env = (await repo.getDeploymentConfig(id))!.env;
+
+      const changed = await request(app).patch(`/deployments/${id}`).send({ env: { ...env, POSTGRES_PASSWORD: 'mine' } });
+      expect(changed.status).toBe(400);
+      expect(changed.body.error).toMatch(/POSTGRES_PASSWORD/);
+      const without = Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'POSTGRES_PASSWORD'));
+      expect((await request(app).patch(`/deployments/${id}`).send({ env: without })).status).toBe(400);
+
+      // Extra variables are the person's own.
+      const extra = await request(app).patch(`/deployments/${id}`).send({ env: { ...env, TZ: 'Europe/Brussels' } });
+      expect(extra.status).toBe(200);
+      expect((await repo.getDeploymentConfig(id))!.env.TZ).toBe('Europe/Brussels');
+    });
 
     it('updates the stored configuration', async () => {
       const id = await makeServer();
@@ -695,6 +773,24 @@ describe('deployment API', () => {
       expect(node.capacity.overCommitted).toBe(true);
       expect(node.capacity.ramAvailableMb).toBe(0);
     });
+
+    it('shows a stopped server as reserved, not committed', async () => {
+      await seedNode();
+      const a = await request(app).post('/deployments').send({ name: 'a', dockerImage: 'nginx', resourceLimits: { ramMb: 6144, cpuCores: 2 } });
+      await request(app).post('/deployments').send({ name: 'b', dockerImage: 'nginx', resourceLimits: { ramMb: 4096, cpuCores: 1 } });
+      await repo.updateDeploymentStatus(a.body.id, { status: 'stopped', containerId: null });
+
+      const { capacity } = (await request(app).get('/nodes')).body[0];
+      expect(capacity).toMatchObject({
+        ramCommittedMb: 4096,
+        ramReservedMb: 10240,
+        cpuCoresCommitted: 1,
+        cpuCoresReserved: 3,
+        ramAvailableMb: 4096,
+        overCommitted: false,
+        overReserved: true,
+      });
+    });
   });
 
   it('stops a running deployment by emitting server.stop', async () => {
@@ -909,6 +1005,63 @@ describe('deployment API', () => {
     expect((await request(app).delete(`/deployments/${created.body.id}/files`).query({ path: '/x' })).status).toBe(409);
     // Unknown deployment → 404.
     expect((await request(app).get('/deployments/nope/files')).status).toBe(404);
+  });
+
+  describe('folder upload (files/archive)', () => {
+    const tar = Buffer.alloc(2048, 0);
+    async function runningSite(appId = 'php-site') {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'site', appId, hostPort: 8080 });
+      await repo.updateDeploymentStatus(created.body.id, { status: 'running', containerId: 'c-site' });
+      return created.body.id as string;
+    }
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('streams the tar to the owning agent with the web user as owner', async () => {
+      const id = await runningSite();
+      const seen: { url: string; body: Buffer }[] = [];
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const chunks: Uint8Array[] = [];
+        for await (const c of init.body as unknown as AsyncIterable<Uint8Array>) chunks.push(c);
+        seen.push({ url, body: Buffer.concat(chunks) });
+        return new Response('{"files":1,"dirs":0,"bytes":5}', { status: 200 });
+      });
+      const res = await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/app', clear: 'true', uid: '0' }).set('content-type', 'application/x-tar').send(tar);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ files: 1, dirs: 0, bytes: 5 });
+      const url = new URL(seen[0].url);
+      expect(url.pathname).toBe('/files/c-site/archive');
+      expect(Object.fromEntries(url.searchParams)).toEqual({ path: '/app', clear: 'true', uid: '1000', gid: '1000' });
+      expect(seen[0].body.length).toBe(2048);
+    });
+
+    it('names no owner outside the web root, and never clears unless asked', async () => {
+      const id = await runningSite();
+      const urls: string[] = [];
+      vi.stubGlobal('fetch', async (url: string) => {
+        urls.push(url);
+        return new Response('{}', { status: 200 });
+      });
+      await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/tmp' }).set('content-type', 'application/x-tar').send(tar);
+      expect(Object.fromEntries(new URL(urls[0]).searchParams)).toEqual({ path: '/tmp', clear: 'false' });
+    });
+
+    it('refuses a missing path, another content type, and a body over the cap', async () => {
+      const id = await runningSite();
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      expect((await request(app).put(`/deployments/${id}/files/archive`).set('content-type', 'application/x-tar').send(tar)).status).toBe(400);
+      expect((await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/app' }).set('content-type', 'application/zip').send(tar)).status).toBe(415);
+      const big = await request(app).put(`/deployments/${id}/files/archive`).query({ path: '/app' }).set('content-type', 'application/x-tar').set('content-length', String(300 * 1024 * 1024)).send(tar).catch((e) => e.response);
+      expect(big.status).toBe(413);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('needs a running server', async () => {
+      await seedHealthyNode(repo);
+      const created = await request(app).post('/deployments').send({ name: 'site', appId: 'static-site', hostPort: 8081 });
+      expect((await request(app).put(`/deployments/${created.body.id}/files/archive`).query({ path: '/x' }).set('content-type', 'application/x-tar').send(tar)).status).toBe(409);
+    });
   });
 
   it('provisions, lists and deletes a managed database', async () => {
@@ -1372,7 +1525,7 @@ describe('game status queries (#382)', () => {
     const id = await seed(repo, { name: 'mc', eggId: 'minecraft-java', hostPort: 'none' });
     const asked: Asked = [];
     expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('unsupported');
-    await repo.createProxyRoute({ deploymentId: id, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, createdBy: 'u' });
+    await repo.createProxyRoute({ deploymentId: id, domain: 'mc.example.com', containerPort: 25565, lanOnly: true, entryPort: 25565, protocol: 'minecraft', createdBy: 'u' });
     expect((await request(queryApp(repo, { asked })).get(`/deployments/${id}/query`)).body.status).toBe('online');
     expect(asked).toEqual([{ agentUrl: expect.any(String), protocol: 'minecraft', hostPort: 25565, throughProxy: id }]);
   });
@@ -1695,7 +1848,7 @@ describe('multi-node agent routing (#171)', () => {
   function buildApp(
     repo: InMemoryRepository,
     calls: string[],
-    principal: { id: string; platformRole: 'owner' | 'admin' | 'user' } = OWNER
+    principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' } = OWNER
   ) {
     const app = express();
     app.use(express.json());
@@ -1820,6 +1973,19 @@ describe('per-server authorization', () => {
       expect((await request(guestApp).post(`/deployments/${deploymentId}/start`)).status).toBe(403);
     });
 
+    it('sees the environment\'s names but never its values', async () => {
+      await request(ownerApp).patch(`/deployments/${deploymentId}`).send({ env: { DB_PASSWORD: 'hunter2', TZ: 'UTC' } });
+      const res = await request(guestApp).get(`/deployments/${deploymentId}`);
+      expect(res.status).toBe(200);
+      expect(res.body.env).toBeUndefined();
+      expect(res.body.envKeys).toEqual(['DB_PASSWORD', 'TZ']);
+      expect(JSON.stringify(res.body)).not.toContain('hunter2');
+      expect(JSON.stringify((await request(guestApp).get('/deployments')).body)).not.toContain('hunter2');
+      // A server admin may change them, so sees them.
+      await shareAs('admin');
+      expect((await request(guestApp).get(`/deployments/${deploymentId}`)).body.env).toEqual({ DB_PASSWORD: 'hunter2', TZ: 'UTC' });
+    });
+
     it('cannot read files or run commands', async () => {
       expect((await request(guestApp).get(`/deployments/${deploymentId}/files?path=/`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/exec`).send({ command: 'id' })).status).toBe(403);
@@ -1838,6 +2004,7 @@ describe('per-server authorization', () => {
 
     it('cannot write files, manage backups, databases or schedules', async () => {
       expect((await request(guestApp).put(`/deployments/${deploymentId}/files/content`).send({ path: '/x', content: 'y' })).status).toBe(403);
+      expect((await request(guestApp).put(`/deployments/${deploymentId}/files/archive?path=/x`).set('content-type', 'application/x-tar').send(Buffer.alloc(1024))).status).toBe(403);
       expect((await request(guestApp).get(`/deployments/${deploymentId}/backups`)).status).toBe(403);
       expect((await request(guestApp).get(`/deployments/${deploymentId}/databases`)).status).toBe(403);
       expect((await request(guestApp).post(`/deployments/${deploymentId}/schedules`).send({ name: 's', cron: '* * * * *', action: 'restart' })).status).toBe(403);
@@ -2008,7 +2175,7 @@ describe('transferring ownership (#230)', () => {
   const transfer = (body: Record<string, unknown>, as = app) =>
     request(as).post(`/deployments/${deploymentId}/transfer`).send(body);
 
-  const roleOf = async (user: { id: string; platformRole: 'owner' | 'admin' | 'user' }) => {
+  const roleOf = async (user: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' }) => {
     const list = await request(buildApp(repo, [], user)).get('/deployments');
     return (list.body.items as Array<{ id: string; role: string }>).find((d) => d.id === deploymentId)?.role ?? null;
   };
@@ -2813,7 +2980,7 @@ describe('POST /deployments/:id/migrate (#234)', () => {
   let release: () => void;
   let gate: Promise<void>;
 
-  function appFor(principal: { id: string; platformRole: 'owner' | 'admin' | 'user' }) {
+  function appFor(principal: { id: string; platformRole: 'owner' | 'admin' | 'observer' | 'user' }) {
     const app = express();
     app.use(express.json());
     app.use(asPrincipal(principal));
@@ -2979,6 +3146,55 @@ describe('host ports per node (#233)', () => {
     expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port)).toEqual([8080]);
   });
 
+  describe('ports outside the range: an administrator may continue anyway (#520)', () => {
+    const asAdmin = (name: string, ports: Record<string, string>, extra: Record<string, unknown> = {}) =>
+      request(admin).post('/deployments').send({ name, dockerImage: 'ghcr.io/fluxerapp/fluxer', ports, nodeId: 'node-a', ...extra });
+    beforeEach(async () => {
+      await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8050 } }).expect(200);
+    });
+
+    it('refuses them with a code and the ports, so the panel can offer to continue', async () => {
+      const res = await asAdmin('fluxer', { '7881': '7881', '7882': '7882/udp' });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "ports 7881, 7882 are outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881, 7882] });
+    });
+
+    it('takes them from an administrator who continues, and logs who did', async () => {
+      const res = await asAdmin('fluxer', { '7881': '7881', '7882': '7882/udp' }, { allowPortsOutsideRange: true });
+      expect(res.status).toBe(201);
+      expect(res.body.ports).toEqual({ '7881': '7881', '7882': '7882/udp' });
+      expect((await repo.listPortAllocations({ nodeId: 'node-a' })).map((a) => a.port).sort()).toEqual([7881, 7882]);
+      const events = (await repo.getDeployment(res.body.id))!.events;
+      expect(events.find((e) => e.event === 'ports-outside-range')?.message).toMatch(/^ports 7881, 7882 are outside node-a's port range 8000–8050, allowed by /);
+      // A later save that keeps them needs no override.
+      await request(admin).patch(`/deployments/${res.body.id}`).send({ name: 'Fluxer', ports: { '7881': '7881', '7882': '7882/udp' } }).expect(200);
+    });
+
+    it('never lets the override take a port that is in use', async () => {
+      await asAdmin('first', { '7881': '7881' }, { allowPortsOutsideRange: true }).expect(201);
+      expect((await asAdmin('second', { '7881': '7881' }, { allowPortsOutsideRange: true })).status).toBe(409);
+    });
+
+    it('lets an administrator add one to an existing server', async () => {
+      const id = (await asAdmin('fluxer', { '8001': '80' })).body.id;
+      const refused = await request(admin).patch(`/deployments/${id}`).send({ ports: { '8001': '80', '7881': '7881' } });
+      expect(refused.body).toMatchObject({ code: 'port_outside_range', ports: [7881] });
+      const res = await request(admin).patch(`/deployments/${id}`).send({ ports: { '8001': '80', '7881': '7881' }, allowPortsOutsideRange: true });
+      expect(res.status).toBe(200);
+      expect(res.body.ports).toEqual({ '8001': '80', '7881': '7881' });
+    });
+
+    it('refuses the override from anyone who is not a platform administrator, and a bad value', async () => {
+      const res = await create('fluxer', { '7881': '7881' }, { allowPortsOutsideRange: true });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toMatch(/only a platform administrator/);
+      const mine = (await create('mine', { '8001': '80' })).body.id;
+      expect((await request(app).patch(`/deployments/${mine}`).send({ ports: { '7881': '7881' }, allowPortsOutsideRange: true })).status).toBe(403);
+      expect((await asAdmin('x', { '7881': '7881' }, { allowPortsOutsideRange: 'yes' })).status).toBe(400);
+      expect(await repo.listPortAllocations({ nodeId: 'node-a' })).toHaveLength(1);
+    });
+  });
+
   it('still saves a server whose kept port lies outside a range set later', async () => {
     const mc = await create('minecraft', { '25565': '25565' });
     await request(admin).patch('/nodes/node-a/ports').send({ range: { start: 8000, end: 8050 } }).expect(200);
@@ -3047,6 +3263,10 @@ describe('the app catalogue (New Deployment wizard)', () => {
     expect(byId.mysql.defaultTag).toBe('9.7');
     // The recipe stays on the server.
     expect(byId['php-site'].env).toBeUndefined();
+    // Where uploads go, without who owns them.
+    expect(byId['php-site'].webRoot).toEqual({ path: '/app' });
+    expect(byId['static-site'].webRoot).toEqual({ path: '/usr/share/nginx/html' });
+    expect(byId.wordpress.webRoot).toBeNull();
   });
 
   it('creates a PHP website from the catalogue and starts it at once without a database', async () => {
@@ -3194,5 +3414,119 @@ describe('finding an image on Docker Hub (New Deployment wizard)', () => {
       expect((await request(hubApp()).get('/images/tags').query({ repo })).status).toBe(400);
     }
     expect(asked).toEqual([]);
+  });
+});
+
+describe('the observer platform role', () => {
+  const OBSERVER = { id: 'user-observer', email: 'observer@example.com', platformRole: 'observer' as const };
+  let repo: InMemoryRepository;
+  let deploymentId: string;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    await seedUser(repo);
+    await seedUser(repo, OBSERVER);
+    await seedHealthyNode(repo);
+    deploymentId = (await request(buildApp(repo, [])).post('/deployments').send({ name: 'watched', dockerImage: 'nginx', env: { SECRET: 'hunter2' } })).body.id;
+  });
+
+  it("lists every server as its viewer, and shows one without its environment's values", async () => {
+    const app = buildApp(repo, [], OBSERVER);
+    const list = await request(app).get('/deployments');
+    expect(list.body.items).toEqual([expect.objectContaining({ id: deploymentId, role: 'viewer' })]);
+    const detail = await request(app).get(`/deployments/${deploymentId}`);
+    expect(detail.status).toBe(200);
+    expect(JSON.stringify(detail.body)).not.toContain('hunter2');
+  });
+
+  it('changes nothing on a server it watches', async () => {
+    const app = buildApp(repo, [], OBSERVER);
+    expect((await request(app).post(`/deployments/${deploymentId}/stop`)).status).toBe(403);
+    expect((await request(app).delete(`/deployments/${deploymentId}`)).status).toBe(403);
+  });
+
+  it('cannot create a server, or be handed one', async () => {
+    const app = buildApp(repo, [], OBSERVER);
+    expect((await request(app).post('/deployments').send({ name: 'mine', dockerImage: 'nginx' })).status).toBe(403);
+    const handed = await request(buildApp(repo, [])).post(`/deployments/${deploymentId}/transfer`).send({ email: OBSERVER.email });
+    expect(handed.status).toBe(400);
+  });
+});
+
+// Node visibility, split three ways: `nodes.view` (the node pages and who holds
+// which port), `nodes.stats` (history, disk by server) and `nodes.network`
+// (where a machine is). The last two add to the first.
+describe('node permissions', () => {
+  const as = (platformRole: string) => ({ id: `user-${platformRole}`, email: `${platformRole}@example.com`, platformRole }) as unknown as typeof OWNER;
+  let repo: InMemoryRepository;
+
+  function app(principal: typeof OWNER) {
+    return express()
+      .use(express.json())
+      .use(asPrincipal(principal))
+      .use(
+        createApiRouter({
+          repo,
+          publish: async () => true,
+          checkQuota: allowQuota,
+          getEntitlements: noPlan,
+          getStanding: noStanding,
+          diskUsage: async () => ({ measuredAt: 't', deployments: [] }),
+        })
+      );
+  }
+
+  beforeEach(async () => {
+    setActiveRoleTable(
+      roleTable([
+        { slug: 'nodeview', name: 'Node view', permissions: ['nodes.view'] },
+        { slug: 'nodestats', name: 'Node stats', permissions: ['nodes.view', 'nodes.stats'] },
+        { slug: 'nodenet', name: 'Node network', permissions: ['nodes.view', 'nodes.network'] },
+        { slug: 'statsalone', name: 'Stats alone', permissions: ['nodes.stats', 'nodes.network'] },
+        { slug: 'netmanager', name: 'Net manager', permissions: ['nodes.manage'] },
+      ])
+    );
+    repo = new InMemoryRepository();
+    await repo.registerNode({ id: 'node-a', name: 'A', agentUrl: 'http://10.0.0.5:9100', connection: 'direct' });
+    await repo.upsertNode({ id: 'node-a', lastHeartbeat: new Date().toISOString(), cpuPercent: 5, ramUsedMb: 500, ramTotalMb: 8000 });
+  });
+  afterEach(() => setActiveRoleTable(BUILT_IN_ROLE_TABLE));
+
+  const NETWORK = ['ipAddress', 'agentUrl', 'connection', 'proxyRole', 'proxyAddress', 'proxyLanRanges'];
+
+  it('shows where a node is only with nodes.network on top of nodes.view', async () => {
+    for (const role of ['user', 'nodeview', 'nodestats', 'statsalone']) {
+      const node = (await request(app(as(role))).get('/nodes')).body[0];
+      for (const field of NETWORK) expect(node, `${role} ${field}`).not.toHaveProperty(field);
+      expect(node).toMatchObject({ id: 'node-a', name: 'A', cpuPercent: 5, health: 'healthy' });
+    }
+    for (const role of ['nodenet', 'admin', 'observer']) {
+      expect((await request(app(as(role))).get('/nodes')).body[0]).toMatchObject({ agentUrl: 'http://10.0.0.5:9100', connection: 'direct' });
+    }
+  });
+
+  it("keeps a node's history and disk by server to nodes.stats on top of nodes.view", async () => {
+    for (const role of ['nodestats', 'observer', 'admin']) {
+      expect((await request(app(as(role))).get('/nodes/node-a/history')).status, role).toBe(200);
+      expect((await request(app(as(role))).get('/nodes/node-a/disk')).status, role).toBe(200);
+    }
+    for (const role of ['user', 'nodeview', 'nodenet', 'statsalone']) {
+      expect((await request(app(as(role))).get('/nodes/node-a/history')).status, role).toBe(403);
+      expect((await request(app(as(role))).get('/nodes/node-a/disk')).status, role).toBe(403);
+    }
+  });
+
+  it('lists who holds which port on a node with nodes.view alone', async () => {
+    expect((await request(app(as('nodeview'))).get('/nodes/node-a/ports')).status).toBe(200);
+    expect((await request(app(as('user'))).get('/nodes/node-a/ports')).status).toBe(403);
+  });
+
+  it('answers a node change without its address to a manager who lacks nodes.network', async () => {
+    const changed = await request(app(as('netmanager'))).patch('/nodes/node-a/maintenance').send({ maintenance: true });
+    expect(changed.status).toBe(200);
+    expect(changed.body).toMatchObject({ id: 'node-a', maintenance: true });
+    expect(changed.body).not.toHaveProperty('agentUrl');
+    const made = await request(app(as('admin'))).post('/nodes').send({ id: 'node-b', agentUrl: 'http://10.0.0.6:9100' });
+    expect(made.body).toMatchObject({ id: 'node-b', agentUrl: 'http://10.0.0.6:9100' });
   });
 });

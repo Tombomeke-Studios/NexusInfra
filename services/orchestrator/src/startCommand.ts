@@ -23,6 +23,8 @@ export interface StartCommand {
   dataMount?: { hostPath: string; containerPath: string };
   /** Container directories the agent keeps in named volumes owned by this deployment. */
   persistPaths: string[];
+  /** Seconds to shut down before Docker kills it; absent = Docker's default. */
+  stopTimeoutSec?: number;
 }
 
 /**
@@ -65,6 +67,7 @@ export function startCommandFor(config: ServerConfigRecord, deploymentId: string
     resourceLimits: config.resourceLimits,
     ...(dataMount ? { dataMount } : {}),
     persistPaths: persistPathsFor(config),
+    ...(config.stopTimeoutSec ? { stopTimeoutSec: config.stopTimeoutSec } : {}),
   };
 }
 

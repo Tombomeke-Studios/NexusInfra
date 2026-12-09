@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { NewDeployment } from './NewDeployment';
 import { EditionProvider } from '../edition';
+import { DialogProvider } from '../components/Dialog';
 import { resetDeploymentDefaults, setDeploymentDefaults } from '../prefs';
+import { permissionsFor } from '../test/permissions';
+import { fireEvent } from '@testing-library/react';
+import { zipSync, strToU8 } from 'fflate';
+import { clearPendingUpload, pendingUploadFor } from '../siteUpload';
 
 // The catalogue the orchestrator serves (#231). The form renders itself from this,
 // so a new egg needs no dashboard change — and these tests assert exactly that.
@@ -32,6 +37,7 @@ function renderForm() {
       <Routes>
         <Route path="/new" element={<NewDeployment />} />
         <Route path="/servers" element={<div>Servers page</div>} />
+        <Route path="/servers/:id" element={<div>Server page</div>} />
       </Routes>
     </MemoryRouter>
   );
@@ -66,7 +72,7 @@ type Json = unknown;
 /** Answers the wizard's reads; anything else is the create, which answers 201. */
 function serve(
   fetchMock: ReturnType<typeof vi.fn>,
-  over: { nodes?: Json; placement?: string | null; eggs?: Json; apps?: Json; create?: () => Response; hub?: (url: string) => Json; tags?: Json } = {}
+  over: { nodes?: Json; placement?: string | null; eggs?: Json; apps?: Json; create?: () => Response; hub?: (url: string) => Json; tags?: Json; registries?: Json; registryTags?: Json } = {}
 ) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const path = String(url);
@@ -78,6 +84,8 @@ function serve(
     if (path.includes('/apps')) return json(over.apps ?? APPS);
     if (path.includes('/images/search')) return json(over.hub ? over.hub(path) : { reachable: true, results: [] });
     if (path.includes('/images/tags')) return json(over.tags ?? { reachable: true, tags: [] });
+    if (path.includes('/registries/') && path.includes('/tags')) return json(over.registryTags ?? { reachable: true, unauthorized: false, tags: [] });
+    if (path.endsWith('/registries')) return over.registries ? json(over.registries) : json({ error: 'forbidden' }, 403);
     return json({});
   });
 }
@@ -148,6 +156,13 @@ describe('NewDeployment — the wizard', () => {
     expect(dots()).toEqual(['on', '', '', '', '']);
   });
 
+  it('offers Application first, chosen, then Website and Game server', async () => {
+    renderForm();
+    const types = within(screen.getByRole('group', { name: 'Type' })).getAllByRole('button');
+    expect(types.map((b) => b.textContent)).toEqual([expect.stringMatching(/^Application/), expect.stringMatching(/^Website/), expect.stringMatching(/^Game server/)]);
+    expect(types[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('keeps the steps not shown out of reach', async () => {
     renderForm();
     // The Name field is on step 3: in the page, but hidden and inert until then.
@@ -172,6 +187,66 @@ describe('NewDeployment — the wizard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Give it a name.');
   });
 
+  describe('a port outside the node\'s range (#520)', () => {
+    const refusal = () => ({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: "port 7881 is outside this node's port range 8000–8050", code: 'port_outside_range', ports: [7881] }) }) as Response;
+    const as = (role: string) => {
+      let posts = 0;
+      serve(fetchMock, { create: () => (++posts === 1 ? refusal() : ({ ok: true, status: 201, json: async () => ({ id: 'd1' }) } as Response)) });
+      const base = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+        String(url).endsWith('/me') ? Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'u', email: 'a@b.c', platformRole: role, permissions: permissionsFor(role) }) } as Response) : base(url, init)
+      );
+    };
+    const posted = () => fetchMock.mock.calls.filter(([u, o]) => String(u).includes('/deployments') && (o as RequestInit | undefined)?.method === 'POST').map(([, o]) => JSON.parse((o as RequestInit).body as string));
+    const renderWithDialogs = () =>
+      render(
+        <DialogProvider>
+          <MemoryRouter initialEntries={['/new']}>
+            <Routes>
+              <Route path="/new" element={<NewDeployment />} />
+              <Route path="/servers" element={<div>Servers page</div>} />
+            </Routes>
+          </MemoryRouter>
+        </DialogProvider>
+      );
+
+    it('lets an administrator continue anyway, sending the same server again with the override', async () => {
+      as('admin');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toHaveTextContent('Use port 7881 anyway?');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Continue anyway' }));
+      expect(await screen.findByText('Servers page')).toBeInTheDocument();
+      const [first, second] = posted();
+      expect(first.allowPortsOutsideRange).toBeUndefined();
+      expect(second).toEqual({ ...first, allowPortsOutsideRange: true });
+    });
+
+    it('keeps the ports and the form when an administrator says no', async () => {
+      as('admin');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('outside this node');
+      expect(posted()).toHaveLength(1);
+    });
+
+    it('tells anyone else that only an administrator can allow it, without asking', async () => {
+      as('user');
+      renderWithDialogs();
+      await ownImageToResources('fluxer', 'nginx', ['7881', '7881']);
+      await next();
+      await create();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Only a platform administrator can allow a port outside the range.');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
   it('submits an image of your own with its ports, sized Medium, and navigates to servers', async () => {
     renderForm();
     await ownImageToResources('my-nginx', 'nginx', ['8080', '80']);
@@ -184,6 +259,7 @@ describe('NewDeployment — the wizard', () => {
       dockerImage: 'nginx',
       ports: { '8080': '80' },
       env: {},
+      secretEnvKeys: [],
       type: 'app',
       // Nothing typed: nothing beyond what the image declares is kept (#324).
       persistPaths: [],
@@ -199,6 +275,37 @@ describe('NewDeployment — the wizard', () => {
         oomKill: false,
       },
     });
+  });
+
+  it('sends environment variables pasted as a .env file, with the secret ones marked', async () => {
+    renderForm();
+    await next();
+    await pickOwnImage('ghcr.io/fluxerapp/fluxer:2026.1204.133614');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    screen.getByLabelText('Name 1').focus();
+    await userEvent.paste('FLUXER_DOMAIN=chat.example.com\nFLUXER_EDGE_MODE=proxy\nFLUXER_EMAIL_SMTP_PASSWORD=s3cret');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({
+      env: { FLUXER_DOMAIN: 'chat.example.com', FLUXER_EDGE_MODE: 'proxy', FLUXER_EMAIL_SMTP_PASSWORD: 's3cret' },
+      secretEnvKeys: ['FLUXER_EMAIL_SMTP_PASSWORD'],
+    });
+  });
+
+  it('will not leave Settings with a bad variable name', async () => {
+    renderForm();
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'web');
+    await userEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    await userEvent.type(screen.getByLabelText('Name 1'), '1BAD');
+    await next();
+    expect(screen.getByText('Fix the environment variables marked in red.')).toBeInTheDocument();
   });
 
   it('sends the directories an application keeps across restarts (#324)', async () => {
@@ -313,6 +420,63 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     expect(body.env).toBeUndefined();
   });
 
+  describe('website files', () => {
+    const withRoots = [
+      { ...STATIC_SITE, webRoot: { path: '/usr/share/nginx/html' } },
+      { ...PHP_SITE, webRoot: { path: '/app' } },
+      WORDPRESS,
+      GITEA,
+    ];
+    beforeEach(() => {
+      serve(fetchMock, { apps: withRoots });
+      clearPendingUpload('d1');
+    });
+
+    it('takes a .zip on the Source step and uploads it from the new server\'s page', async () => {
+      renderForm();
+      await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+      await next();
+      await userEvent.click(await screen.findByRole('button', { name: /Static website/ }));
+      const zip = new File([zipSync({ 'site/index.html': strToU8('<h1>hi</h1>') })], 'site.zip');
+      fireEvent.change(screen.getByTestId('site-zip-input'), { target: { files: [zip] } });
+      expect(await screen.findByText(/1 file, 11 B, uploaded to/)).toBeInTheDocument();
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'web');
+      await next();
+      await next();
+      expect(screen.getByRole('button', { name: 'Edit files' })).toBeInTheDocument();
+      await create();
+      await screen.findByText('Server page');
+      const pending = pendingUploadFor('d1');
+      expect(pending).toMatchObject({ webRoot: '/usr/share/nginx/html', clear: true });
+      expect(pending!.site.files.map((f) => f.path)).toEqual(['index.html']);
+      // Files are the panel's to send: nothing about them goes in the create.
+      expect(JSON.stringify(sent(fetchMock))).not.toContain('index.html');
+    });
+
+    it('gives an empty PHP site a placeholder page, never clearing', async () => {
+      renderForm();
+      await userEvent.click(screen.getByRole('button', { name: /Website/ }));
+      await next();
+      await screen.findByRole('button', { name: 'Choose .zip' });
+      await next();
+      await userEvent.type(screen.getByLabelText('Name'), 'site');
+      await next();
+      await next();
+      await create();
+      await screen.findByText('Server page');
+      expect(pendingUploadFor('d1')).toMatchObject({ webRoot: '/app', clear: false, site: { label: 'placeholder' } });
+    });
+
+    it('offers no files line for an app without a web root', async () => {
+      renderForm();
+      await next();
+      await userEvent.click(screen.getByRole('button', { name: 'Choose image' }));
+      await userEvent.click(await screen.findByRole('button', { name: /WordPress/ }));
+      expect(screen.queryByRole('button', { name: 'Choose .zip' })).not.toBeInTheDocument();
+    });
+  });
+
   it('sends no database unless one is asked for, and a chosen port as a number', async () => {
     renderForm();
     await userEvent.click(screen.getByRole('button', { name: /Website/ }));
@@ -341,7 +505,7 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       fetchMock.mockImplementation((url: string, init?: RequestInit) => {
         const path = String(url);
         const json = (body: Json, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body } as Response);
-        if (path.endsWith('/me')) return json({ id: 'u', email: 'a@b.c', platformRole: 'owner' });
+        if (path.endsWith('/me')) return json({ id: 'u', email: 'a@b.c', platformRole: 'owner', permissions: permissionsFor('owner') });
         if (path.endsWith('/proxy')) return json({ nodes: [{ id: 'n1', name: 'box', role }, { id: 'n2', name: 'web', role: 'entry' }], routes });
         if (path.endsWith('/routes')) {
           const answer = addRoute() as { error?: string };
@@ -371,8 +535,12 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       await create();
       await screen.findByText('Servers page');
       expect(sent(fetchMock)).toMatchObject({ appId: 'static-site', hostPort: 'none' });
-      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
-      expect(JSON.parse(route[1].body)).toEqual({ domain: 'docs.example.com', containerPort: 80, lanOnly: true });
+      // A website answers on :80 HTTP and :443 HTTPS.
+      const routes = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/deployments/d1/routes')).map(([, init]) => JSON.parse(init.body));
+      expect(routes).toEqual([
+        { domain: 'docs.example.com', containerPort: 80, lanOnly: true, entryPort: 80, protocol: 'http' },
+        { domain: 'docs.example.com', containerPort: 80, lanOnly: true, entryPort: 443, protocol: 'https' },
+      ]);
     });
 
     it('lets a Minecraft server be joined by name, without a port', async () => {
@@ -391,8 +559,8 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       await create();
       await screen.findByText('Servers page');
       expect(sent(fetchMock)).toMatchObject({ eggId: 'minecraft-java', hostPort: 'none' });
-      const route = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/deployments/d1/routes'))!;
-      expect(JSON.parse(route[1].body)).toMatchObject({ domain: 'mc.example.com', containerPort: 25565 });
+      const routes = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/deployments/d1/routes')).map(([, init]) => JSON.parse(init.body));
+      expect(routes).toEqual([{ domain: 'mc.example.com', containerPort: 25565, lanOnly: true, entryPort: 25565, protocol: 'minecraft' }]);
     });
 
     it('still publishes a port when that is chosen, and adds no domain', async () => {
@@ -409,12 +577,20 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
       expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/routes'))).toBe(false);
     });
 
-    it('refuses a domain another server has', async () => {
-      proxyServe([{ domain: 'docs.example.com', serverName: 'old docs' }]);
+    it('refuses a domain whose web ports another server has', async () => {
+      proxyServe([{ domain: 'docs.example.com', entryPort: 443, protocol: 'https', serverName: 'old docs' }]);
       await toSettings();
       await userEvent.type(screen.getByLabelText('Domain'), 'Docs.example.com');
       await next();
-      expect(screen.getByText('docs.example.com already goes to old docs.')).toBeInTheDocument();
+      expect(screen.getByText('docs.example.com already goes to old docs on :443.')).toBeInTheDocument();
+    });
+
+    it('lets a website share a name with a game on another port', async () => {
+      proxyServe([{ domain: 'docs.example.com', entryPort: 25565, protocol: 'minecraft', serverName: 'mc' }]);
+      await toSettings();
+      await userEvent.type(screen.getByLabelText('Domain'), 'docs.example.com');
+      await next();
+      expect(screen.queryByText(/already goes to/)).not.toBeInTheDocument();
     });
 
     it('offers no domain for a node whose proxy is off', async () => {
@@ -573,6 +749,105 @@ describe('NewDeployment — websites and apps from the catalogue', () => {
     await userEvent.click(within(form).getByRole('button', { name: 'Use this image' }));
     expect(screen.getByText('Your own image')).toBeInTheDocument();
     expect(document.querySelector('.wz-line .mono')).toHaveTextContent('myregistry.lan:5000/team/app:1.4');
+  });
+
+  it('offers the login for a private registry, picks the only one, lists its tags and sends it', async () => {
+    serve(fetchMock, {
+      registries: { available: true, problem: null, items: [{ id: 'r1', label: 'GHCR', host: 'ghcr.io' }, { id: 'r2', label: 'LAN', host: 'registry.lan' }] },
+      registryTags: { reachable: true, unauthorized: false, tags: ['latest', '2.0'] },
+    });
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'me/app');
+    const login = await within(form).findByLabelText('Registry login');
+    expect(login).toHaveValue('r1');
+    expect(within(login).queryByText('LAN')).not.toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/registries/r1/tags?image=ghcr.io%2Fme%2Fapp'))).toBe(true));
+    expect(await within(form).findByTestId('registry-tags')).toBeInTheDocument();
+    await userEvent.click(within(form).getByRole('button', { name: 'Use this image' }));
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'priv');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({ dockerImage: 'ghcr.io/me/app:latest', registryCredentialId: 'r1' });
+  });
+
+  it('offers the login for a private image typed in the search too, and points to the System page when none fits', async () => {
+    serve(fetchMock, {
+      registries: { available: true, problem: null, items: [{ id: 'r1', label: 'GHCR', host: 'ghcr.io' }] },
+    });
+    renderForm();
+    await next();
+    await pickOwnImage('quay.io/me/app');
+    expect(screen.queryByLabelText('Registry login')).not.toBeInTheDocument();
+    expect(screen.getByText(/A private image on quay.io\? Its login is added on the System page/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await userEvent.clear(screen.getByLabelText('Search apps or type an image'));
+    await userEvent.type(screen.getByLabelText('Search apps or type an image'), 'ghcr.io/me/app');
+    await userEvent.click(screen.getByRole('button', { name: 'use “ghcr.io/me/app” as the image' }));
+    expect(await screen.findByLabelText('Registry login')).toHaveValue('r1');
+    expect(screen.queryByText(/Its login is added on the System page/)).not.toBeInTheDocument();
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'priv');
+    await next();
+    await next();
+    await create();
+    await screen.findByText('Servers page');
+    expect(sent(fetchMock)).toMatchObject({ dockerImage: 'ghcr.io/me/app', registryCredentialId: 'r1' });
+  });
+
+  it('shows no login field to someone who may not attach logins', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'me/app');
+    expect(within(form).queryByLabelText('Registry login')).not.toBeInTheDocument();
+  });
+
+  it('never puts a form inside the wizard\'s form', async () => {
+    // A submit from a nested form does not bubble, so React never saw it: the
+    // browser submitted for real and the reload started the wizard over.
+    const { container } = renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    expect(container.querySelectorAll('form form')).toHaveLength(0);
+  });
+
+  it('uses the image on Enter in a field, staying on the Source step', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.type(within(form).getByLabelText('Image'), 'fluxerapp/fluxer{Enter}');
+    expect(screen.getByText('Your own image')).toBeInTheDocument();
+    expect(document.querySelector('.wz-line .mono')).toHaveTextContent('ghcr.io/fluxerapp/fluxer:latest');
+    expect(screen.getByText(/Step 2 of 5/)).toBeInTheDocument();
+  });
+
+  it('fills every field from a whole reference pasted into Image', async () => {
+    renderForm();
+    await next();
+    await userEvent.click(screen.getByRole('button', { name: 'Or add another image' }));
+    const form = screen.getByRole('form', { name: 'Add another image' });
+    await userEvent.selectOptions(within(form).getByLabelText('Registry'), 'docker-hub');
+    within(form).getByLabelText('Image').focus();
+    await userEvent.paste('ghcr.io/fluxerapp/fluxer:2026.1204.133614');
+    expect(within(form).getByLabelText('Registry')).toHaveValue('ghcr');
+    expect(within(form).getByLabelText('Image')).toHaveValue('fluxerapp/fluxer');
+    expect(within(form).getByLabelText('Tag')).toHaveValue('2026.1204.133614');
+    expect(within(form).getByText('ghcr.io/fluxerapp/fluxer:2026.1204.133614')).toBeInTheDocument();
+
+    // An address no entry knows becomes "Another registry…" with that address.
+    await userEvent.clear(within(form).getByLabelText('Image'));
+    await userEvent.paste('registry.lan:5000/team/app:1.4');
+    expect(within(form).getByLabelText('Registry')).toHaveValue('other');
+    expect(within(form).getByLabelText('Registry address')).toHaveValue('registry.lan:5000');
+    expect(within(form).getByText('registry.lan:5000/team/app:1.4')).toBeInTheDocument();
   });
 
   it('offers another image beside Choose image, not inside the search', async () => {

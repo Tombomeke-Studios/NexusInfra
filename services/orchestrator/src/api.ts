@@ -1,5 +1,5 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, publishRabbitEvent, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
+import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, parseStopTimeout, publishRabbitEvent, STOP_TIMEOUT_MAX_SEC, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
 import { canExposeDatabases, generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
@@ -7,26 +7,28 @@ import { isValidCron, isValidTimeZone } from './cron.js';
 import { runScheduleAction, type ScheduleActions } from './scheduler.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { agentLinks, linkFetch, linkNodeOf, mintLinkToken, NO_LINK, type LinkRegistry } from './agentLink.js';
-import { principalOf, requirePlatformAdmin } from './auth.js';
-import { memberNodeView, seesFullNodes } from './nodeView.js';
+import { principalOf, requirePlatformPermission } from './auth.js';
+import { nodeSightOf, nodeViewFor } from './nodeView.js';
 import { HISTORY_RANGES, nodeHistory, parseRange, rangeStart, serverHistory } from './resourceHistory.js';
 import { accessGuard, accessOf, requirePermission, resolveAccess, teamStandingOn } from './accessGuard.js';
 import { can, isGrantableRole, resolveRole, type Permission } from './access.js';
 import { createServerTeamRouter } from './teams.js';
 import { EGGS, getEgg, buildEggDeployment, EggValidationError, type Egg } from './eggs.js';
 import { containerMemoryMb, derivedHeapMb, formatHeapMb, heapBudgetProblem, parseMemoryMb } from './memory.js';
-import { nodeCapacity, availableRamMb, availableCpuCores, isOverCommitted } from './capacity.js';
+import { nodeCapacity, availableRamMb, availableCpuCores, isOverCommitted, isOverReserved } from './capacity.js';
 import { parsePersistPaths, startCommandFor } from './startCommand.js';
 import { requestImageUpdate } from './imageUpdate.js';
 import { BackupPathMissingError, enforceRetention, takeBackup, type Snapshot } from './backups.js';
 import { parseRetention } from './retention.js';
 import { isMigrating, planMigration, type MigrationTransport } from './migrate.js';
 import { allocatePorts, checkPorts, externalClash, gamePorts, type ExternalPorts } from './portAllocation.js';
-import { parsePortRange } from './portPool.js';
+import { outsideRangeError, parsePortRange, rangeOf, type PortPlan } from './portPool.js';
 import { planTransfer } from './transfer.js';
 import { pageOf, parseFilter, parsePage } from './deploymentQuery.js';
 import { getMinecraftVersions } from './minecraftVersions.js';
-import { APPS, AppValidationError, buildAppDeployment, getApp, type AppEntry } from './catalogue.js';
+import { APPS, AppValidationError, buildAppDeployment, getApp, uploadOwnerFor, type AppEntry } from './catalogue.js';
+import { Readable } from 'node:stream';
+import { appLockedKeys, envChanges, envChangeSummary, envFor, lockedKeyProblem, parseEnv, parseSecretKeys, startingSecretKeys } from './envVars.js';
 import { defaultVersion, getImageVersions, type OfferedVersion } from './imageVersions.js';
 import { dockerHubTags, isTrusted, parseHubRepo, parseSearchQuery, searchDockerHub, type SearchAnswer, type TagsAnswer } from './imageSearch.js';
 import { fetchEntitlements, ramChangeProblem, ramProblem, usageFor, type Entitlements } from './entitlements.js';
@@ -36,12 +38,20 @@ import { committedRamMb } from './capacity.js';
 import { createQueryCache, emptyQuery, fromAgentAnswer, queryTargetFor, type QueryProtocol, type QueryTarget } from './playerQuery.js';
 import type { DatabaseEngine, DeploymentDetail, NodeRecord, Repository, ServerConfigRecord, UpdateServerConfigInput } from './types.js';
 import type { ResourceLimits } from 'shared';
+import { canOnPlatform, holdsPlatformPermission } from './platform.js';
+import { credentialFits } from './credentials.js';
+import { openCredentialSecret } from './registryRoutes.js';
+import { createEnsureImage, RegistryPullError, type EnsureImage } from './registryPull.js';
+import type { SecretBox } from './secretBox.js';
 
 const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
 
 // Cap on a single file upload; the body is buffered here and again in the agent,
 // so an unbounded upload is an out-of-memory crash rather than a slow request.
 const MAX_UPLOAD_BYTES = process.env.MAX_UPLOAD_BYTES || '64mb';
+// Cap on a folder upload (a tar, PUT /deployments/:id/files/archive). Streamed,
+// never held; the agent counts and enforces it too (MAX_ARCHIVE_BYTES there).
+const MAX_ARCHIVE_BYTES = Number(process.env.MAX_ARCHIVE_BYTES) > 0 ? Number(process.env.MAX_ARCHIVE_BYTES) : 256 * 1024 * 1024;
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 
 // Short id suffix for an auto-generated node id (not security-sensitive).
@@ -175,7 +185,14 @@ export type PurgeDeploymentDataFn = (agentUrl: string, deploymentId: string) => 
 export type { MigrationTransport };
 
 /** Ask the owning node whether a newer image exists for a server's tag (#239). */
-export type ImageStatusFn = (req: { agentUrl: string; image: string; containerId: string | null }) => Promise<Record<string, unknown>>;
+export type ImageStatusFn = (req: { agentUrl: string; image: string; containerId: string | null; auth?: RegistryAuth }) => Promise<Record<string, unknown>>;
+
+/** A registry login as the agent takes it (dockerode's authconfig). */
+export interface RegistryAuth {
+  username: string;
+  password: string;
+  serveraddress: string;
+}
 
 /**
  * Disk used on a node (#347): one server's (`deploymentId`) or all of them. The
@@ -261,6 +278,13 @@ export interface ApiDeps {
   runMigration?: (run: () => Promise<void>) => void;
   /** The agent links up right now (#416); the process's own registry by default. */
   links?: LinkRegistry;
+  /**
+   * Private registry logins: the secret box (null when SECRETS_KEY is missing).
+   * Left out (hosted), a server cannot have a login attached.
+   */
+  registryBox?: SecretBox | null;
+  /** Pulls a server's image with its login before a start (registryPull.ts); injected in tests. */
+  ensureImage?: EnsureImage;
 }
 
 // Default quota check: in the community edition everything is allowed (no
@@ -283,7 +307,7 @@ const DATABASE_PORTS: Record<DatabaseEngine, number> = { mysql: 3306, mariadb: 3
 // Asks the node which host ports its other containers publish. Fails open: a
 // node that cannot answer (or an agent too old to know the route) leaves the
 // check to the panel's own allocations, as before, and Docker has the last word.
-const defaultHostPortsInUse = async (agentUrl: string): Promise<ExternalPorts> => {
+export const defaultHostPortsInUse = async (agentUrl: string): Promise<ExternalPorts> => {
   try {
     const r = await agentFetch(`${agentUrl}/ports/in-use`, { signal: AbortSignal.timeout(4000) });
     if (!r.ok) return new Map();
@@ -322,7 +346,15 @@ const defaultPurgeDeploymentData: PurgeDeploymentDataFn = async (agentUrl, deplo
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `the node refused (${r.status})`);
 };
 
-const defaultImageStatus: ImageStatusFn = async ({ agentUrl, image, containerId }) => {
+const defaultImageStatus: ImageStatusFn = async ({ agentUrl, image, containerId, auth }) => {
+  if (auth) {
+    // With a login: in the body, never in a URL. An agent from before logins
+    // answers 404, and is asked the old way — "unknown" rather than an error.
+    const r = await agentFetch(`${agentUrl}/images/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image, containerId, auth }) });
+    const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (r.ok) return body;
+    if (r.status !== 404) throw new Error(typeof body.error === 'string' ? body.error : `the node refused (${r.status})`);
+  }
   const query = new URLSearchParams({ image, ...(containerId ? { containerId } : {}) });
   const r = await agentFetch(`${agentUrl}/images/status?${query}`);
   const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -459,6 +491,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   const gameQueryCache = createQueryCache({ ttlMs: deps.gameQueryTtlMs });
   const migrationTransport = deps.migrationTransport ?? defaultMigrationTransport;
   const links = deps.links ?? agentLinks;
+  const ensureImage = deps.ensureImage ?? createEnsureImage({ repo, box: deps.registryBox ?? null, fetch: agentFetch });
   const runMigration =
     deps.runMigration ??
     ((run: () => Promise<void>) => {
@@ -472,6 +505,44 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   const emit = (routingKey: string, event: NexusInfraEvent) =>
     publish(routingKey, buildEnvelope('orchestrator', event));
+
+  /**
+   * Why `credentialId` may not be attached to a server pulling `image`, or null.
+   * Attaching or changing a login needs `registries.use`; keeping one does not (R6).
+   */
+  const registryLoginProblem = async (req: Request, credentialId: unknown, image: string): Promise<{ status: number; error: string } | null> => {
+    if (deps.registryBox === undefined) return { status: 400, error: 'this panel does not offer registry logins' };
+    if (typeof credentialId !== 'string' || !credentialId) return { status: 400, error: 'registryCredentialId must be a login id or null' };
+    if (!holdsPlatformPermission(principalOf(req), 'registries.use')) return { status: 403, error: 'your account may not attach registry logins' };
+    if (!deps.registryBox) return { status: 503, error: 'SECRETS_KEY is not set, so the panel cannot use registry logins' };
+    const credential = await repo.getCredential(credentialId);
+    if (!credential) return { status: 400, error: 'no such registry login' };
+    if (!credentialFits(credential, image)) return { status: 400, error: `the login ${credential.label} is for ${credential.host}, not for this image's registry` };
+    return null;
+  };
+
+  /** A server's login, opened for one call to its agent; undefined when it has none or it cannot be opened. */
+  const registryAuthFor = async (credentialId: string | null | undefined): Promise<RegistryAuth | undefined> => {
+    if (!credentialId || !deps.registryBox) return undefined;
+    const credential = await repo.getCredential(credentialId);
+    const password = credential ? openCredentialSecret(deps.registryBox, credential) : null;
+    return credential && password !== null ? { username: credential.username, password, serveraddress: credential.host } : undefined;
+  };
+
+  /** Pull a server's image with its login before it starts; on failure, the server is marked failed with the reason. */
+  const pullBeforeStart = async (deploymentId: string, nodeId: string, config: Pick<ServerConfigRecord, 'dockerImage' | 'registryCredentialId'>): Promise<boolean> => {
+    if (!config.registryCredentialId) return true;
+    try {
+      await ensureImage({ agentUrl: await agentUrlFor(nodeId), deploymentId, image: config.dockerImage, registryCredentialId: config.registryCredentialId });
+      return true;
+    } catch (err) {
+      const reason = err instanceof RegistryPullError ? err.message : 'the image could not be pulled';
+      if (!(err instanceof RegistryPullError)) console.error('[orchestrator] pulling with a registry login crashed:', err);
+      await repo.appendDeploymentEvent(deploymentId, 'failed', `could not pull its image: ${reason}`);
+      await repo.updateDeploymentStatus(deploymentId, { status: 'failed' });
+      return false;
+    }
+  };
 
   // The databases an account has across all of its servers, for its plan's quota.
   const databaseCountOf = async (userId: string): Promise<number> => {
@@ -488,10 +559,43 @@ export function createApiRouter(deps: ApiDeps): Router {
     return resolveAgentUrl(node, NODE_AGENT_URL);
   };
 
+  /**
+   * An administrator's "Continue anyway" for explicit ports outside a node's
+   * range (#520). Only the range: a port that is taken stays refused. The
+   * answer is the flag to pass on, or the refusal to send.
+   */
+  const portRangeOverride = (req: Request, value: unknown): { allow: boolean } | { status: 400 | 403; error: string } => {
+    if (value === undefined || value === false) return { allow: false };
+    if (value !== true) return { status: 400, error: 'allowPortsOutsideRange must be true or false' };
+    if (!canOnPlatform(principalOf(req).platformRole, 'ports.outsideRange')) return { status: 403, error: "only a platform administrator may use ports outside a node's port range" };
+    return { allow: true };
+  };
+  /** A port refusal as the panel needs it: the sentence, and for the range alone the code and ports it offers to override. */
+  const portRefusal = (plan: Extract<PortPlan, { ok: false }>) => ({ error: plan.error, ...(plan.code ? { code: plan.code, ports: plan.ports } : {}) });
+  /** Who let ports outside the range through, in the activity log. */
+  const logOutsideRange = async (req: Request, deploymentId: string, node: NodeRecord, ports: number[]) => {
+    const range = rangeOf(node);
+    if (!ports.length || !range) return;
+    const me = await repo.getUser(principalOf(req).id);
+    await repo.appendDeploymentEvent(deploymentId, 'ports-outside-range', `${outsideRangeError(ports, range).replace("this node's", `${node.name}'s`)}, allowed by ${me?.displayName || me?.email || principalOf(req).id}`);
+  };
+
+  const STOP_TIMEOUT_ERROR = `stopTimeoutSec must be whole seconds from 1 to ${STOP_TIMEOUT_MAX_SEC}, or null for Docker's default`;
+
+  // A server's detail with its environment as this caller may see it: values
+  // with `server.edit`, otherwise only the names (envVars.ts). Also says which
+  // variables a catalogue app keeps for itself, so the panel can lock them.
+  const withEnvFor = (detail: DeploymentDetail, seesValues: boolean) => {
+    const { env, secretEnvKeys, ...rest } = detail;
+    return { ...rest, ...envFor(env, secretEnvKeys, seesValues), lockedEnvKeys: appLockedKeys(detail.type, env) };
+  };
+
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
-  router.post('/deployments', async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database } = req.body ?? {};
+  router.post('/deployments', requirePlatformPermission('servers.create'), async (req: Request, res: Response) => {
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database, allowPortsOutsideRange, registryCredentialId } = req.body ?? {};
+    const override = portRangeOverride(req, allowPortsOutsideRange);
+    if ('error' in override) return res.status(override.status).json({ error: override.error });
     if (typeof name !== 'string' || !name) {
       return res.status(400).json({ error: 'name is required' });
     }
@@ -556,12 +660,27 @@ export function createApiRouter(deps: ApiDeps): Router {
       if (typeof dockerImage !== 'string' || !dockerImage) {
         return res.status(400).json({ error: 'dockerImage is required when no egg is given' });
       }
+      const parsedEnv = parseEnv(env ?? {});
+      if (!parsedEnv.ok) return res.status(400).json({ error: parsedEnv.error });
       spec = {
         dockerImage,
         ports: ports ?? {},
-        env: env ?? {},
+        env: parsedEnv.env,
         type: typeof type === 'string' ? type : 'generic',
       };
+    }
+
+    // How long it gets to shut down when stopped (shared stopTimeout.ts).
+    const stopTimeout = stopTimeoutSec === undefined ? null : parseStopTimeout(stopTimeoutSec);
+    if (stopTimeout === undefined) return res.status(400).json({ error: STOP_TIMEOUT_ERROR });
+
+    // Which variables the panel masks: the ones asked for, plus generated and
+    // database passwords, which are secret whether anyone thought to say so.
+    let secretKeys = startingSecretKeys(spec);
+    if (secretEnvKeys !== undefined) {
+      const parsed = parseSecretKeys(secretEnvKeys, spec.env);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      secretKeys = [...new Set([...secretKeys, ...parsed.keys])];
     }
 
     // Directories to keep across restarts beyond the egg's own (#324).
@@ -616,8 +735,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     // process that can see its own filesystem — and it checks again at start.
     let importedPath: string | null = null;
     if (dataPath !== undefined && dataPath !== null && dataPath !== '') {
-      const principal = principalOf(req);
-      if (principal.platformRole !== 'admin' && principal.platformRole !== 'owner') {
+      if (!canOnPlatform(principalOf(req).platformRole, 'servers.importDirectory')) {
         return res.status(403).json({ error: 'only a platform administrator may import a directory' });
       }
       if (!spec.dataPath) {
@@ -673,9 +791,16 @@ export function createApiRouter(deps: ApiDeps): Router {
     const external = await externalPortsOn(node.id);
     const portsNamed = Object.keys((ports as Record<string, string> | undefined) ?? {}).length > 0;
     if (egg && !portsNamed && hostPort !== 'none') spec.ports = await gamePorts(repo, node, spec.ports, external);
-    const portPlan = await checkPorts(repo, node, spec.ports, undefined, external);
-    if (!portPlan.ok) return res.status(portPlan.status).json({ error: portPlan.error });
+    const portPlan = await checkPorts(repo, node, spec.ports, undefined, external, { allowOutsideRange: override.allow });
+    if (!portPlan.ok) return res.status(portPlan.status).json(portRefusal(portPlan));
     spec.ports = portPlan.ports;
+
+    // A private registry's login to pull the image with: the image is final here.
+    const loginId = registryCredentialId === undefined || registryCredentialId === null || registryCredentialId === '' ? null : registryCredentialId;
+    if (loginId !== null) {
+      const problem = await registryLoginProblem(req, loginId, spec.dockerImage);
+      if (problem) return res.status(problem.status).json({ error: problem.error });
+    }
 
     const config = await repo.createServerConfig({
       userId,
@@ -685,41 +810,51 @@ export function createApiRouter(deps: ApiDeps): Router {
       dockerImage: spec.dockerImage,
       ports: spec.ports,
       env: spec.env,
+      secretEnvKeys: secretKeys,
+      stopTimeoutSec: stopTimeout,
       resourceLimits: limits,
       autoRestart: Boolean(autoRestart),
       type: spec.type,
+      registryCredentialId: loginId as string | null,
     });
     const deployment = await repo.createDeployment(config.id, node.id);
-    const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external);
+    const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external, { allowOutsideRange: override.allow });
     if (!allocated.ok) {
       // Lost a race for a port between the check and the write.
       await repo.deleteDeployment(deployment.id);
-      return res.status(allocated.status).json({ error: allocated.error });
+      return res.status(allocated.status).json(portRefusal(allocated));
     }
     await repo.appendDeploymentEvent(deployment.id, 'created', `placed on node ${node.id}`);
+    await logOutsideRange(req, deployment.id, node, allocated.outsideRange);
 
     await emit('infra.deployment.created', { type: 'deployment.created', payload: { deploymentId: deployment.id, userId: config.userId, resourceLimits: config.resourceLimits } });
     const start = () => emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, deployment.id, node.id) });
 
-    if (databaseEngine && databaseCreds) {
+    if ((databaseEngine && databaseCreds) || config.registryCredentialId) {
       // The database first: the server joins its network when it starts (#490),
       // and an app that finds no database on its first start may set itself up
       // without one. The variables already name it, so nothing is stored twice.
+      // Then a private image is pulled with its login, which a start command
+      // must never carry.
       const engine = databaseEngine;
       const creds = databaseCreds;
       const placedOn = node.id;
       runBeforeStart(async () => {
-        try {
-          const made = await provisionDatabase({ agentUrl: await agentUrlFor(placedOn), engine, ...creds, deploymentId: deployment.id, expose: false });
-          await repo.createDatabase({ deploymentId: deployment.id, engine, ...creds, host: made.host, port: made.port, lanHost: null, lanPort: null, containerId: made.containerId });
-          await repo.appendDeploymentEvent(deployment.id, 'database', `${engine} database ${creds.name} ready`);
-        } catch (err) {
-          const reason = err instanceof Error ? err.message : 'database provisioning failed';
-          await repo.appendDeploymentEvent(deployment.id, 'failed', `its database could not be made: ${reason}`);
-          await repo.updateDeploymentStatus(deployment.id, { status: 'failed' });
-          return;
+        if (engine && creds) {
+          try {
+            const made = await provisionDatabase({ agentUrl: await agentUrlFor(placedOn), engine, ...creds, deploymentId: deployment.id, expose: false });
+            await repo.createDatabase({ deploymentId: deployment.id, engine, ...creds, host: made.host, port: made.port, lanHost: null, lanPort: null, containerId: made.containerId });
+            await repo.appendDeploymentEvent(deployment.id, 'database', `${engine} database ${creds.name} ready`);
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : 'database provisioning failed';
+            await repo.appendDeploymentEvent(deployment.id, 'failed', `its database could not be made: ${reason}`);
+            await repo.updateDeploymentStatus(deployment.id, { status: 'failed' });
+            return;
+          }
         }
-        // Gone while the database was being made: nothing to start.
+        // Gone while the database was being made or the image pulled: nothing to start.
+        if (!(await repo.getDeployment(deployment.id))) return;
+        if (!(await pullBeforeStart(deployment.id, placedOn, config))) return;
         if (await repo.getDeployment(deployment.id)) await start();
       });
     } else {
@@ -727,7 +862,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
 
     const detail = await repo.getDeployment(deployment.id);
-    return res.status(201).json(detail);
+    return res.status(201).json(detail && withEnvFor(detail, true));
   });
 
   // Scoped to what the caller may see: their own servers plus the ones shared
@@ -745,7 +880,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     const filter = parseFilter(req.query as Record<string, unknown>);
     const page = parsePage(req.query as Record<string, unknown>);
 
-    if (principal.platformRole === 'owner' || principal.platformRole === 'admin') {
+    if (canOnPlatform(principal.platformRole, 'servers.all.manage')) {
       const all = (await repo.listDeployments()).map((d) => ({ ...d, role: 'owner' as const }));
       return res.json(pageOf(all, filter, page));
     }
@@ -756,7 +891,9 @@ export function createApiRouter(deps: ApiDeps): Router {
     // Filter and cut the page *before* resolving roles: role resolution is two
     // reads per row, and doing it for rows nobody is about to see is the kind of
     // work that makes a list slow exactly when it is already long.
-    const visible = await repo.listDeploymentsForUser(caller);
+    // An observer sees every server, each with whatever role it resolves to
+    // (a viewer's, unless something was shared with them).
+    const visible = canOnPlatform(principal.platformRole, 'servers.all.view') ? await repo.listDeployments() : await repo.listDeploymentsForUser(caller);
     const selected = pageOf(visible, filter, page);
 
     // Each row carries the caller's role so the panel can offer only the actions
@@ -788,7 +925,8 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.get('/deployments/:id', requirePermission('server.view'), async (req: Request, res: Response) => {
     const { deployment, role } = accessOf(req);
     const portAllocations = (await repo.listPortAllocations({ deploymentId: deployment.id })).map((a) => ({ port: a.port, primary: a.primary }));
-    res.json({ ...deployment, role, migrating: isMigrating(deployment.id), portAllocations });
+    // Values only for who may change them: a viewer gets the names (envVars.ts).
+    res.json({ ...withEnvFor(deployment, can(role, 'server.edit')), role, migrating: isMigrating(deployment.id), portAllocations });
   });
 
   // Which of the server's ports the Network tab shows first (#233).
@@ -807,8 +945,10 @@ export function createApiRouter(deps: ApiDeps): Router {
   // silently restarted someone's server would be a worse surprise than one that
   // waits; the panel says the change lands on the next start.
   router.patch('/deployments/:id', requirePermission('server.edit'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, resourceLimits, autoRestart, eggValues, persistPaths } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths, allowPortsOutsideRange, registryCredentialId } = req.body ?? {};
     const patch: UpdateServerConfigInput = {};
+    const override = portRangeOverride(req, allowPortsOutsideRange);
+    if ('error' in override) return res.status(override.status).json({ error: override.error });
 
     const existing = await repo.getDeploymentConfig(req.params.id);
     if (!existing) return res.status(404).json({ error: 'deployment not found' });
@@ -845,8 +985,13 @@ export function createApiRouter(deps: ApiDeps): Router {
       patch.ports = ports as Record<string, string>;
     }
     if (env !== undefined) {
-      if (!isRecord(env)) return res.status(400).json({ error: 'env must be an object' });
-      patch.env = env as Record<string, string>;
+      const parsed = parseEnv(env);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      // A catalogue app's generated secrets and database variables stay as they
+      // were made: changing them would not change the database, only break it.
+      const locked = lockedKeyProblem(existing.env, parsed.env, appLockedKeys(existing.type, existing.env));
+      if (locked) return res.status(400).json({ error: locked });
+      patch.env = parsed.env;
     }
     if (resourceLimits !== undefined) {
       if (!isRecord(resourceLimits)) return res.status(400).json({ error: 'resourceLimits must be an object' });
@@ -857,6 +1002,20 @@ export function createApiRouter(deps: ApiDeps): Router {
       const parsed = parsePersistPaths(persistPaths);
       if (!parsed.ok) return res.status(400).json({ error: parsed.error });
       patch.persistPaths = parsed.paths;
+    }
+    if (stopTimeoutSec !== undefined) {
+      const parsed = parseStopTimeout(stopTimeoutSec);
+      if (parsed === undefined) return res.status(400).json({ error: STOP_TIMEOUT_ERROR });
+      patch.stopTimeoutSec = parsed;
+    }
+    // Masked names follow the environment: one that is gone is no longer listed.
+    if (secretEnvKeys !== undefined) {
+      const parsed = parseSecretKeys(secretEnvKeys, patch.env ?? existing.env);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      patch.secretEnvKeys = parsed.keys;
+    } else if (patch.env) {
+      const nextEnv = patch.env;
+      patch.secretEnvKeys = (existing.secretEnvKeys ?? []).filter((k) => k in nextEnv);
     }
 
     // The heap has to keep fitting the cap after an edit, not only at creation
@@ -902,10 +1061,31 @@ export function createApiRouter(deps: ApiDeps): Router {
 
     // New ports are claimed on the server's node before they are stored (#233),
     // so a config can never name a port that another server there holds.
+    // The registry login (R2, R6): attaching or changing one needs `registries.use`,
+    // and so does a new image while one is attached — the login must fit it.
+    // Removing one, or keeping it while editing anything else, does not.
+    let loginLine: string | null = null;
+    const nextImage = patch.dockerImage ?? existing.dockerImage;
+    if (registryCredentialId !== undefined && (registryCredentialId ?? null) !== (existing.registryCredentialId ?? null)) {
+      if (registryCredentialId === null || registryCredentialId === '') {
+        patch.registryCredentialId = null;
+        loginLine = 'login changed: this server now pulls without a registry login';
+      } else {
+        const problem = await registryLoginProblem(req, registryCredentialId, nextImage);
+        if (problem) return res.status(problem.status).json({ error: problem.error });
+        patch.registryCredentialId = registryCredentialId as string;
+        loginLine = `login changed: pulls with ${(await repo.getCredential(registryCredentialId as string))!.label}`;
+      }
+    } else if (patch.dockerImage && patch.dockerImage !== existing.dockerImage && existing.registryCredentialId) {
+      const problem = await registryLoginProblem(req, existing.registryCredentialId, nextImage);
+      if (problem) return res.status(problem.status).json({ error: `${problem.error} — choose another login or none` });
+    }
+
     if (patch.ports && node) {
-      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports, await externalPortsOn(node.id));
-      if (!allocated.ok) return res.status(allocated.status).json({ error: allocated.error });
+      const allocated = await allocatePorts(repo, req.params.id, node, patch.ports, await externalPortsOn(node.id), { allowOutsideRange: override.allow });
+      if (!allocated.ok) return res.status(allocated.status).json(portRefusal(allocated));
       patch.ports = allocated.ports;
+      await logOutsideRange(req, req.params.id, node, allocated.outsideRange);
     }
 
     const updated = await repo.updateDeploymentConfig(req.params.id, patch);
@@ -924,8 +1104,12 @@ export function createApiRouter(deps: ApiDeps): Router {
       'config-updated',
       `configuration changed (${Object.keys(patch).join(', ') || 'no fields'})`
     );
+    // Which variables, by name — a value never goes into the activity log.
+    const envLine = patch.env ? envChangeSummary(envChanges(existing.env, patch.env)) : null;
+    if (envLine) await repo.appendDeploymentEvent(req.params.id, 'env-updated', envLine);
+    if (loginLine) await repo.appendDeploymentEvent(req.params.id, 'registry-login', loginLine);
     const detail = await repo.getDeployment(req.params.id);
-    return res.json({ ...detail, role: accessOf(req).role });
+    return res.json({ ...(detail && withEnvFor(detail, true)), role: accessOf(req).role });
   });
 
   // The audit trail, newest first (#223). Every lifecycle change has written a
@@ -1037,7 +1221,17 @@ export function createApiRouter(deps: ApiDeps): Router {
         suspendedReason: null,
       });
       await repo.appendDeploymentEvent(detail.id, 'start-requested', home ? `starting on node ${node.id}` : `placed on node ${node.id}`);
-      await emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, detail.id, node.id) });
+      const command = startCommandFor(config, detail.id, node.id);
+      if (config.registryCredentialId) {
+        // A private image is pulled with its login first, in the background: a
+        // large image outlasts a proxy's patience. A failure marks the server failed.
+        const placedOn = node.id;
+        runBeforeStart(async () => {
+          if (await pullBeforeStart(detail.id, placedOn, config)) await emit(KEY_START, { type: 'server.start', payload: command });
+        });
+      } else {
+        await emit(KEY_START, { type: 'server.start', payload: command });
+      }
       return { status: 202, body: { status: 'starting', deploymentId: detail.id } };
     },
 
@@ -1140,7 +1334,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     const query = getEgg(deployment.type)?.query;
     let target: QueryTarget | null = queryTargetFor(query, deployment.ports);
     // No published port, but a domain: the node asks over the proxy's network.
-    if (!target && query?.protocol === 'minecraft' && (await repo.listProxyRoutes(deployment.id)).some((r) => r.containerPort === Number(query.port))) {
+    if (!target && query?.protocol === 'minecraft' && (await repo.listProxyRoutes(deployment.id)).some((r) => r.protocol === 'minecraft' && r.containerPort === Number(query.port))) {
       target = { protocol: 'minecraft', hostPort: Number(query.port), throughProxy: deployment.id };
     }
     if (!target) return res.json(emptyQuery('unsupported'));
@@ -1176,6 +1370,8 @@ export function createApiRouter(deps: ApiDeps): Router {
         agentUrl: await agentUrlFor(deployment.nodeId),
         image: deployment.dockerImage,
         containerId: isRunning(deployment) ? deployment.containerId : null,
+        // A private image's registry is asked with the server's login.
+        auth: await registryAuthFor(deployment.registryCredentialId),
       });
       return res.json(status);
     } catch (err) {
@@ -1188,7 +1384,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // server admin's call rather than an operator's.
   router.post('/deployments/:id/update', requirePermission('server.edit'), async (req: Request, res: Response) => {
     if (isMigrating(req.params.id)) return res.status(409).json({ error: 'this server is being moved to another node' });
-    const outcome = await requestImageUpdate({ repo, publish }, req.params.id, 'user');
+    const outcome = await requestImageUpdate({ repo, publish, ensureImage, agentUrlFor, runInBackground: runBeforeStart }, req.params.id, 'user');
     return res.status(outcome.status).json(outcome.body);
   });
 
@@ -1196,11 +1392,17 @@ export function createApiRouter(deps: ApiDeps): Router {
   // call: it moves data between machines, which is fleet management, not
   // something a server role decides. Answers once the move is validated; the
   // copy runs in the background and reports in the audit trail.
-  router.post('/deployments/:id/migrate', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/deployments/:id/migrate', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const nodeId = typeof req.body?.nodeId === 'string' ? req.body.nodeId : '';
     if (!nodeId) return res.status(400).json({ error: 'nodeId is required' });
-    const plan = await planMigration({ repo, transport: migrationTransport, agentUrlFor }, req.params.id, nodeId);
-    if (!plan.ok) return res.status(plan.status).json({ error: plan.error });
+    const override = portRangeOverride(req, req.body?.allowPortsOutsideRange);
+    if ('error' in override) return res.status(override.status).json({ error: override.error });
+    const me = await repo.getUser(principalOf(req).id);
+    const plan = await planMigration({ repo, transport: migrationTransport, agentUrlFor, ensureImage }, req.params.id, nodeId, Date.now(), {
+      allowOutsideRange: override.allow,
+      allowedBy: me?.displayName || me?.email || principalOf(req).id,
+    });
+    if (!plan.ok) return res.status(plan.status).json({ error: plan.error, ...(plan.code ? { code: plan.code, ports: plan.ports } : {}) });
     runMigration(plan.run);
     return res.status(202).json({ status: 'migrating', deploymentId: req.params.id, nodeId });
   });
@@ -1298,6 +1500,8 @@ export function createApiRouter(deps: ApiDeps): Router {
         image: a.image,
         port: a.port,
         database: a.database ? { engines: a.database.engines, required: a.database.required } : null,
+        // Where uploaded site files go; the owner stays here (uploadOwnerFor).
+        webRoot: a.webRoot ? { path: a.webRoot.path } : null,
         versions: versions[i],
         defaultTag: defaultVersion(versions[i])?.tag ?? null,
       }))
@@ -1362,14 +1566,15 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   router.get('/nodes', async (req: Request, res: Response) => {
     const now = Date.now();
-    // Only administrators see how a node is reached (its address, agent URL,
-    // connection and link state); everyone else gets the member view.
-    const full = seesFullNodes(principalOf(req));
+    // Where a node is (its address, agent URL, connection and link state) is
+    // `nodes.network`; everyone else gets the member view.
+    const sight = nodeSightOf(principalOf(req));
     const nodes = await repo.listNodes();
     // Each node carries what it has, what it has already promised, and what it is
     // using — three different numbers (#275). "How much can I still give a new
     // server" is answered by committed; the form used to answer it with live
-    // usage, which is wrong in both directions.
+    // usage, which is wrong in both directions. Committed counts the servers that
+    // hold capacity now; reserved adds the stopped ones.
     const deployments = await repo.listDeployments();
     res.json(
       nodes.map((n) => {
@@ -1386,9 +1591,10 @@ export function createApiRouter(deps: ApiDeps): Router {
             ramAvailableMb: availableRamMb(capacity),
             cpuCoresAvailable: availableCpuCores(capacity),
             overCommitted: isOverCommitted(capacity),
+            overReserved: isOverReserved(capacity),
           },
         };
-        return full ? view : memberNodeView(view);
+        return nodeViewFor(view, sight);
       })
     );
   });
@@ -1397,7 +1603,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // started with NODE_ID=<id> heartbeats in. Body: { id?, name?, location?,
   // agentUrl?, connection? }. `connection: "outbound"` (#416) is a node whose
   // agent dials in over an agent link; it has no address, so agentUrl is ignored.
-  router.post('/nodes', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/nodes', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const { id, name, location, agentUrl, connection } = req.body ?? {};
     if (connection !== undefined && connection !== 'direct' && connection !== 'outbound') {
       return res.status(400).json({ error: 'connection must be "direct" or "outbound"' });
@@ -1413,17 +1619,22 @@ export function createApiRouter(deps: ApiDeps): Router {
       // A new node is direct unless told otherwise; an existing one keeps what it was.
       connection: connection ?? (existing ? undefined : 'direct'),
     });
-    return res.status(201).json({
-      ...node,
-      ...(node.connection === 'outbound' ? { linked: links.isLinked(node.id) } : {}),
-      health: nodeHealth(node, Date.now()),
-    });
+    return res.status(201).json(
+      nodeViewFor(
+        {
+          ...node,
+          ...(node.connection === 'outbound' ? { linked: links.isLinked(node.id) } : {}),
+          health: nodeHealth(node, Date.now()),
+        },
+        nodeSightOf(principalOf(req))
+      )
+    );
   });
 
   // Mint (or rotate) a node's agent link token (#416). Returned once, stored only
   // as a digest. Whatever link the node had is closed: a rotation that left the
   // old link up would not have revoked anything.
-  router.post('/nodes/:id/link-token', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/nodes/:id/link-token', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'node not found' });
     const { token, hash } = mintLinkToken();
@@ -1436,11 +1647,11 @@ export function createApiRouter(deps: ApiDeps): Router {
   // A node's host-port pool (#233). Existing allocations outside a new range
   // are kept — servers are not renumbered behind their owners' backs — and the
   // answer says how many there are.
-  // Every server on a node by disk use, largest first (#347). Administrators
-  // only: it lists every account's servers. A volume the panel has no server
+  // Every server on a node by disk use, largest first (#347). `nodes.stats`:
+  // it lists every account's servers. A volume the panel has no server
   // for is named as such — data a deletion left behind is the first place to
   // look when a disk fills.
-  router.get('/nodes/:id/disk', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/nodes/:id/disk', requirePlatformPermission('nodes.stats'), async (req: Request, res: Response) => {
     const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
     if (!node) return res.status(404).json({ error: 'node not found' });
     // This answer is how a client proves it can control a node (NexusFleet relies
@@ -1460,9 +1671,9 @@ export function createApiRouter(deps: ApiDeps): Router {
     });
   });
 
-  // A node's resource history. Administrators only, like the rest of a node's
-  // detail: it is the whole machine, every account's servers included.
-  router.get('/nodes/:id/history', requirePlatformAdmin, async (req: Request, res: Response) => {
+  // A node's resource history. `nodes.stats`, like disk by server: it is the
+  // whole machine, every account's servers included.
+  router.get('/nodes/:id/history', requirePlatformPermission('nodes.stats'), async (req: Request, res: Response) => {
     const range = parseRange(req.query.range);
     if (!range) return res.status(400).json({ error: `range must be one of ${Object.keys(HISTORY_RANGES).join(', ')}` });
     const node = (await repo.listNodes()).find((n) => n.id === req.params.id);
@@ -1472,7 +1683,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     return res.json(nodeHistory(samples, range, at));
   });
 
-  router.patch('/nodes/:id/ports', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.patch('/nodes/:id/ports', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const parsed = parsePortRange(req.body?.range === undefined ? undefined : req.body.range);
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
     const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
@@ -1481,12 +1692,12 @@ export function createApiRouter(deps: ApiDeps): Router {
     const outside = parsed.range
       ? (await repo.listPortAllocations({ nodeId: node.id })).filter((a) => a.port < parsed.range!.start || a.port > parsed.range!.end).length
       : 0;
-    return res.json({ ...node, health: nodeHealth(node, Date.now()), outsideRange: outside });
+    return res.json({ ...nodeViewFor({ ...node, health: nodeHealth(node, Date.now()) }, nodeSightOf(principalOf(req))), outsideRange: outside });
   });
 
   // Every port held on a node, and by which server — administrators only, since
   // it names servers the caller may not otherwise see.
-  router.get('/nodes/:id/ports', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/nodes/:id/ports', requirePlatformPermission('nodes.view'), async (req: Request, res: Response) => {
     const names = new Map((await repo.listDeployments()).map((d) => [d.id, d.name]));
     const allocations = await repo.listPortAllocations({ nodeId: req.params.id });
     return res.json(allocations.map((a) => ({ port: a.port, deploymentId: a.deploymentId, name: names.get(a.deploymentId) ?? null, primary: a.primary })));
@@ -1495,7 +1706,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Drain a node, or put it back in the pool (#258). Maintenance means "keep
   // running what you have, take nothing new"; it deliberately does not stop the
   // deployments already there, which is the operator's separate decision.
-  router.patch('/nodes/:id/maintenance', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.patch('/nodes/:id/maintenance', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const { maintenance } = req.body ?? {};
     if (typeof maintenance !== 'boolean') {
       return res.status(400).json({ error: 'maintenance must be a boolean' });
@@ -1504,13 +1715,13 @@ export function createApiRouter(deps: ApiDeps): Router {
     if (!existing) return res.status(404).json({ error: 'node not found' });
 
     const node = await repo.registerNode({ id: req.params.id, maintenance });
-    return res.json({ ...node, health: nodeHealth(node, Date.now()) });
+    return res.json(nodeViewFor({ ...node, health: nodeHealth(node, Date.now()) }, nodeSightOf(principalOf(req))));
   });
 
   // Deregister a node — refused while it still hosts a running deployment. An id
   // with no node is a 404 like on every other node route (#411): Prisma's delete
   // throws on a missing row, which used to answer 500.
-  router.delete('/nodes/:id', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.delete('/nodes/:id', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'node not found' });
     const running = (await repo.listDeployments()).some((d) => d.nodeId === req.params.id && (d.status === 'running' || d.status === 'pending'));
@@ -1609,6 +1820,33 @@ export function createApiRouter(deps: ApiDeps): Router {
         })
       )
   );
+
+  // A whole folder at once — the site upload. The browser sends a tar; it is
+  // streamed to the owning agent, which checks every entry (archive.ts there)
+  // and unpacks it with putArchive. Who owns the files is decided here, from the
+  // catalogue (the image's web user inside its web root), never by the caller.
+  router.put('/deployments/:id/files/archive', requirePermission('file.write'), async (req: Request, res: Response) => {
+    const path = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!path.startsWith('/')) return res.status(400).json({ error: 'path must be an absolute directory, like /app' });
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/x-tar')) {
+      return res.status(415).json({ error: 'send the archive as application/x-tar' });
+    }
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_ARCHIVE_BYTES) {
+      return res.status(413).json({ error: `the upload is larger than ${Math.round(MAX_ARCHIVE_BYTES / 1024 / 1024)} MB` });
+    }
+    const detail = await repo.getDeployment(req.params.id);
+    const owner = detail ? uploadOwnerFor(detail.type, path) : null;
+    const query = new URLSearchParams({ path, clear: req.query.clear === 'true' ? 'true' : 'false', ...(owner ? { uid: String(owner.uid), gid: String(owner.gid) } : {}) });
+    return withContainer(req, res, (c, a) =>
+      agentFetch(`${fileBase(a, c)}/archive?${query}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/x-tar' },
+        body: Readable.toWeb(req) as unknown as ReadableStream,
+        duplex: 'half',
+      } as RequestInit)
+    );
+  });
 
   // ── Console (#68) — run a one-shot command in the running container ─────────
   router.post('/deployments/:id/exec', requirePermission('console.exec'), (req, res) => withContainer(req, res, (c, a) => agentFetch(`${a}/exec/${c}`, asJson('POST', req.body))));
@@ -1903,6 +2141,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     // cannot wait, since a server with a pending owner is the orphan again.
     const newOwner = await repo.getUserByEmail(email);
     if (!newOwner) return res.status(404).json({ error: 'no account with that email — ask them to sign up first' });
+    if (!canOnPlatform(newOwner.platformRole, 'servers.create')) return res.status(400).json({ error: 'that account cannot own servers' });
 
     const planned = planTransfer({
       currentOwner: await repo.getUser(deployment.userId),

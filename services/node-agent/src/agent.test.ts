@@ -45,8 +45,11 @@ class FakeRuntime implements ContainerRuntime {
     if (this.failOn === 'pull') throw new Error('manifest unknown');
     return { imageId: 'img-new', digest: 'sha256:new' };
   }
+  /** Images "already on this node", for a pre-pulled update. */
+  local = new Map<string, string>();
   async imageFacts(image: string): Promise<import('./images.js').ImageFacts> {
-    return { image, remoteDigest: null, localRepoDigests: [], localImageId: null, containerImageId: null };
+    const local = this.local.get(image);
+    return { image, remoteDigest: null, localRepoDigests: local ? [`${image}@sha256:prepulled`] : [], localImageId: local ?? null, containerImageId: null };
   }
   inspected = new Map<string, { running: boolean; exitCode: number; oomKilled: boolean } | null>();
   async inspectContainer(id: string) {
@@ -90,6 +93,7 @@ class FakeRuntime implements ContainerRuntime {
   async makeDir(): Promise<void> {}
   async renamePath(): Promise<void> {}
   async deletePath(): Promise<void> {}
+  async extractArchive(): Promise<void> {}
   async snapshotPath(): Promise<Buffer> {
     return Buffer.alloc(0);
   }
@@ -156,6 +160,14 @@ describe('Node Agent command handling', () => {
     );
     expect(runtime.lastStartSpec?.deploymentId).toBe('d-1');
     expect(runtime.lastStartSpec?.persistPaths).toEqual(['/data']);
+  });
+
+  it('carries the stop timeout onto the start spec, and drops one out of range', async () => {
+    const { runtime, agent } = makeAgent();
+    await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'img', stopTimeoutSec: 130 } }));
+    expect(runtime.lastStartSpec?.stopTimeoutSec).toBe(130);
+    await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'img', stopTimeoutSec: 99999 } }));
+    expect(runtime.lastStartSpec?.stopTimeoutSec).toBeUndefined();
   });
 
   it('starts with no extra directories when an older orchestrator sends none', async () => {
@@ -395,6 +407,25 @@ describe('Node Agent command handling', () => {
       runtime.failOn = 'start';
       await agent.handleCommand(update(true));
       expect(published.map((p) => p.key)).toEqual(['infra.server.crashed']);
+    });
+
+    it('does not pull again an image pulled with its login just before (private registries)', async () => {
+      const { runtime, published, agent } = makeAgent();
+      runtime.local.set('ghcr.io/me/app:1', 'img-private');
+      await agent.handleCommand(
+        cmd({ type: 'server.update', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'ghcr.io/me/app:1', containerName: 'n', recreate: true, prePulled: true } })
+      );
+      expect(runtime.calls).toEqual(['start:ghcr.io/me/app:1']);
+      expect(published[1].envelope.event.payload).toMatchObject({ digest: 'sha256:prepulled', recreated: true });
+    });
+
+    it('fails a pre-pulled update whose image is not here, leaving the server as it was', async () => {
+      const { runtime, published, agent } = makeAgent();
+      await agent.handleCommand(
+        cmd({ type: 'server.update', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'ghcr.io/me/app:1', containerName: 'n', recreate: true, prePulled: true } })
+      );
+      expect(runtime.calls).toEqual([]);
+      expect(published.map((p) => p.key)).toEqual(['infra.server.update-failed']);
     });
 
     it('ignores an update for another node', async () => {

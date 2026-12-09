@@ -15,6 +15,7 @@
 //                    token: a share can be revoked between two requests, and a
 //                    token minted before the revocation must not outlive it.
 
+import { canOnPlatform } from './platform.js';
 import type { PlatformRole } from './users.js';
 
 /** Ordered least to most privileged; every role includes the ones before it. */
@@ -201,7 +202,7 @@ export function resolveRole(input: AccessInput): Role | null {
 
   // Whoever administers the installation can already reach the Docker socket
   // through the node agents; pretending otherwise here would be theatre.
-  if (principal.platformRole === 'owner' || principal.platformRole === 'admin') return 'owner';
+  if (canOnPlatform(principal.platformRole, 'servers.all.manage')) return 'owner';
 
   if (principal.id === ownerId) return 'owner';
 
@@ -209,5 +210,7 @@ export function resolveRole(input: AccessInput): Role | null {
   // which would let a server admin hand out deletion rights.
   const granted = isGrantableRole(grant?.role) ? grant!.role : null;
   const viaTeam = isGrantableRole(membership?.role) ? membership!.role : null;
-  return strongestRole(granted, viaTeam);
+  // An observer sees every server as its viewer does; a share can still give more.
+  const observed: Role | null = canOnPlatform(principal.platformRole, 'servers.all.view') ? 'viewer' : null;
+  return strongestRole(granted, viaTeam, observed);
 }

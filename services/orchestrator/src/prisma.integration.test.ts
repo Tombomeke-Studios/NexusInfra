@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
 import { PrismaRepository, useWriteAheadLog } from './db.js';
 import { PortConflictError } from './portPool.js';
+import { ProxyDomainTakenError } from './types.js';
 
 // The Prisma repository against a real database (#242). The in-memory repository
 // backs every unit test; these are the behaviours only the database can prove —
@@ -171,13 +172,43 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect(await repo.listServerSamples(id, at)).toEqual([]);
   });
 
+  it('routes one domain on each entry port once, even when two requests race, and keeps a refused change whole', async () => {
+    const a = await server('route-a');
+    const b = await server('route-b');
+    const base = { domain: 'race.example.com', containerPort: 80, lanOnly: true, createdBy: 'u' };
+    const first = await repo.createProxyRoute({ ...base, deploymentId: a, entryPort: 80, protocol: 'http' });
+    expect(first).toMatchObject({ entryPort: 80, protocol: 'http' });
+    await repo.createProxyRoute({ ...base, deploymentId: a, entryPort: 443, protocol: 'https' });
+    // The same domain on another port is another route; on a port it has, it is refused — both at once, as two administrators would.
+    expect(await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 9000, protocol: 'https' })).toMatchObject({ entryPort: 9000, protocol: 'https' });
+    const racing = await Promise.allSettled([
+      repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 9001, protocol: 'http' }),
+      repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 9001, protocol: 'http' }),
+    ]);
+    expect(racing.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 443, protocol: 'https' }).catch((err: Error) => err);
+    expect(refused).toBeInstanceOf(ProxyDomainTakenError);
+    expect((refused as Error).message).toBe('race.example.com is already routed on port 443');
+    // Moving onto a port another route has changes nothing at all: not the port, not the rest.
+    await expect(repo.updateProxyRoute(first.id, { containerPort: 8080, entryPort: 9000, protocol: 'https' })).rejects.toBeInstanceOf(ProxyDomainTakenError);
+    expect((await repo.listProxyRoutes(a)).find((r) => r.id === first.id)).toMatchObject({ containerPort: 80, entryPort: 80 });
+    expect(await repo.updateProxyRoute(first.id, { entryPort: 8443, protocol: 'https' })).toMatchObject({ entryPort: 8443, protocol: 'https' });
+    // Its domain is free again on the port it left.
+    expect(await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 80, protocol: 'http' })).toMatchObject({ entryPort: 80 });
+    // TCP and UDP on one number are two routes.
+    await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 7777, protocol: 'tcp' });
+    expect(await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 7777, protocol: 'udp' })).toMatchObject({ protocol: 'udp' });
+  });
+
   it('deletes a server and every child row in one go', async () => {
     const id = await server('doomed');
     await repo.appendDeploymentEvent(id, 'created', 'x');
     await repo.createBackup({ deploymentId: id, name: 'b', path: '/data', ref: 'bk_1', sizeBytes: 1 });
     await repo.createSchedule({ deploymentId: id, name: 's', cron: '* * * * *', action: 'backup' });
     await repo.replacePortAllocations(id, 'node-a', [40000]);
+    await repo.createProxyRoute({ deploymentId: id, domain: 'doomed.example.com', containerPort: 80, lanOnly: true, entryPort: 80, protocol: 'http', createdBy: 'u' });
     await repo.deleteDeployment(id);
+    expect(await client.proxyRoute.count({ where: { domain: 'doomed.example.com' } })).toBe(0);
     expect(await repo.getDeployment(id)).toBeNull();
     expect(await repo.listPortAllocations({ deploymentId: id })).toEqual([]);
     expect(await repo.listBackups(id)).toEqual([]);
@@ -194,6 +225,132 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     const node = (await repo.listNodes()).find((n) => n.id === 'node-a');
     expect([node?.portRangeStart, node?.portRangeEnd]).toEqual([30000, 30100]);
   });
+  it('moves an account to another address with its shares, invitations and email channels', async () => {
+    const user = await repo.createUser({ id: 'u-move', email: 'move@old.example', displayName: 'm', passwordHash: '!', platformRole: 'user' });
+    const a = await server('moving-a');
+    const b = await server('moving-b');
+    await repo.createSubuser({ deploymentId: a, email: 'move@old.example', role: 'operator', userId: user.id, status: 'active' });
+    await repo.createSubuser({ deploymentId: a, email: 'move@new.example', role: 'viewer' });
+    await repo.createSubuser({ deploymentId: b, email: 'move@new.example', role: 'viewer' });
+    await repo.createNotificationChannel({ userId: user.id, kind: 'email', target: 'move@old.example', format: 'json', events: [], secret: null, allowPrivate: true, enabled: true });
+
+    const moved = await repo.changeUserEmail(user.id, 'move@new.example');
+    expect(moved).toMatchObject({ email: 'move@new.example' });
+    expect(moved?.emailVerifiedAt).toBeTruthy();
+    expect(await repo.getSubuserFor(a, 'move@new.example')).toMatchObject({ userId: user.id, role: 'operator' });
+    expect(await repo.getSubuserFor(b, 'move@new.example')).toMatchObject({ userId: user.id, status: 'active' });
+    expect((await repo.listNotificationChannels([user.id]))[0].target).toBe('move@new.example');
+
+    await repo.restrictUserWebhooks(user.id);
+    expect((await repo.listNotificationChannels([user.id]))[0].allowPrivate).toBe(false);
+  });
+
+  it('keeps a stored login, its test result and use, and forgets it on delete', async () => {
+    const row = await repo.createCredential({ id: 'cred-1', label: 'GHCR', kinds: ['registry', 'git'], host: 'ghcr.io', username: 'bot', secret: 'sealed-fake', createdBy: 'u1' });
+    expect(row).toMatchObject({ kinds: ['registry', 'git'], updatedBy: null, lastTestResult: null, lastUsedAt: null });
+    const at = new Date().toISOString();
+    const tested = await repo.updateCredential('cred-1', { lastTest: { at, result: 'unauthorized', message: 'refused' } });
+    expect(tested).toMatchObject({ lastTestedAt: at, lastTestResult: 'unauthorized', lastTestMessage: 'refused', updatedAt: row.updatedAt });
+    const changed = await repo.updateCredential('cred-1', { label: 'GitHub', updatedBy: 'u2' });
+    expect(changed).toMatchObject({ label: 'GitHub', updatedBy: 'u2', host: 'ghcr.io' });
+    await repo.touchCredential('cred-1', at);
+    expect((await repo.getCredential('cred-1'))?.lastUsedAt).toBe(at);
+    expect((await repo.listCredentials()).map((c) => c.id)).toContain('cred-1');
+    expect(await repo.updateCredential('nope', { label: 'x' })).toBeNull();
+    await repo.deleteCredential('cred-1');
+    expect(await repo.getCredential('cred-1')).toBeNull();
+  });
+
+  it('attaches a login to a server, lists who uses it, and detaches it with the login', async () => {
+    await repo.createCredential({ id: 'cred-2', label: 'LAN', kinds: ['registry'], host: 'registry.lan:5000', username: 'u', secret: 'sealed-fake', createdBy: 'u1' });
+    const id = await server('private', { dockerImage: 'registry.lan:5000/app:1', registryCredentialId: 'cred-2' });
+    expect((await repo.getDeployment(id))?.registryCredentialId).toBe('cred-2');
+    expect(await repo.listServersUsingCredential('cred-2')).toEqual([{ deploymentId: id, name: 'private' }]);
+    expect(await repo.deleteCredential('cred-2')).toEqual([id]);
+    expect((await repo.getDeploymentConfig(id))?.registryCredentialId).toBeNull();
+    await repo.updateDeploymentConfig(id, { registryCredentialId: 'cred-x' });
+    expect((await repo.getDeploymentConfig(id))?.registryCredentialId).toBe('cred-x');
+    await repo.updateDeploymentConfig(id, { name: 'renamed' });
+    expect((await repo.getDeploymentConfig(id))?.registryCredentialId).toBe('cred-x');
+  });
+
+  it('disables an account and enables it again', async () => {
+    await repo.createUser({ id: 'u-off', email: 'off@example.com', displayName: 'off', passwordHash: '!', platformRole: 'user' });
+    const at = new Date().toISOString();
+    expect((await repo.updateUser('u-off', { disabledAt: at }))?.disabledAt).toBe(at);
+    expect((await repo.getUser('u-off'))?.disabledAt).toBe(at);
+    expect((await repo.updateUser('u-off', { disabledAt: null }))?.disabledAt).toBeNull();
+  });
+
+  it('deletes an account in one go, handing its servers and teams to an heir', async () => {
+    await repo.createUser({ id: 'u-gone', email: 'gone@example.com', displayName: 'g', passwordHash: '!', platformRole: 'user' });
+    await repo.createUser({ id: 'u-heir', email: 'heir@example.com', displayName: 'h', passwordHash: '!', platformRole: 'user' });
+    const config = await repo.createServerConfig({ userId: 'u-gone', name: 'inherited', dockerImage: 'nginx' });
+    const id = (await repo.createDeployment(config.id, 'node-a')).id;
+    await repo.createSubuser({ deploymentId: id, email: 'heir@example.com', role: 'viewer', userId: 'u-heir', status: 'active' });
+    await repo.createTeam({ id: 't-gone', name: 'crew', ownerId: 'u-gone' });
+    await repo.addTeamMember({ teamId: 't-gone', userId: 'u-heir', role: 'viewer' });
+    await repo.createSession({ userId: 'u-gone' });
+    const channel = await repo.createNotificationChannel({ userId: 'u-gone', kind: 'email', target: 'gone@example.com', format: 'json', events: [], secret: null, allowPrivate: false, enabled: true });
+    await repo.enqueueDeliveries([{ channelId: channel.id, event: 'server.crashed', payload: '{}' }]);
+
+    await expect(repo.deleteUser('u-gone', null)).rejects.toThrow(/heir/);
+    expect(await repo.getUser('u-gone')).not.toBeNull();
+
+    expect(await repo.deleteUser('u-gone', 'u-heir')).toEqual({ serverIds: [id], teamIds: ['t-gone'] });
+    expect(await repo.getUser('u-gone')).toBeNull();
+    expect((await repo.getDeploymentConfig(id))?.userId).toBe('u-heir');
+    expect(await repo.getSubuserFor(id, 'heir@example.com')).toBeNull();
+    expect((await repo.getTeam('t-gone'))?.ownerId).toBe('u-heir');
+    expect(await repo.listTeamMembers('t-gone')).toEqual([]);
+    expect(await client.notificationDelivery.count({ where: { channelId: channel.id } })).toBe(0);
+    expect(await repo.listSessions('u-gone')).toEqual([]);
+  });
+
+  it('seeds the built-in roles and deletes a role in one go, moving its accounts', async () => {
+    const seeded = await repo.listPlatformRoles();
+    expect(seeded.map((r) => r.slug).sort()).toEqual(['admin', 'observer', 'owner', 'user']);
+    // 20261207160000 gave every role holding nodes.view the two permissions split off it.
+    expect(seeded.find((r) => r.slug === 'observer')?.permissions).toEqual(['servers.all.view', 'nodes.view', 'nodes.stats', 'nodes.network', 'accounts.view', 'system.view', 'notify.nodeEvents']);
+    expect(seeded.find((r) => r.slug === 'user')?.permissions).toEqual(['servers.create']);
+    expect(seeded.find((r) => r.slug === 'admin')?.permissions).toContain('roles.manage');
+
+    await repo.createPlatformRole({ slug: 'helpdesk', name: 'Helpdesk', permissions: ['accounts.view', 'accounts.manage'] });
+    await expect(repo.createPlatformRole({ slug: 'helpdesk', name: 'Twice', permissions: [] })).rejects.toThrow();
+    expect(await repo.updatePlatformRole('helpdesk', { name: 'Help desk', permissions: ['accounts.view'] })).toMatchObject({ slug: 'helpdesk', name: 'Help desk', permissions: ['accounts.view'] });
+    await repo.createUser({ id: 'u-help', email: 'help@example.com', displayName: 'h', passwordHash: '!', platformRole: 'helpdesk' });
+
+    expect(await repo.deletePlatformRole('helpdesk', 'user')).toEqual({ accountIds: ['u-help'] });
+    expect((await repo.getUser('u-help'))?.platformRole).toBe('user');
+    expect((await repo.listPlatformRoles()).map((r) => r.slug)).not.toContain('helpdesk');
+    expect(await repo.deletePlatformRole('helpdesk', 'user')).toBeNull();
+  });
+
+  it('keeps exactly one default role for new accounts, even when two changes race, and never deletes it', async () => {
+    const defaults = async () => (await repo.listPlatformRoles()).filter((r) => r.isDefault).map((r) => r.slug);
+    expect(await defaults()).toEqual(['user']);
+    await repo.createPlatformRole({ slug: 'member', name: 'Member', permissions: ['servers.create'] });
+    await repo.createPlatformRole({ slug: 'guest', name: 'Guest', permissions: [] });
+
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => repo.setDefaultPlatformRole(i % 2 ? 'member' : 'guest')));
+    expect(results).toEqual([true, true, true, true, true, true]);
+    expect(await defaults()).toHaveLength(1);
+    expect(await repo.setDefaultPlatformRole('nope')).toBe(false);
+
+    expect(await repo.setDefaultPlatformRole('member')).toBe(true);
+    expect(await defaults()).toEqual(['member']);
+    expect((await repo.updatePlatformRole('member', { name: 'Members' }))?.isDefault).toBe(true);
+    await repo.createUser({ id: 'u-member', email: 'member@example.com', displayName: 'm', passwordHash: '!', platformRole: 'member' });
+    expect(await repo.deletePlatformRole('member', 'user')).toBe('is-default');
+    expect((await repo.getUser('u-member'))?.platformRole).toBe('member');
+    expect((await repo.listPlatformRoles()).map((r) => r.slug)).toContain('member');
+
+    // Once another role is the default, it goes like any other.
+    expect(await repo.setDefaultPlatformRole('user')).toBe(true);
+    expect(await repo.deletePlatformRole('member', 'user')).toEqual({ accountIds: ['u-member'] });
+    expect(await defaults()).toEqual(['user']);
+  });
+
   // #344: a reset link is single-use even when it is submitted twice at once,
   // and a newer link supersedes the older one.
   it('spends a password reset exactly once, and only the newest works', async () => {

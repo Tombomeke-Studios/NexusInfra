@@ -1,5 +1,6 @@
 import {
   buildEnvelope,
+  parseStopTimeout,
   readPayload,
   publishRabbitEvent,
   type EventEnvelope,
@@ -8,6 +9,7 @@ import {
 import type { ResourceLimits } from 'shared';
 import type { ContainerRuntime, StartSpec } from './runtime.js';
 import { importRoot, resolveImportPath } from './imports.js';
+import { digestOf } from './images.js';
 
 // Routing keys for lifecycle reports the agent publishes. Command keys the agent
 // consumes (infra.server.start/stop/restart) are bound in index.ts.
@@ -131,6 +133,9 @@ export function createAgent(deps: AgentDeps): NodeAgent {
       deploymentId,
       persistPaths: Array.isArray(payload.persistPaths) ? (payload.persistPaths as unknown[]).map(String) : [],
     };
+    // Checked here too: a number from the broker is not trusted to be in range.
+    const stopTimeout = parseStopTimeout(payload.stopTimeoutSec);
+    if (stopTimeout) spec.stopTimeoutSec = stopTimeout;
     const mount = payload.dataMount as { hostPath: string; containerPath: string } | undefined;
     if (mount) {
       spec.dataMount = { hostPath: await resolveMount(String(mount.hostPath)), containerPath: String(mount.containerPath) };
@@ -171,7 +176,16 @@ export function createAgent(deps: AgentDeps): NodeAgent {
         const image = String(payload.dockerImage);
         let pulled: { imageId: string; digest: string | null };
         try {
-          pulled = await runtime.pullImage(image);
+          // A private image was pulled with its login just before this command
+          // (pullRoutes.ts): the login never rides on the broker, so pulling here
+          // again would be a pull without it.
+          if (payload.prePulled === true) {
+            const facts = await runtime.imageFacts(image);
+            if (!facts.localImageId) throw new Error(`${image} is not on this node; it should have been pulled just before`);
+            pulled = { imageId: facts.localImageId, digest: facts.localRepoDigests.map(digestOf).find(Boolean) ?? null };
+          } else {
+            pulled = await runtime.pullImage(image);
+          }
         } catch (err) {
           await emit(KEY_UPDATE_FAILED, { type: 'server.update-failed', payload: { deploymentId, image, reason: errMessage(err) } });
           return;

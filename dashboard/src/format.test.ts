@@ -1,26 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatBytes, formatLimits, isGameServer, parsePathList, serverKind } from './format';
-
-describe('formatLimits (#318)', () => {
-  it('renders the percentages a server was given', () => {
-    expect(formatLimits({ cpuPercent: 40, ramPercent: 60 })).toBe('cpu 40% · ram 60%');
-  });
-
-  it('prefers the absolute units, which win server-side too (#275)', () => {
-    expect(formatLimits({ cpuCores: 1.5, cpuPercent: 40, ramMb: 2048, ramPercent: 60 })).toBe('cpu 1.5 cores · ram 2048 MB');
-    expect(formatLimits({ cpuCores: 1 })).toBe('cpu 1 core');
-  });
-
-  it('says nothing rather than inventing a figure when there are no caps', () => {
-    expect(formatLimits({})).toBe('—');
-    expect(formatLimits(undefined)).toBe('—');
-    expect(formatLimits({ restartPolicy: 'always' })).toBe('—');
-  });
-
-  it('shows only the half that is capped', () => {
-    expect(formatLimits({ ramMb: 512 })).toBe('ram 512 MB');
-  });
-});
+import { formatBytes, isGameServer, parsePathList, serverKind } from './format';
 
 describe('serverKind', () => {
   it('calls a catalogue app an app and a catalogue website a website, never a game', () => {

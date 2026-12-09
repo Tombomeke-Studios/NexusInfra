@@ -76,7 +76,10 @@ the deployment, and commands the Node Agent to start the container. `GET /health
 liveness shape. All responses are JSON.
 
 > Auth: every route below requires a Bearer token from `POST /auth/login`; requests without a valid
-> token get `401`. Identity is local to the panel (#174) — see [security.md](security.md). The
+> token get `401`. A `401` that means the sign-in is over — no token, an expired or invalid one, or a
+> session that was ended — carries `code: "session_expired"`; the panel sends the person to its login
+> page on that, and only on that (a wrong password on a form is a `401` without it). An API token's
+> refusal does not carry it. Identity is local to the panel (#174) — see [security.md](security.md). The
 > FinVault-issued JWT validated at the API Gateway remains the long-term direction (#20/#17).
 >
 > **Authorization (#175):** every `/deployments/:id/*` route also requires a sufficient role on that
@@ -137,11 +140,13 @@ account objects carry `emailVerified`.
 
 ### `POST /auth/login`  *(public)*
 
-Exchange account credentials for a signed JWT (12h TTL, signed with `JWT_SECRET`).
+Exchange account credentials for a signed JWT (12h TTL, signed with `JWT_SECRET`). With
+`"keepSignedIn": true` the token lasts 7 days instead — fixed from sign-in, never renewed by use, and
+ended early by everything that ends a session.
 
 ```json
 // request
-{ "email": "you@example.com", "password": "…" }
+{ "email": "you@example.com", "password": "…", "keepSignedIn": false, "code": "123456", "rememberDevice": false }
 // 200 response
 { "token": "<jwt>" }
 ```
@@ -172,17 +177,101 @@ Create an account and receive a token for it, as a hosting customer would.
 { "token": "<jwt>", "user": { "id": "…", "email": "you@example.com", "platformRole": "user" } }
 ```
 
+The account gets the default role — the one every new account gets, `user` unless an administrator
+chose another (see `GET /roles`); a role in the request is ignored.
+
 `403` in the community edition, where accounts are created by an administrator instead. `409` when
 the email is taken, `400` on an invalid email or a password under 8 characters. A `platformRole` in
 the request is ignored — registration never grants privilege.
 
 ### `GET /me` · `POST /me/password`
 
-The signed-in account (never including any credential material), and a password change that requires
+The signed-in account (never including any credential material) with `permissions`: the platform
+permissions its role holds (`servers.create`, `nodes.manage`, …, see [security.md](security.md#platform-permissions)) —
+the panel shows only what they allow — and `platformRoleName`, the name of its role.
+`platformRole` is the role's slug, a built-in or a custom one. And a password change that requires
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 
-### `POST /users/:id/password`  *(platform administrators)*
+### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
+
+Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,
+`delete`) — and `assignableRoles`, the slugs of the roles the caller may change it to (built-in and
+custom). Both are the rank rules and the subset rule below,
+answered here so the panel keeps no copy of them. `POST /users` creates one
+(`{ email, password, displayName?, platformRole? }`); only an owner may create an admin or an owner, and
+only with a role whose permissions you all hold (`403`); a role that does not exist is `400`. Without
+`platformRole` the account gets the default role, held to the same rules. `GET /me` lists the roles you
+may create as `creatableRoles` when you manage accounts, and the default role as `defaultRole` — what
+the new-account form starts on.
+
+### `PATCH /users/:id`  *(`accounts.manage`; a role change also `accounts.roles`)*
+
+Change an account's `platformRole`, `displayName`, `email` or `disabled` — each optional, each held to
+the rank rules below (`403`). `disabled: true` locks the account out at once: its sessions end, and
+signing in, its API tokens and SFTP are refused while its servers keep running; `false` restores all of
+it. A disabled account signing in with the right password gets `403` with `disabled: true`; a wrong
+password still gets the usual `401`. A role change applies on that account's next request; the role is read from the
+account, not the token. A new address must be free (`409`); it counts as confirmed (the administrator
+vouches for it, as at creation), and the account's server shares, invitations waiting for the new
+address and email notifications move with it. A role that may no longer reach private addresses stops
+the account's webhooks doing so. Answers the account.
+
+### `DELETE /users/:id`  *(`accounts.manage`)*
+
+Delete an account, held to the rank rules (`403`; nobody deletes themselves). When it owns servers or
+teams, the body must name who gets them — `{ "newOwnerId": "…" }` — or the answer is `409` with
+`{ servers, teams }`, the counts to show; nothing deletes a server by accident. The heir must be another
+account that may own servers (`400`). Their redundant share or membership there is dropped, each server's
+activity notes the change, and everything that was only the deleted account's (sessions, API tokens,
+recovery codes, remembered devices, reset and confirmation links, notification channels, its shares and
+memberships) goes in the same transaction. Answers `{ serversMoved, teamsMoved }`. In the hosted edition
+the account's billing records stay with the Billing Bridge.
+
+### `GET /roles` · `POST /roles`  *(`accounts.view` or `roles.manage` · `roles.manage`)*
+
+Every platform role and every permission, so the panel keeps no copy of either:
+`{ permissions: [{ id, group, label }], roles: [...], canCreate, defaultRole }` — `defaultRole` is the
+slug of the role every new account gets. A permission's `group` is `servers`,
+`nodes`, `proxy`, `accounts`, `system` or `other`. A permission that only adds to another carries
+`requires` — `nodes.stats` and `nodes.network` require `nodes.view` — and a role given it without that one is
+`400`. Each role has `slug` (what accounts point at; never
+changes), `name`, `builtIn`, `locked` (owner and admin), `permissions`, `accounts` (how many have it),
+`editable` and `deletable` (for the caller), `forbidden` — permissions it can never be given here —
+`isDefault`, and `canMakeDefault` (for the caller). Built-ins come first.
+
+`POST /roles` makes one: `{ "name": "Support", "permissions": ["accounts.view"] }` → `201` with the
+role; its slug comes from the name. A name is 1–32 characters of plain text, unique whatever the case
+(`409`); an unknown permission is `400`; a permission you do not hold yourself is `403`. At most 50
+roles besides the built-ins.
+
+### `PATCH /roles/:slug` · `DELETE /roles/:slug`  *(`roles.manage`)*
+
+`PATCH` renames a role or replaces its permissions (`{ name?, permissions? }`), for every account with it
+on its next request. Owner and admin cannot change (`409`); observer and user keep their names (`400`) but
+their permissions may change. You edit only a role whose permissions you all hold, and give only
+permissions you hold (`403`). On the hosted edition the default role — every new customer's — never holds
+`accounts.*`, `roles.manage` or `billing.admin` (`400`). Taking `servers.create` from a role whose
+accounts own servers is `409` with `servers`, the count; taking `notify.privateWebhooks` stops those
+accounts' webhooks reaching private addresses. Answers the role.
+
+`DELETE` removes a custom role (a built-in one is `409`, and so is the default role until another is
+made the default). Its accounts move, in the same transaction, to
+`{ "replacement": "<slug>" }` — the default role when absent — which must be another existing role below admin
+(`400`) whose permissions you all hold (`403`); a replacement that cannot own servers, for accounts that
+own some, is `409`. Answers `{ accountsMoved }`.
+
+### `PUT /roles/default`  *(`roles.manage`)*
+
+Make a role the one every new account gets — a hosted sign-up, and an account made without a role:
+`{ "slug": "member" }` → `200` with the role. Accounts that exist keep their roles. There is always
+exactly one default (`user` until changed); two changes at once leave the later one. Owner and admin
+can never be it (`400`); a role that does not exist is `404`; you make the default only a role whose
+permissions you all hold (`403`). On the hosted edition a role holding `accounts.*`, `roles.manage` or
+`billing.admin` cannot be made the default (`400`). Making the current default the default again
+changes nothing.
+
+### `POST /users/:id/password`  *(`accounts.manage`)*
 
 Set somebody's password without knowing the old one (#226) — the community edition's answer to a
 forgotten one, since there is no mail server to assume and accounts are created by an administrator
@@ -190,10 +279,9 @@ anyway. Body `{ "newPassword": "…" }` → `204`.
 
 Two rules make this safe to give an `admin` rather than only an `owner`:
 
-- **You cannot reset an account that outranks you** (`403`), or any administrator an owner appoints
-  could lock the owner out and take the installation. Admin-resets-admin is allowed; they already hold
-  the same power, and refusing it makes the panel useless the moment one of two admins forgets a
-  password.
+- **Rank** (`403`): an admin resets users only; an owner also admins; and an owner's password is reset by
+  nobody but that owner — or any administrator an owner appoints could lock the owner out and take the
+  installation. Several owners may exist and cannot change each other's accounts.
 - **Every session of that account ends** (#227). A reset is what you do when you suspect somebody else
   is in the account, so leaving their existing token working would defeat the exercise.
 
@@ -235,6 +323,21 @@ code or one of the recovery codes (spent on use). Without it the reply is `401 {
 — which does confirm the password was right, unavoidably, since the person has to be told to reach for
 their phone; it is only ever returned to someone who already holds it. A missing or wrong code counts
 as a failed attempt against the login limiter (#225).
+
+**Remember this device.** The `401 { totpRequired: true }` also carries `rememberDays` — how long this
+installation lets a browser skip the code (`TOTP_REMEMBER_DAYS`, 0–7; 0 means the box is not
+offered). A login with a valid TOTP code and `"rememberDevice": true` sets an httpOnly, SameSite=Strict
+cookie holding a random secret (only its digest is stored). A later login from that browser with the
+right password and **no** code passes the second factor, until the days run out — counted from when it
+was ticked, never renewed by use, and cut short when the setting is lowered. A recovery code is never
+remembered, and using one forgets every remembered device of the account. The password change, an
+administrator's or an emailed password reset, turning 2FA off and `DELETE /me/sessions` forget them all.
+
+| Method + path | Purpose |
+|---|---|
+| `GET /me/devices` | Your remembered devices still in force: `{ id, label, createdAt, expiresAt, lastUsedAt, current }` — `label` is the browser and system from its user agent, `current` marks this browser. Never the digest |
+| `DELETE /me/devices/:id` | Forget one → `204`; that browser is asked for the code at its next sign-in. Not yours → `404` |
+| `DELETE /me/devices` | Forget them all → `204` |
 
 With `REQUIRE_TOTP=true`, an un-enrolled account still signs in — the reply carries
 `mustEnrolTotp: true` — but every route except `/me`, `/me/totp*` and `/auth/logout` answers
@@ -310,11 +413,26 @@ else, and for an API token without the `admin` scope.
   the built-in `INTERNAL_API_TOKEN`, plaintext FinVault events) or a feature on that should not be
   (billing test tools). `variables` are **names**; no value is ever returned.
 
-### `GET /users` · `POST /users`  *(platform administrators)*
+### Private registry logins  *(`registries.manage` · community edition)*
 
-List accounts, and create one — the way people get access in the community edition. `POST` takes
-`{ email, password, displayName?, platformRole? }` and returns `201`. Both return `403` for
-non-administrators.
+Panel-wide logins for private container registries, kept by administrators. **The password or token
+is write-only**: no answer ever contains it, only `hasSecret: true`. Off without a valid `SECRETS_KEY`
+(adding answers `503` with `code: "secrets_key_missing"`; the list says `available: false` and why). Not
+mounted in the hosted edition (`404`). Managing needs the `admin` scope on an API token.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /registries` | `registries.manage` or `registries.use` | `{ available, problem, items }`. Managers get each login whole (label, host, username, who added/changed it, last test and its result, last use) and `servers` — `{ deploymentId, name }` of every server that pulls with it; someone who may only attach logins gets `{ id, label, host }` |
+| `POST /registries` | `registries.manage` | `{ label?, host, username, secret }` → `201 { credential, test }`. The login is tested first (Registry v2 handshake from the orchestrator): a clear refusal is `400` and nothing is saved; a registry that cannot be reached is saved, and `test.result` is `unreachable` |
+| `PATCH /registries/:id` | `registries.manage` | Any of `label`, `host`, `username`, `secret` (blank keeps the stored one). A new host, username or secret is tested again, as on add |
+| `POST /registries/:id/test` | `registries.manage` | Tests the stored login and records the answer |
+| `DELETE /registries/:id` | `registries.manage` | `204`. Servers that pulled with it keep running; their attachment is cleared and each gets an activity line |
+| `GET /registries/:id/tags?image=` | `registries.use` | The image's tags on its registry, asked with this login: `{ reachable, unauthorized, tags, message? }` (`latest` first, at most 100). `400` when the login is for another registry than the image's |
+
+`host` is stored normalized: no scheme or path, lower case, and every Docker Hub name is `docker.io`.
+An image's registry follows Docker's rule: the first part of its name is a registry when it has a dot,
+a port or is `localhost`; otherwise it is Docker Hub. A login fits an image when the two hosts match.
+A login sealed with a key this installation no longer has answers `409` — type its secret again.
 
 ### `GET /eggs`
 
@@ -354,7 +472,8 @@ The app catalogue the New Deployment wizard offers besides game servers: the two
 (`static-site`, `php-site`), popular self-hosted apps, and databases on their own port. Each entry has
 `id`, `name`, `kind` (`website`/`app`), `category` (`web`/`tools`/`database`/`admin`), `logo`,
 `description`, `image`, `port` (the container's), `database` (`{ engines, required }` or `null`),
-`versions` and `defaultTag`. The recipe itself — variables, data directories, generated secrets —
+`webRoot` (`{ path }` where uploaded site files go — the static and PHP sites, nginx and Apache — or
+`null`), `versions` and `defaultTag`. The recipe itself — variables, data directories, generated secrets —
 stays on the server.
 
 `versions` are **looked up, not typed** (`imageVersions.ts`): the tags the image has on Docker Hub,
@@ -394,6 +513,8 @@ Request:
   "dockerImage": "nginx",
   "ports": { "8080": "80" },
   "env": {},
+  "secretEnvKeys": [],
+  "stopTimeoutSec": 130,
   "type": "app",
   "autoRestart": true,
   "nodeId": "node-rack-1",
@@ -497,13 +618,18 @@ Each node also carries a `capacity` block (#275) with **three distinct numbers**
 three different questions:
 
 - `ramTotalMb` / `cpuCoresTotal` — the hardware.
-- `ramCommittedMb` / `cpuCoresCommitted` — the sum of the caps already handed to servers placed here.
+- `ramCommittedMb` / `cpuCoresCommitted` — the sum of the caps of the servers placed here that hold
+  capacity now: running, starting (`pending`), or `crashed` with a restart policy other than `no`.
+  Stopped (including suspended) and failed servers are not counted.
+- `ramReservedMb` / `cpuCoresReserved` — the same sum over every server placed here, stopped ones
+  included: what the node would need if they all started.
 - `ramUsedMb` / `cpuUsedPercent` — what is being consumed right now.
 
 `ramAvailableMb` / `cpuCoresAvailable` derive from **committed**, never from usage: four idle servers
 capped at a quarter of the RAM each leave nothing to give away, and a node running nothing reports
 most of its memory used because Linux spends spare RAM on page cache. `overCommitted` says when a node
-has been promised more than it has, which is possible and worth knowing.
+has been promised more than it has (by its active servers), which is possible and worth knowing;
+`overReserved` says the same for the reserved figure.
 
 Nodes report `cpuCores` once their agent has beaten in (#261); it is `null` until then, and the
 panel shows nothing rather than a guess. `GET /deployments` rows carry their `resourceLimits`, which
@@ -562,6 +688,12 @@ A single deployment with its full `events` audit trail **and the runtime configu
 with** — `ports`, `env`, `resourceLimits` and `autoRestart` — which the panel's Network and Startup
 tabs render. `404` if unknown (also when the caller has no access, so ids cannot be probed).
 
+The environment's **values go only to who may change them** (`server.edit`). Everyone gets
+`envKeys` (the names, in order) and `secretEnvKeys` (the names the panel masks); `env` itself is left
+out for a viewer or operator, because a generated database password is no business of someone the
+server was shared with to watch. `lockedEnvKeys` names the variables a catalogue app keeps for itself
+(below). The same shape answers a create and an edit.
+
 ### `GET /placement`
 
 Which node an automatically-placed server would land on right now → `{ "nodeId": "node-a" }`, or
@@ -575,9 +707,47 @@ two or more nodes it could describe a machine the server was never going to land
 ### `PATCH /deployments/:id`
 
 Change an existing server's configuration (#220). Body may carry any of `name`, `dockerImage`,
-`ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324); **an omitted field is left alone**, so a partial
+`ports`, `env`, `resourceLimits`, `autoRestart`, `persistPaths` (#324), `registryCredentialId`; **an omitted field is left alone**, so a partial
 edit never blanks the rest. Requires `server.edit` (server admin and up — an operator may run a
 server but not redefine it).
+
+**A private registry's login** (`registryCredentialId`, community edition): the id of a login from
+`GET /registries`, or `null` for none. Attaching or changing one needs the platform permission
+`registries.use` (`403` without), a valid `SECRETS_KEY` (`503`), and a login for the image's own
+registry (`400`). A new `dockerImage` while a login is attached is checked the same way. Keeping a
+login while editing anything else, or removing it, needs nothing more than `server.edit`. The change
+is written to the server's activity ("login changed"). On create, `POST /deployments` takes the
+same field with the same checks.
+
+A server with a login has its image pulled with it **before** each start — create, start, the
+automatic restart after a node comes back, and a move to another node — through the node agent's
+`POST /images/pull` ([architecture.md](architecture.md)), never in the start command, which travels over the broker. A pull that
+fails marks the server `failed` with the reason in its activity; an agent from before this feature
+answers that the node agent must be updated. A successful pull adds "pulled … with login …".
+
+`env` is checked on create and on edit: at most 200 variables; names are letters, digits, `_` and
+`.`, not starting with a digit (at most 128 characters); values are text (a number or boolean is taken
+as its text), without a NUL, at most 32 KB. `400` names the first variable that fails.
+
+`secretEnvKeys` (a list of names) says which values the panel masks. Names not in the environment
+are dropped; a variable that is removed leaves the list on its own. A new server starts with its
+generated passwords (an egg's `generate: 'password'` variables, a catalogue app's secrets) and its
+database password already in it. It is a display hint — who sees values at all is decided above.
+
+A **catalogue app's** generated secrets and the database variables it was made with are locked
+(`lockedEnvKeys`): an edit that changes or removes one is `400`. Changing them would not change the
+database, whose password was set on its first start — only break the connection. Every other
+variable, the app's own defaults included, is the person's to edit, and new ones may be added.
+
+An environment edit also writes `env-updated` to the audit trail with the **names** added, changed
+and removed — never a value.
+
+`stopTimeoutSec` (create and edit): how long the server gets to shut down when stopped before Docker
+kills it — whole seconds from 1 to 600, or `null` for Docker's default of 10. The agent sets it as
+the container's `StopTimeout`, so it holds for every stop of that container (the stop control, an
+image update's recreate, a move) and applies from the server's **next start**, like the rest of the
+configuration. A server that writes data on the way out (a database, a game world, Fluxer at 130 s)
+can be killed mid-write by the default. `400` for anything else.
 
 For a server built from an egg with a heap (#308), the heap is **re-derived from the memory limit on
 every write unless the request names one**. So raising the memory limit raises the heap with it,
@@ -657,10 +827,20 @@ host port written as **`auto`** — `{ "ports": { "auto": "25565" } }` — takes
 the range (`409` when the range is full). Without a range, any free port may be named and `auto` is
 refused.
 
+**Outside the range anyway (#520).** A refusal for the range alone says which ports, so a client can
+offer to continue: `400 { error: "ports 7881, 7882 are outside this node's port range 8000–8050",
+code: "port_outside_range", ports: [7881, 7882] }` (`409` with the same `code` from a migration). A
+**platform administrator** may send the same request again with `allowPortsOutsideRange: true` — on
+`POST /deployments`, `PATCH /deployments/:id` and `POST /deployments/:id/migrate` — and the ports are
+taken; anyone else gets `403`. Only the range is skipped: a port another server or container holds
+stays `409`, and is said before the range. Each port let through is logged on the server
+(`ports-outside-range`: *"port 7881 is outside node-local's port range 8000–8050, allowed by Liam"*).
+`auto` always picks inside the range.
+
 | Method + path | Purpose |
 |---|---|
 | `PATCH /nodes/:id/ports` | Platform admin. `{ range: { start, end } }`, or `{ range: null }` to remove it. Existing ports outside a new range are **kept**, not renumbered; the answer says how many (`outsideRange`). |
-| `GET /nodes/:id/ports` | Platform admin. `[{ port, deploymentId, name, primary }]` |
+| `GET /nodes/:id/ports` | `nodes.view`. `[{ port, deploymentId, name, primary }]` |
 | `PUT /deployments/:id/ports/primary` | `server.edit`. `{ port }` — which of the server's ports the Network tab shows first. `404` if it holds no such port. |
 
 `GET /deployments/:id` carries `portAllocations: [{ port, primary }]`. Servers created before this
@@ -668,7 +848,7 @@ are recorded once at orchestrator start; of two old servers already sharing a po
 
 ### `POST /deployments/:id/migrate`
 
-Move a **stopped** server to another node (#234) — body `{ nodeId }`. **Platform administrators only**:
+Move a **stopped** server to another node (#234) — body `{ nodeId, allowPortsOutsideRange? }` (see *Host ports*). **Platform administrators only**:
 it moves data between machines, which is fleet management rather than a server role's call.
 
 Answers `202 { status: "migrating" }` once the move is validated, and runs in the background (a
@@ -714,6 +894,7 @@ form on the agent, and file operations run as argv arrays (no shell) so a path c
 | `GET /deployments/:id/files/content?path=/f` | Read a text file — `{ path, content }` |
 | `PUT /deployments/:id/files/content` | Create/overwrite a text file — body `{ path, content }` → `204` |
 | `PUT /deployments/:id/files/binary?path=/f` | Upload raw bytes — `Content-Type: application/octet-stream`, body is the file → `204`. The binary-safe path (#263): text encoding destroys any byte that is not valid UTF-8, so uploads never travel as JSON. Capped by `MAX_UPLOAD_BYTES` (default `64mb`), over which the request is refused |
+| `PUT /deployments/:id/files/archive?path=/dir&clear=true` | Upload a whole folder — `Content-Type: application/x-tar`, body is a plain ustar archive with relative names → `200 { files, dirs, bytes }`. Unpacked into `path` (made when missing); `clear=true` empties it first. Streamed through to the agent, never held whole. Only files and folders: links, devices, extended headers, absolute names and `..` answer `400` with the entry; over `MAX_ARCHIVE_BYTES` (256 MB) or `MAX_ARCHIVE_ENTRIES` (10 000) `413`; another content type `415`. Owner and mode are set by the server: the catalogue's web user inside a web root (`uid`/`gid` the caller sends are ignored), root elsewhere; `0644`/`0755`. Needs `file.write`. The dashboard builds the tar from a chosen folder or `.zip` |
 | `POST /deployments/:id/files/dir` | Make a directory — body `{ path }` → `201` |
 | `POST /deployments/:id/files/rename` | Move/rename — body `{ from, to }` |
 | `DELETE /deployments/:id/files?path=/f` | Delete a file or directory (recursive) → `204` |
@@ -783,9 +964,25 @@ to the entry nodes, on its forwarding port). A **route** sends a domain to one o
 ports: an entry node reaches a server on its own node over a network only the proxy and that server
 share — the port need not be published — and a server on another node through that node's proxy, at
 the node's **address**, on its forwarding port, with the domain kept. Point the domain's DNS at an entry
-node; it does not change when the server moves. HTTPS answers with Traefik's own self-signed
-certificate until certificates exist. Every route below is administrators only (`403` otherwise; `404`
-as usual for someone without access to the server). The hosted edition does not have these routes.
+node; it does not change when the server moves.
+
+A route is a domain on one **entry port** with one **protocol** — `http`, `https`, `minecraft`, `tcp` or
+`udp` — to one of a server's container ports, so one name can carry a website on `:80`/`:443` and a game
+on its own port, each to its own server. `80` is always HTTP and `443` always HTTPS (every entry node's
+own entry points, wherever its `PROXY_HTTP_PORT`/`PROXY_HTTPS_PORT` publish them); `25565` is always
+Minecraft (the game router's port). Any other number is an **extra entry port** and speaks what its route
+says. HTTP, HTTPS and Minecraft are routed by the name the client used, so one port carries many
+domains, each once. TCP and UDP carry no name: such a port goes to **one server for every domain** (and
+for the entry nodes' bare address) — the domain only labels it. An entry port is one kind — web (HTTP and
+HTTPS share it), Minecraft or TCP — and UDP is a socket of its own, so a TCP and a UDP route may share a
+number (to one server or two). **UDP is never LAN only**: the proxy cannot check where UDP comes from.
+An entry node reaches a TCP or UDP server on another node at the host port that server publishes there,
+not through the forwarding port. Every entry node opens the extra ports the routes use (at most 20 of
+every kind together) while a route uses them — opening or closing one makes its Traefik (or, for
+Minecraft, its game router) again, a second or two without its domains. HTTPS answers with Traefik's own
+self-signed certificate until certificates exist. Every route below is administrators only (`403`
+otherwise; `404` as usual for someone without access to the server). The hosted edition does not have
+these routes.
 
 Every change is handed to every node with a proxy at once, and the answer carries how that went:
 `sync: { ok, nodes: [{ id, name, ok, error? }] }` — one entry per node told (none when no node has a
@@ -794,16 +991,19 @@ agent starts, and when a routed server starts somewhere.
 
 | Method + path | Purpose |
 |---|---|
-| `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, node: { id, name } \| null, entryNodeIds, problem }] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain |
+| `GET /proxy` | The whole cluster, for the panel's Proxy tab: `{ nodes: [{ id, name, role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, agent }], routes: [{ …route, serverName, node: { id, name } \| null, entryNodeIds, problem }], entryPorts: string[] }` — every node's agent asked in parallel, each with its own 8 s timeout; routes sorted by domain, entry port, then protocol, each with its `entryPort` and `protocol`; `entryPorts` are the extra ports the routes use (`"9000"`, `"7777/udp"`; `25565` is not among them), which a router in front must forward too |
 | `GET /nodes/:id/proxy` | `{ role, address, effectiveAddress, lanRanges, lanRangesAreDefault, connection, routes: [{ …route, serverName }], entryNodes: [{ id, name, address }], agent }` — `routes` are those of servers on this node; `agent` is `{ reachable: true, status: { running, role, ports, routes, configuredPorts: { http, https, forward }, hostAddress, problem } }` or `{ reachable: false, error }`. `address` is the typed override (or `null`); `effectiveAddress` is `{ address, source: 'set' \| 'agent-link' \| 'machine' }` or `null` — the typed one, else the IP in the agent URL, else the one the agent found on the machine (its `GET /proxy` reports `hostAddress`), worked out again on every call |
-| `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` overrides the detected address with the node's own LAN IP (not `0.0.0.0`); `null` goes back to detecting it. No address is needed to set a role; two nodes cannot share a typed one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value |
-| `GET /deployments/:id/routes` | `{ routes: [{ …route, game, gamePortProblem }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
-| `POST /deployments/:id/routes` | Body `{ domain, containerPort, lanOnly?: boolean }` → `201 { route, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`**. `409` when the domain is routed anywhere already; `400` for a game's own port, except Minecraft Java's, which players then join by that name (a game's other ports are fine). A route is kept whether or not anything can answer for it yet |
+| `PATCH /nodes/:id/proxy` | Body `{ role?: 'off' \| 'entry' \| 'internal', address?: string \| null, lanRanges?: string[] \| null }`. `address` overrides the detected address with the node's own LAN IP (not `0.0.0.0`); `null` goes back to detecting it. No address is needed to set a role; two nodes cannot share a typed one (`409`). `lanRanges` are 1–32 address ranges (`10.0.0.0/8`, `fd00::/8`, or one address); `null` means the private, loopback and link-local ranges. `400` on a bad value. Making a node an entry node answers `409` while one of the extra ports the domains use is not free on it |
+| `GET /deployments/:id/routes` | `{ routes: [{ …route, gamePortProblem, problem }], elsewhere: [{ domain, entryPort, protocol, serverName }], node: { id, name, role } \| null, entryNodes: [{ id, name, address, serves }], problem }` — routes sorted by domain, entry port, then protocol, each with why it is not answered everywhere (`problem`); `elsewhere` are other servers' routes on this server's domains and every other TCP/UDP route (those hold their port for every name); `serves` says whether that entry node answers for this server's domains; `problem` says why not every one does (the server's node has no proxy, is behind NAT, has no address, …), else `null` |
+| `POST /deployments/:id/routes` | Body `{ domain, containerPort, entryPort, protocol, lanOnly?: boolean }` → `201 { route, routes, sync }`. The domain is lower-cased, ASCII (an international name in its `xn--` form), at least two labels, no wildcard or IP address; **LAN only unless `lanOnly: false`** (UDP: never, and `lanOnly: true` is `400`). `protocol` may be left out on 80, 443 and 25565 and must match them (`400`); `tcp+udp` makes two routes on that port to this server, as one. A client from before protocols may send `tls` instead, or no `entryPort` at all for `:80` HTTP and `:443` HTTPS together. `409` when the port is another kind already (one port, one kind), the domain already goes somewhere on that web or Minecraft port, or that TCP/UDP port already goes to a server; `409` when a port no route uses yet is not free on **every entry node** — the node's own proxy ports (HTTP, HTTPS, forwarding, Minecraft; TCP only), a server's host port there, or another program's (its agent's `/ports/in-use`); the nodes' port ranges do not apply — or would be the 21st; `400` for HTTP or HTTPS to a game's own port, which does not speak it (route it as Minecraft, TCP or UDP). A route is kept whether or not anything can answer for it yet |
+| `PATCH /deployments/:id/routes/:routeId` | Body `{ containerPort?, lanOnly?: boolean, entryPort?, protocol? }` (at least one) → `{ route, sync }`. Changes that one route (a `tcp+udp` pair is two routes); a new `entryPort` alone keeps its protocol (80, 443 and 25565 decide their own), and a route made UDP stops being LAN only. The domain cannot be changed — another name is a new route (`400`). `400` and `409` as on create (nothing changes); `404` for a route of another server. The change goes in the activity log (`fluxer.example.com on :80 HTTP: port 80 → 8080, now open to everyone`) |
 | `DELETE /deployments/:id/routes/:routeId` | → `{ sync }`. Deleting a server deletes its routes |
 
 A LAN-only route answers only connections **from** an address in the entry node's LAN ranges (the
 address the connection comes from, never a forwarded header); anything else gets `403`. A node's
-forwarding port answers only the entry nodes' addresses. A domain with no route gets `404` from the proxy.
+forwarding port answers only the entry nodes' addresses. A domain with no route gets `404` from the proxy
+(on Minecraft, the game router's own "no server by that name" message); a TCP connection outside the LAN
+ranges to a LAN-only TCP port is closed.
 
 ### Backups  *(running deployment)*
 
@@ -828,7 +1028,7 @@ it is not running, `502` if the node operation fails.
 | Method + path | Purpose |
 |---|---|
 | `GET /deployments/:id/disk` | How much disk this server uses (`server.stats`): `{ measuredAt, volumesBytes, writableBytes, volumes: [{ name, path, bytes }] }` — its data volumes and its container's own layer, measured by the node that holds them. `null` is something Docker could not measure, never a 0. `502` when the node cannot answer |
-| `GET /nodes/:id/disk` | Every server on the node by disk use, largest first — platform administrators only. Each row also carries `name` and `known`; `known: false` is data whose server the panel no longer has |
+| `GET /nodes/:id/disk` | Every server on the node by disk use, largest first — `nodes.stats`. Each row also carries `name` and `known`; `known: false` is data whose server the panel no longer has |
 
 The node caches its measurement for a minute: Docker walks every volume to take it. Nothing here
 limits anything — enforcing a cap is #278.
@@ -838,7 +1038,7 @@ limits anything — enforcing a cap is #278.
 | Method & path | Who | Answer |
 |---|---|---|
 | `GET /deployments/:id/history?range=` | anyone with `server.stats` (as the live stats) | The server's CPU, memory and network over the range |
-| `GET /nodes/:id/history?range=` | platform administrators | The node's CPU, memory, disk and GPU over the range |
+| `GET /nodes/:id/history?range=` | `nodes.stats` | The node's CPU, memory, disk and GPU over the range |
 
 `range` is `1h` (default), `3h`, `24h` or `7d`; anything else is `400`. Samples are stored per minute and
 kept for seven days. The answer is `{ range, bucketMinutes, from, to, points }`: one point per bucket that
@@ -892,8 +1092,8 @@ Proxied to the owning Node Agent's internal `GET /query?protocol=&port=` (host p
 
 | Method + path | Purpose |
 |---|---|
-| `GET /deployments/:id/image` | Ask the owning node whether the registry has a newer image for the server's tag. Needs `server.view`. |
-| `POST /deployments/:id/update` | Pull the tag afresh; a running server is **recreated** from the new image, a stopped one uses it on its next start. Needs `server.edit`. `202 { status: "updating", recreate }` |
+| `GET /deployments/:id/image` | Ask the owning node whether the registry has a newer image for the server's tag. Needs `server.view`. A server with a registry login asks with it (`POST /images/status` on the agent, the login in the body). |
+| `POST /deployments/:id/update` | Pull the tag afresh; a running server is **recreated** from the new image, a stopped one uses it on its next start. Needs `server.edit`. `202 { status: "updating", recreate }`. With a registry login the pull is done first, with the login, in the background; `server.update` then goes out with `prePulled: true`. A failed pull leaves the server unchanged and says so in its activity |
 
 `GET …/image` answers `{ image, status, remoteDigest, localDigest, checkedAt }`, where `status` is:
 
@@ -1034,8 +1234,8 @@ node and the off-site store the same way (#390). An imported host directory (#26
 ### `GET /nodes`
 
 Registered nodes with their latest resources and derived `health` (`healthy | degraded | offline`).
-Each carries `connection` (`direct | outbound`, #416); an outbound node also carries `linked` — whether its
-agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
+With `nodes.network`, each carries `connection` (`direct | outbound`, #416); an outbound node also carries
+`linked` — whether its agent link is up right now. For an outbound node *healthy* only means its heartbeats arrive; `linked` is
 whether it can be controlled.
 
 A node whose agent can see NVIDIA GPUs (see [GPU monitoring](deployment.md#gpu-monitoring)) also carries
@@ -1045,10 +1245,12 @@ without a GPU it can see has no `gpus` field. The list is live only — it is no
 orchestrator restart it appears with the node's next beat (within 5 s). What an agent reports is checked
 first: at most 16 cards, names of plain text up to 128 characters, figures finite and in range.
 
-Every signed-in account may call it, but only a platform administrator — for an API token, one with the
-`admin` scope — sees the whole node. Everyone else gets the member view: the same list without
-`ipAddress`, `agentUrl`, `connection` and `linked`. Name, location, resources (`gpus` included), `health`,
-`maintenance`, the port range and `capacity` stay, since creating and resizing a server read them.
+Every signed-in account may call it and gets the member view: name, location, resources (`gpus`
+included), `health`, `maintenance`, the port range and `capacity`, since creating and resizing a server
+read them. Where a node is — `ipAddress`, `agentUrl`, `connection`, `linked`, `proxyRole`, `proxyAddress`,
+`proxyLanRanges` — comes only with `nodes.network` (on top of `nodes.view`; for an API token, with the
+`admin` scope). Both views are allowlists: a new node field appears in neither until it is added to one.
+`POST /nodes`, `PATCH /nodes/:id/ports` and `PATCH /nodes/:id/maintenance` answer the node the same way.
 
 ### `POST /nodes`
 

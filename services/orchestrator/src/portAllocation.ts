@@ -1,4 +1,4 @@
-import { PortConflictError, planPorts, rangeOf, type TakenPorts } from './portPool.js';
+import { PortConflictError, planPorts, rangeOf, type PortPlan, type TakenPorts } from './portPool.js';
 import type { NodeRecord, Repository } from './types.js';
 
 // The repository side of host ports (#233): what a node's servers hold, and
@@ -25,11 +25,16 @@ export async function takenPorts(repo: Repository, nodeId: string, external: Ext
   return taken;
 }
 
-export type Allocation = { ok: true; ports: Record<string, string>; hostPorts: number[] } | { ok: false; status: 400 | 409; error: string };
+export type Allocation = PortPlan;
+
+/** Options for a check or a claim: `allowOutsideRange` is an administrator's "Continue anyway" (#520). */
+export interface PortOptions {
+  allowOutsideRange?: boolean;
+}
 
 /** Plan a server's ports on a node without writing anything — for a check before other work. */
-export async function checkPorts(repo: Repository, node: NodeRecord, ports: Record<string, string>, self?: string, external?: ExternalPorts): Promise<Allocation> {
-  return planPorts({ ports, range: rangeOf(node), taken: await takenPorts(repo, node.id, external), self });
+export async function checkPorts(repo: Repository, node: NodeRecord, ports: Record<string, string>, self?: string, external?: ExternalPorts, options: PortOptions = {}): Promise<Allocation> {
+  return planPorts({ ports, range: rangeOf(node), taken: await takenPorts(repo, node.id, external), self, allowOutsideRange: options.allowOutsideRange });
 }
 
 /**
@@ -64,8 +69,8 @@ export function externalClash(ports: Record<string, string>, external: ExternalP
  * another request that planned the same port a moment earlier; the unique
  * constraint catches that, and it is reported like any other conflict.
  */
-export async function allocatePorts(repo: Repository, deploymentId: string, node: NodeRecord, ports: Record<string, string>, external?: ExternalPorts): Promise<Allocation> {
-  const plan = await checkPorts(repo, node, ports, deploymentId, external);
+export async function allocatePorts(repo: Repository, deploymentId: string, node: NodeRecord, ports: Record<string, string>, external?: ExternalPorts, options: PortOptions = {}): Promise<Allocation> {
+  const plan = await checkPorts(repo, node, ports, deploymentId, external, options);
   if (!plan.ok) return plan;
   try {
     await repo.replacePortAllocations(deploymentId, node.id, plan.hostPorts);

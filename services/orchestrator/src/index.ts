@@ -4,7 +4,7 @@ import cors from 'cors';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive } from 'shared';
 import { PrismaRepository, assertDatabaseMigrated, useWriteAheadLog } from './db.js';
-import { agentFetch, createApiRouter } from './api.js';
+import { agentFetch, createApiRouter, defaultHostPortsInUse } from './api.js';
 import { catchAsync, errorHandler, installProcessGuards } from './errorBoundary.js';
 import { resolveAgentUrl } from './agentUrl.js';
 import { authorizeTerminal } from './terminalAuth.js';
@@ -30,6 +30,8 @@ import { createProxyRouter, createProxySync, logSyncProblems, PROXY_SYNC_EVERY_M
 import { createNodeRegistry } from './nodeRegistry.js';
 import { createHistoryRecorder } from './historyRecorder.js';
 import { LiveNodes, withLiveNodes } from './liveNodes.js';
+import { loadRoleTable } from './platform.js';
+import { createRoleRouter } from './roleRoutes.js';
 import { createLifecycle } from './lifecycle.js';
 import { createNotifier, defaultTransports } from './notifier.js';
 import { createNotificationRouter } from './notificationRoutes.js';
@@ -44,6 +46,9 @@ import { backfillPortAllocations } from './portAllocation.js';
 import { BackupPathMissingError, sweepRetention, takeBackup, type BackupDeps, type Snapshot } from './backups.js';
 import { fetchEntitlements } from './entitlements.js';
 import { createReconcileHandler } from './reconcile.js';
+import { secretsKeyProblem, secretsKeyState } from './secretBox.js';
+import { createEnsureImage } from './registryPull.js';
+import { createRegistryRouter, rewrapCredentials } from './registryRoutes.js';
 
 // ── Orchestrator ────────────────────────────────────────────────────────────
 // Turns deployment requests into running containers. It keeps a node registry
@@ -78,6 +83,14 @@ await useWriteAheadLog().then(
 // (liveNodes.ts); every reader goes through this wrapper to see the live values.
 const liveNodes = new LiveNodes();
 const repo = withLiveNodes(new PrismaRepository(), liveNodes);
+
+// Platform roles live in the database and are held in memory (platform.ts):
+// read now, after every role change (roleRoutes.ts), and once a minute in case
+// another process changed them. Until a read succeeds only the built-ins exist,
+// so an account with a custom role holds nothing rather than too much.
+const refreshRoles = () => loadRoleTable(repo).catch((err: unknown) => console.warn('[orchestrator] could not read the platform roles:', err instanceof Error ? err.message : err));
+await refreshRoles();
+setInterval(() => void refreshRoles(), 60_000).unref();
 
 // Prometheus metrics (#246). Created first: the publishers and consumers below
 // count into it.
@@ -114,6 +127,24 @@ async function agentUrlFor(nodeId: string | null): Promise<string> {
   return resolveAgentUrl(node, NODE_AGENT_URL);
 }
 
+// Secrets the panel gives back later (secretBox.ts): registry logins, community
+// only. Without a valid SECRETS_KEY the feature is off and the System page says
+// why. After a rotation, logins still under SECRETS_KEY_PREVIOUS move to the new key.
+const registriesOn = !isHosted();
+const secrets = secretsKeyState(process.env);
+const secretBox = registriesOn && secrets.state === 'ok' ? secrets.box : null;
+if (registriesOn && secrets.state !== 'ok') console.warn(`[Orchestrator] ${secretsKeyProblem(secrets)}`);
+if (secrets.state === 'ok' && secrets.previousInvalid) console.warn('[Orchestrator] SECRETS_KEY_PREVIOUS is not a 32-byte key and is ignored');
+if (secretBox?.rotating) {
+  await rewrapCredentials(repo, secretBox).then(
+    ({ moved, unreadable }) => {
+      if (moved) console.log(`[Orchestrator] ${moved} registry login(s) sealed again with the new SECRETS_KEY; SECRETS_KEY_PREVIOUS can be removed`);
+      if (unreadable) console.warn(`[Orchestrator] ${unreadable} registry login(s) open with neither key and must be typed again`);
+    },
+    (err: unknown) => console.error('[Orchestrator] could not move registry logins to the new SECRETS_KEY:', err instanceof Error ? err.message : err)
+  );
+}
+
 const users = createUserService({ repo });
 const registry = createNodeRegistry(repo, liveNodes);
 // Resource history: node minutes written once a minute, samples older than
@@ -121,7 +152,8 @@ const registry = createNodeRegistry(repo, liveNodes);
 const history = createHistoryRecorder(repo);
 setInterval(() => void history.flushNodes().catch((err) => console.error('[Orchestrator] Writing node history failed:', err)), 60_000).unref();
 setInterval(() => void history.sweep().catch(() => undefined), 60 * 60 * 1000).unref();
-const reconcile = createReconcileHandler({ repo, publish: countedPublish });
+const ensureImage = createEnsureImage({ repo, box: secretBox, fetch: agentFetch });
+const reconcile = createReconcileHandler({ repo, publish: countedPublish, ensureImage, agentUrlFor });
 // The built-in reverse proxy (proxyRoutes.ts), community only for now: every
 // node's proxy is handed the cluster's routes on a change, when an agent
 // starts, when a routed server starts somewhere, and every few minutes, so a
@@ -186,7 +218,7 @@ const scheduleActions: ScheduleActions = {
     await repo.appendDeploymentEvent(detail.id, 'schedule-restart', 'restarted by schedule');
   },
   async update(deploymentId) {
-    const outcome = await requestImageUpdate({ repo, publish: countedPublish }, deploymentId, 'schedule');
+    const outcome = await requestImageUpdate({ repo, publish: countedPublish, ensureImage, agentUrlFor }, deploymentId, 'schedule');
     if (outcome.status >= 300) throw new Error(outcome.body.error ?? 'scheduled update failed');
   },
   async backup(deploymentId) {
@@ -268,10 +300,13 @@ app.use(catchAsync(createAccountRouter({ users, repo })));
 app.use(catchAsync(emailVerification.accountRouter()));
 app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
+app.use(catchAsync(createRoleRouter({ repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
-app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy })));
+app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy, ensureImage, ...(registriesOn ? { registryBox: secretBox } : {}) })));
 // After the deployment router: its access guard answers for /deployments/:id first.
-if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync })));
+if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync, hostPortsInUse: async (nodeId) => defaultHostPortsInUse(await agentUrlFor(nodeId)) })));
+// Private registry logins (registryRoutes.ts), community only.
+if (registriesOn) app.use(catchAsync(createRegistryRouter({ repo, box: secretBox, keyProblem: secrets.state === 'ok' ? null : secretsKeyProblem(secrets) })));
 // After the API router, so a node that happens to be called "install" keeps its
 // own /nodes/:id routes; the job routes need no word the API router claims.
 app.use(catchAsync(createFleetInstallRouter({ repo, runner: fleetRunner })));

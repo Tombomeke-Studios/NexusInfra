@@ -102,4 +102,12 @@ describe('DockerodeRuntime console input', () => {
     await new DockerodeRuntime(f.docker).start({ dockerImage: 'img', containerName: 'srv' } as never);
     expect(f.created[0]).toMatchObject({ OpenStdin: true, StdinOnce: false, Tty: false });
   });
+
+  it('gives a container its stop timeout, and Docker\'s default without one', async () => {
+    const f = fakeDocker(true);
+    await new DockerodeRuntime(f.docker).start({ dockerImage: 'img', containerName: 'srv', stopTimeoutSec: 130 } as never);
+    await new DockerodeRuntime(f.docker).start({ dockerImage: 'img', containerName: 'srv2' } as never);
+    expect(f.created[0]).toMatchObject({ StopTimeout: 130 });
+    expect(f.created[1]).not.toHaveProperty('StopTimeout');
+  });
 });

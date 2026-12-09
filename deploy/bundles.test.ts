@@ -135,6 +135,20 @@ describe('the release bundles', () => {
     expect(block('orchestrator')).toMatch(/'127\.0\.0\.1:\$\{ORCHESTRATOR_PORT:-9200\}:9200'/);
   });
 
+  // Stored registry logins are encrypted with SECRETS_KEY (community only). The
+  // bundle passes it on, optional so an existing .env still starts; the
+  // installer generates it because the example has the line to fill in.
+  it('passes SECRETS_KEY to the community orchestrator, and the installers fill it in', () => {
+    const compose = readFileSync(join(DEPLOY, 'community', 'docker-compose.yml'), 'utf8').replace(/\r\n/g, '\n');
+    const block = compose.match(/^ {2}orchestrator:\n((?: {4}.*\n|\n)+)/m)?.[1] ?? '';
+    expect(block).toContain('- SECRETS_KEY=${SECRETS_KEY:-}');
+    expect(block).toContain('- SECRETS_KEY_PREVIOUS=${SECRETS_KEY_PREVIOUS:-}');
+    expect(readFileSync(join(DEPLOY, 'community', '.env.example'), 'utf8')).toMatch(/^SECRETS_KEY=$/m);
+    expect(readFileSync(join(DEPLOY, 'install.sh'), 'utf8')).toContain('set_var SECRETS_KEY "$(random_secret)"');
+    expect(readFileSync(join(DEPLOY, 'install.ps1'), 'utf8')).toContain("Set-Var $env_ 'SECRETS_KEY' (New-Secret)");
+    expect(readFileSync(join(ROOT, 'allinone', 'root', 'usr', 'local', 'bin', 'nexusinfra-init'), 'utf8')).toContain('echo "SECRETS_KEY=$SECRETS_KEY"');
+  });
+
   // #409: a node agent on another machine has to reach the broker, and neither
   // bundle published it, so "Adding a machine" (docs/images.md) needed an edited
   // compose file. The broker is published through two variables, on loopback

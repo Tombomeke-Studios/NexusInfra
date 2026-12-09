@@ -3,6 +3,7 @@ import http from 'http';
 import https from 'https';
 import { isPrivateAddress, nextAttemptDelayMs, signBody, webhookBody, type Notification, type WebhookFormat } from './notify.js';
 import type { NotificationChannelRecord, Repository } from './types.js';
+import { canOnPlatform } from './platform.js';
 
 // Notifications (#236) — who hears about what, and getting it to them.
 //
@@ -139,7 +140,7 @@ export function createNotifier(deps: {
       return enqueue(who.userIds, { ...n, summary: `${who.server.name} ${n.summary}`, server: who.server, occurredAt: new Date().toISOString() });
     },
     async notifyAdmins(n) {
-      const admins = (await repo.listUsers()).filter((u) => u.platformRole === 'admin' || u.platformRole === 'owner').map((u) => u.id);
+      const admins = (await repo.listUsers()).filter((u) => canOnPlatform(u.platformRole, 'notify.nodeEvents')).map((u) => u.id);
       return enqueue(admins, { ...n, occurredAt: new Date().toISOString() });
     },
     notifyAccount(userId, n) {

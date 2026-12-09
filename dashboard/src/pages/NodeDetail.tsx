@@ -11,11 +11,14 @@ import { Loading } from '../components/Loading';
 import { nodeCpuCard, nodeMemoryCard, diskCard, gpuCard, gpuLabel, type StatCard } from '../statsView';
 import { NodeHistoryCard } from '../components/HistoryChart';
 import { NodeProxyLink } from '../components/ProxyCards';
+import { hasPermission } from '../platformAccess';
 
 // Node detail (#125): live CPU/RAM/disk cards, then tabs. Stats holds the stored
-// resource history and disk by server, Servers the servers it hosts, Settings
-// its host-port pool. Stats and Settings are for administrators — the API
-// answers them nobody else — so everyone else sees the server list alone.
+// resource history and disk by server (`nodes.stats`), Servers the servers it
+// hosts, Settings its host-port pool (`nodes.manage`). The tabs need
+// `nodes.view` — everyone else sees the server list alone — and where the node
+// is (address, agent, connection) shows only with `nodes.network`. The API
+// answers nothing more, whatever is shown here.
 const TABS = ['stats', 'servers', 'settings'] as const;
 type Tab = (typeof TABS)[number];
 
@@ -28,12 +31,22 @@ export function NodeDetail() {
   const [deps, setDeps] = useState<DeploymentView[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  // Seeing the node pages, its stats, where it is and changing it are four
+  // permissions: an observer gets the first three without the Settings tab.
   const [admin, setAdmin] = useState(false);
+  const [stats, setStats] = useState(false);
+  const [manager, setManager] = useState(false);
   const [tab, setTab] = useState<Tab>('stats');
 
   useEffect(() => {
     void getCurrentUser()
-      .then((me) => setAdmin(me.platformRole === 'admin' || me.platformRole === 'owner'))
+      .then((me) => {
+        const sees = hasPermission(me, 'nodes.view');
+        setAdmin(sees);
+        setStats(sees && hasPermission(me, 'nodes.stats'));
+        setManager(hasPermission(me, 'nodes.manage'));
+        if (sees && !hasPermission(me, 'nodes.stats')) setTab('servers');
+      })
       .catch(() => undefined);
   }, []);
 
@@ -91,6 +104,12 @@ export function NodeDetail() {
           <div className="mono" style={{ marginTop: 5, fontSize: '.85rem', color: 'var(--color-text-subtle)' }}>
             {node.id}{node.location ? ` · 📍 ${node.location}` : ''}
           </div>
+          {/* Only there with nodes.network: the API leaves these out otherwise. */}
+          {node.connection && (
+            <div className="mono subtle" data-testid="node-network" style={{ marginTop: 3, fontSize: '.8rem' }}>
+              {nodeNetworkLine(node)}
+            </div>
+          )}
         </div>
       </div>
 
@@ -105,7 +124,7 @@ export function NodeDetail() {
 
       {admin && (
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--color-border)', marginBottom: 22 }}>
-          {TABS.map((t) => (
+          {TABS.filter((t) => (manager || t !== 'settings') && (stats || t !== 'stats')).map((t) => (
             <button key={t} data-ripple onClick={() => setTab(t)} className={`tab${tab === t ? ' is-active' : ''}`}>
               {t}
             </button>
@@ -113,13 +132,13 @@ export function NodeDetail() {
         </div>
       )}
 
-      {admin && tab === 'stats' && (
+      {stats && tab === 'stats' && (
         <>
           <NodeHistoryCard nodeId={node.id} />
           <DiskByServer nodeId={node.id} />
         </>
       )}
-      {admin && tab === 'settings' && (
+      {manager && tab === 'settings' && (
         <>
           <PortPool node={node} />
           <NodeProxyLink />
@@ -136,6 +155,12 @@ export function NodeDetail() {
       {(!admin || tab === 'servers') && <ServerList deps={deps} />}
     </div>
   );
+}
+
+/** Where a node is, on one line: its address, its agent (a direct node's), and how it is reached. */
+function nodeNetworkLine(node: Pick<NodeView, 'ipAddress' | 'agentUrl' | 'connection' | 'linked'>): string {
+  const how = node.connection === 'outbound' ? `dials in, ${node.linked ? 'linked' : 'not linked'}` : 'direct';
+  return [node.ipAddress, node.connection === 'outbound' ? null : node.agentUrl, how].filter(Boolean).join(' · ');
 }
 
 function ServerList({ deps }: { deps: DeploymentView[] }) {
@@ -183,7 +208,7 @@ function PortPool({ node }: { node: NodeView }) {
   useEffect(() => {
     void getCurrentUser()
       .then((me) => {
-        const isAdmin = me.platformRole === 'admin' || me.platformRole === 'owner';
+        const isAdmin = hasPermission(me, 'nodes.manage');
         setAdmin(isAdmin);
         if (isAdmin) refresh();
       })
@@ -273,7 +298,7 @@ function DiskByServer({ nodeId }: { nodeId: string }) {
     let live = true;
     void getCurrentUser()
       .then((me) => {
-        if (me.platformRole !== 'admin' && me.platformRole !== 'owner') return;
+        if (!hasPermission(me, 'nodes.stats')) return;
         return getNodeDisk(nodeId).then((u) => live && setUsage(u));
       })
       .catch((e) => live && setError(e instanceof Error ? e.message : 'Could not measure'));

@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError, type ProxyRouteRecord } from './types.js';
+import { ProxyDomainTakenError, type ProxyRouteRecord, type RouteProtocol } from './types.js';
 import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocationRecord,
   CreateServerBackupInput,
   CreateServerConfigInput,
@@ -17,7 +17,12 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   RegisterNodeInput,
   SessionRecord,
   ApiTokenRecord,
+  CredentialRecord,
+  CreateCredentialInput,
+  UpdateCredentialInput,
   CreateApiTokenInput,
+  CreateRememberedDeviceInput,
+  RememberedDeviceRecord,
   CreateSessionInput,
   TransferOwnershipInput,
   UpdateServerConfigInput,
@@ -36,7 +41,10 @@ import type { NotificationChannelRecord, NotificationDeliveryRecord, PortAllocat
   UserRecord,
   NodeSampleRecord,
   ServerSampleRecord,
+  UpdateUserInput,
+  PlatformRoleRecord,
 } from './types.js';
+import { PLATFORM_ROLE_PERMISSIONS } from './platform.js';
 
 /**
  * In-memory Repository implementation.
@@ -63,6 +71,15 @@ export class InMemoryRepository implements Repository {
   private backups = new Map<string, ServerBackupRecord>();
   private schedules = new Map<string, ServerScheduleRecord>();
   private subusers = new Map<string, ServerSubuserRecord>();
+  // The built-ins, as their migration seeds them.
+  private platformRoles = new Map<string, PlatformRoleRecord>(
+    (['owner', 'admin', 'observer', 'user'] as const).map((slug) => [
+      slug,
+      { slug, name: slug[0].toUpperCase() + slug.slice(1), permissions: [...PLATFORM_ROLE_PERMISSIONS[slug]], createdAt: new Date(0).toISOString(), isDefault: false },
+    ])
+  );
+  // The role new accounts get, seeded as its migration does.
+  private defaultPlatformRole = 'user';
 
   // ── Accounts (#174) ─────────────────────────────────────────────────────────
   async createUser(input: CreateUserInput): Promise<UserRecord> {
@@ -93,6 +110,121 @@ export class InMemoryRepository implements Repository {
     const updated = { ...user, passwordHash };
     this.users.set(id, updated);
     return updated;
+  }
+
+  async updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    const updated = { ...user };
+    if (patch.platformRole !== undefined) updated.platformRole = patch.platformRole;
+    if (patch.displayName !== undefined) updated.displayName = patch.displayName;
+    if (patch.email !== undefined) updated.email = patch.email;
+    if (patch.disabledAt !== undefined) updated.disabledAt = patch.disabledAt;
+    this.users.set(id, updated);
+    return updated;
+  }
+
+  async changeUserEmail(id: string, email: string): Promise<UserRecord | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    const updated = { ...user, email, emailVerifiedAt: new Date().toISOString() };
+    this.users.set(id, updated);
+    const shared = new Set([...this.subusers.values()].filter((s) => s.userId === id).map((s) => s.deploymentId));
+    for (const [sid, s] of this.subusers) {
+      if (s.email === email && s.userId !== id && shared.has(s.deploymentId)) this.subusers.delete(sid);
+    }
+    for (const [sid, s] of this.subusers) {
+      if (s.userId === id) this.subusers.set(sid, { ...s, email });
+    }
+    await this.claimSubuserInvites(id, email);
+    for (const [cid, c] of this.channels) {
+      if (c.userId === id && c.kind === 'email') this.channels.set(cid, { ...c, target: email });
+    }
+    return updated;
+  }
+
+  async accountHoldings(userId: string): Promise<{ serverIds: string[]; teamIds: string[] }> {
+    const configs = new Set([...this.configs.values()].filter((c) => c.userId === userId).map((c) => c.id));
+    return {
+      serverIds: [...this.deployments.values()].filter((d) => configs.has(d.serverConfigId)).map((d) => d.id),
+      teamIds: [...this.teams.values()].filter((t) => t.ownerId === userId).map((t) => t.id),
+    };
+  }
+
+  async deleteUser(id: string, heirId: string | null): Promise<{ serverIds: string[]; teamIds: string[] } | null> {
+    if (!this.users.has(id)) return null;
+    const held = await this.accountHoldings(id);
+    if ((held.serverIds.length || held.teamIds.length) && !heirId) throw new Error('an account that owns servers or teams needs an heir');
+    if (heirId) {
+      for (const [cid, c] of this.configs) if (c.userId === id) this.configs.set(cid, { ...c, userId: heirId });
+      const moved = new Set(held.serverIds);
+      for (const [sid, s] of this.subusers) if (s.userId === heirId && moved.has(s.deploymentId)) this.subusers.delete(sid);
+      const teams = new Set(held.teamIds);
+      for (const [tid, t] of this.teams) if (teams.has(tid)) this.teams.set(tid, { ...t, ownerId: heirId });
+      for (const [mid, m] of this.teamMembers) if (m.userId === heirId && teams.has(m.teamId)) this.teamMembers.delete(mid);
+    }
+    for (const [sid, s] of this.subusers) if (s.userId === id) this.subusers.delete(sid);
+    for (const [mid, m] of this.teamMembers) if (m.userId === id) this.teamMembers.delete(mid);
+    for (const [k, v] of this.sessions) if (v.userId === id) this.sessions.delete(k);
+    for (const [k, v] of this.apiTokens) if (v.userId === id) this.apiTokens.delete(k);
+    for (const [k, v] of this.recoveryCodes) if (v.userId === id) this.recoveryCodes.delete(k);
+    for (const [k, v] of this.rememberedDevices) if (v.userId === id) this.rememberedDevices.delete(k);
+    for (const [k, v] of this.passwordResets) if (v.userId === id) this.passwordResets.delete(k);
+    for (const [k, v] of this.emailVerifications) if (v.userId === id) this.emailVerifications.delete(k);
+    const channels = new Set([...this.channels.values()].filter((c) => c.userId === id).map((c) => c.id));
+    for (const [k, d] of this.deliveries) if (channels.has(d.channelId)) this.deliveries.delete(k);
+    for (const c of channels) this.channels.delete(c);
+    this.users.delete(id);
+    return held;
+  }
+
+  async restrictUserWebhooks(userId: string): Promise<void> {
+    for (const [cid, c] of this.channels) {
+      if (c.userId === userId) this.channels.set(cid, { ...c, allowPrivate: false });
+    }
+  }
+
+  // ── Platform roles ──────────────────────────────────────────────────────────
+  private copyRole(r: PlatformRoleRecord): PlatformRoleRecord {
+    return { ...r, permissions: [...r.permissions], isDefault: r.slug === this.defaultPlatformRole };
+  }
+
+  async listPlatformRoles(): Promise<PlatformRoleRecord[]> {
+    return [...this.platformRoles.values()].map((r) => this.copyRole(r));
+  }
+
+  async createPlatformRole(input: { slug: string; name: string; permissions: string[] }): Promise<PlatformRoleRecord> {
+    if (this.platformRoles.has(input.slug)) throw new Error(`a role ${input.slug} exists`);
+    const role: PlatformRoleRecord = { ...input, permissions: [...input.permissions], createdAt: new Date().toISOString(), isDefault: false };
+    this.platformRoles.set(role.slug, role);
+    return this.copyRole(role);
+  }
+
+  async setDefaultPlatformRole(slug: string): Promise<boolean> {
+    if (!this.platformRoles.has(slug)) return false;
+    this.defaultPlatformRole = slug;
+    return true;
+  }
+
+  async updatePlatformRole(slug: string, patch: { name?: string; permissions?: string[] }): Promise<PlatformRoleRecord | null> {
+    const role = this.platformRoles.get(slug);
+    if (!role) return null;
+    const updated = { ...role, ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.permissions ? { permissions: [...patch.permissions] } : {}) };
+    this.platformRoles.set(slug, updated);
+    return this.copyRole(updated);
+  }
+
+  async deletePlatformRole(slug: string, replacement: string): Promise<{ accountIds: string[] } | null | 'is-default'> {
+    if (!this.platformRoles.has(slug)) return null;
+    if (slug === this.defaultPlatformRole) return 'is-default';
+    const accountIds: string[] = [];
+    for (const [id, u] of this.users) {
+      if (u.platformRole !== slug) continue;
+      this.users.set(id, { ...u, platformRole: replacement });
+      accountIds.push(id);
+    }
+    this.platformRoles.delete(slug);
+    return { accountIds };
   }
 
   // ── Teams (#177) ────────────────────────────────────────────────────────────
@@ -277,6 +409,50 @@ export class InMemoryRepository implements Repository {
     if (session) this.sessions.set(id, { ...session, lastSeenAt: at });
   }
 
+  // ── Remembered devices ─────────────────────────────────────────────────────
+  private rememberedDevices = new Map<string, RememberedDeviceRecord>();
+
+  async createRememberedDevice(input: CreateRememberedDeviceInput): Promise<RememberedDeviceRecord> {
+    const device: RememberedDeviceRecord = {
+      id: randomUUID(),
+      userId: input.userId,
+      secretHash: input.secretHash,
+      label: input.label ?? null,
+      createdAt: new Date().toISOString(),
+      expiresAt: input.expiresAt,
+      lastUsedAt: null,
+    };
+    this.rememberedDevices.set(device.id, device);
+    return device;
+  }
+
+  async getRememberedDeviceByHash(secretHash: string): Promise<RememberedDeviceRecord | null> {
+    return [...this.rememberedDevices.values()].find((d) => d.secretHash === secretHash) ?? null;
+  }
+
+  async listRememberedDevices(userId: string): Promise<RememberedDeviceRecord[]> {
+    return [...this.rememberedDevices.values()]
+      .filter((d) => d.userId === userId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async getRememberedDevice(id: string): Promise<RememberedDeviceRecord | null> {
+    return this.rememberedDevices.get(id) ?? null;
+  }
+
+  async deleteRememberedDevice(id: string): Promise<void> {
+    this.rememberedDevices.delete(id);
+  }
+
+  async deleteRememberedDevicesForUser(userId: string): Promise<void> {
+    for (const [id, d] of this.rememberedDevices) if (d.userId === userId) this.rememberedDevices.delete(id);
+  }
+
+  async touchRememberedDevice(id: string, at: string): Promise<void> {
+    const device = this.rememberedDevices.get(id);
+    if (device) this.rememberedDevices.set(id, { ...device, lastUsedAt: at });
+  }
+
   // ── API tokens (#228) ──────────────────────────────────────────────────────
   private apiTokens = new Map<string, ApiTokenRecord>();
 
@@ -316,6 +492,69 @@ export class InMemoryRepository implements Repository {
   async touchApiToken(id: string, at: string): Promise<void> {
     const token = this.apiTokens.get(id);
     if (token) this.apiTokens.set(id, { ...token, lastUsedAt: at });
+  }
+
+  // ── Stored logins (credentials.ts) ────────────────────────────────────────
+  private credentials = new Map<string, CredentialRecord>();
+
+  async createCredential(input: CreateCredentialInput): Promise<CredentialRecord> {
+    const now = new Date().toISOString();
+    const row: CredentialRecord = {
+      ...input,
+      kinds: [...input.kinds],
+      updatedBy: null,
+      createdAt: now,
+      updatedAt: now,
+      lastTestedAt: null,
+      lastTestResult: null,
+      lastTestMessage: null,
+      lastUsedAt: null,
+    };
+    this.credentials.set(row.id, row);
+    return { ...row };
+  }
+
+  async listCredentials(): Promise<CredentialRecord[]> {
+    return [...this.credentials.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((c) => ({ ...c }));
+  }
+
+  async getCredential(id: string): Promise<CredentialRecord | null> {
+    const row = this.credentials.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async updateCredential(id: string, patch: UpdateCredentialInput): Promise<CredentialRecord | null> {
+    const row = this.credentials.get(id);
+    if (!row) return null;
+    const { lastTest, ...fields } = patch;
+    const changed = Object.values(fields).some((v) => v !== undefined);
+    const next: CredentialRecord = {
+      ...row,
+      ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
+      ...(changed ? { updatedAt: new Date().toISOString() } : {}),
+      ...(lastTest ? { lastTestedAt: lastTest.at, lastTestResult: lastTest.result, lastTestMessage: lastTest.message } : {}),
+    };
+    this.credentials.set(id, next);
+    return { ...next };
+  }
+
+  async deleteCredential(id: string): Promise<string[]> {
+    const detached = await this.listServersUsingCredential(id);
+    for (const config of this.configs.values()) if (config.registryCredentialId === id) this.configs.set(config.id, { ...config, registryCredentialId: null });
+    this.credentials.delete(id);
+    return detached.map((s) => s.deploymentId);
+  }
+
+  async listServersUsingCredential(id: string): Promise<{ deploymentId: string; name: string }[]> {
+    return [...this.deployments.values()]
+      .map((d) => ({ d, config: this.configs.get(d.serverConfigId) }))
+      .filter(({ config }) => config?.registryCredentialId === id)
+      .map(({ d, config }) => ({ deploymentId: d.id, name: config!.name }));
+  }
+
+  async touchCredential(id: string, at: string): Promise<void> {
+    const row = this.credentials.get(id);
+    if (row) this.credentials.set(id, { ...row, lastUsedAt: at });
   }
 
   // ── Two-factor (#229) ──────────────────────────────────────────────────────
@@ -456,7 +695,10 @@ export class InMemoryRepository implements Repository {
       autoRestart: input.autoRestart ?? false,
       dataPath: input.dataPath ?? null,
       persistPaths: input.persistPaths ?? [],
+      secretEnvKeys: input.secretEnvKeys ?? [],
+      stopTimeoutSec: input.stopTimeoutSec ?? null,
       backupRetention: {},
+      registryCredentialId: input.registryCredentialId ?? null,
       type: input.type ?? 'generic',
       createdAt: new Date().toISOString(),
     };
@@ -546,7 +788,10 @@ export class InMemoryRepository implements Repository {
       resourceLimits: config.resourceLimits,
       autoRestart: config.autoRestart,
       persistPaths: config.persistPaths ?? [],
+      secretEnvKeys: config.secretEnvKeys ?? [],
+      stopTimeoutSec: config.stopTimeoutSec ?? null,
       backupRetention: config.backupRetention ?? {},
+      registryCredentialId: config.registryCredentialId ?? null,
     };
   }
 
@@ -581,7 +826,10 @@ export class InMemoryRepository implements Repository {
       resourceLimits: patch.resourceLimits ?? config.resourceLimits,
       autoRestart: patch.autoRestart ?? config.autoRestart,
       persistPaths: patch.persistPaths ?? config.persistPaths,
+      secretEnvKeys: patch.secretEnvKeys ?? config.secretEnvKeys,
+      stopTimeoutSec: patch.stopTimeoutSec === undefined ? config.stopTimeoutSec : patch.stopTimeoutSec,
       backupRetention: patch.backupRetention ?? config.backupRetention,
+      registryCredentialId: patch.registryCredentialId === undefined ? (config.registryCredentialId ?? null) : patch.registryCredentialId,
     };
     this.configs.set(config.id, next);
     return next;
@@ -649,9 +897,15 @@ export class InMemoryRepository implements Repository {
     this.databases.delete(id);
   }
 
+  /** The unique (domain, port, protocol) index's job in the real database. */
+  private checkRouteFree(domain: string, entryPort: number, protocol: RouteProtocol, except?: string): void {
+    for (const r of this.proxyRoutes.values()) {
+      if (r.id !== except && r.domain === domain && r.entryPort === entryPort && r.protocol === protocol) throw new ProxyDomainTakenError(domain, entryPort);
+    }
+  }
+
   async createProxyRoute(input: Omit<ProxyRouteRecord, 'id' | 'createdAt'>): Promise<ProxyRouteRecord> {
-    // The unique index's job in the real database.
-    if ([...this.proxyRoutes.values()].some((r) => r.domain === input.domain)) throw new ProxyDomainTakenError(input.domain);
+    this.checkRouteFree(input.domain, input.entryPort, input.protocol);
     const route: ProxyRouteRecord = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
     this.proxyRoutes.set(route.id, route);
     return { ...route };
@@ -662,6 +916,15 @@ export class InMemoryRepository implements Repository {
       .filter((r) => deploymentId === undefined || r.deploymentId === deploymentId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
       .map((r) => ({ ...r }));
+  }
+
+  async updateProxyRoute(id: string, patch: { containerPort?: number; lanOnly?: boolean; entryPort?: number; protocol?: RouteProtocol }): Promise<ProxyRouteRecord | null> {
+    const route = this.proxyRoutes.get(id);
+    if (!route) return null;
+    if (patch.entryPort !== undefined || patch.protocol !== undefined) this.checkRouteFree(route.domain, patch.entryPort ?? route.entryPort, patch.protocol ?? route.protocol, id);
+    const next = { ...route, ...patch };
+    this.proxyRoutes.set(id, next);
+    return { ...next };
   }
 
   async deleteProxyRoute(id: string): Promise<void> {

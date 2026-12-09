@@ -153,6 +153,9 @@ services:
       - BILLING_TEST_TOOLS=${BILLING_TEST_TOOLS:-false}
       # Must match the Node Agent's value (#169).
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-token}
+      # Encrypts stored registry logins (community). Empty: private registries are off.
+      - SECRETS_KEY=${SECRETS_KEY:-}
+      - SECRETS_KEY_PREVIOUS=${SECRETS_KEY_PREVIOUS:-}
       - SFTP_PORT=2022
       # The port people connect to, shown on the Files tab.
       - SFTP_PUBLIC_PORT=${SFTP_PUBLIC_PORT:-2022}
@@ -167,6 +170,7 @@ services:
       - TRUST_PROXY=${TRUST_PROXY:-}
       # true = every account must enrol a second factor (#229).
       - REQUIRE_TOTP=${REQUIRE_TOTP:-false}
+      - TOTP_REMEMBER_DAYS=${TOTP_REMEMBER_DAYS:-}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
       # NexusFleet's runner (#522) ships in the release bundles (profile fleet);
       # point this at one you run yourself to try it from source.

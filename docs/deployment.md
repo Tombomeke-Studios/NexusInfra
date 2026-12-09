@@ -124,6 +124,10 @@ reached wherever the server runs, so a server that moves keeps its domain and DN
 does not have to be published; the proxy on its node reaches it over a network the two share. The New
 Deployment wizard therefore asks for a domain instead of a port once a proxy runs, and a server's Domains
 card offers to close a port that still goes around the proxy.
+Adding a domain asks only its name, then which server and port it goes to; it answers on :80 HTTP and
+:443 HTTPS. Open a domain and the **+** beside its name adds a line for another entry port, HTTP or HTTPS, to the same or another server (say an API on :9000). Every entry node opens the ports
+the routes use, and opening a new one restarts their proxies, so all domains drop for a second or two;
+forward it on your router too if it should be reached from outside.
 
 **Minecraft Java by domain.** A Minecraft client says which name it was told to connect to, so servers with
 a domain share one port (`PROXY_GAME_PORT`, default 25565, on every node that has one) and publish none of
@@ -337,9 +341,11 @@ with the profile on they wait for PostgreSQL to report healthy first.
 
 ### Moving an existing installation
 
-The migrations create empty tables; the data is copied by `scripts/sqlite-to-postgres.mjs`, which
-copies every table in dependency order, checks the row counts, and refuses a target that already has
-data. With the bundle:
+The migrations create the tables, empty but for the built-in platform roles and the default role they
+seed; the data is copied by `scripts/sqlite-to-postgres.mjs`, which copies every table in dependency
+order, checks the row counts, and refuses a target that already has data. Those seeded rows are the
+one exception: when every other table is empty they are replaced by the installation's own roles, edits
+included. With the bundle:
 
 ```sh
 docker compose stop orchestrator billing-bridge            # nothing may write during the copy

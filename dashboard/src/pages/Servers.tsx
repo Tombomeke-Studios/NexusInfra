@@ -17,7 +17,7 @@ import { PlayerCount } from '../components/PlayerStatus';
 import { isSuspended, suspensionNote } from '../suspension';
 import { IconStop, IconRestart, IconPlay } from '../components/Icons';
 import { useToast } from '../components/Toast';
-import { formatLimits, formatRelative, isGameServer, serverKind, shortId } from '../format';
+import { formatRelative, isGameServer, serverKind, shortId } from '../format';
 import { can, ROLE_LABELS, type ServerRole } from '../permissions';
 import { Loading } from '../components/Loading';
 
@@ -209,7 +209,7 @@ export function Servers() {
         </span>
       </div>
 
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--space-4)' }}>
+      <div className="servers-bar">
         <input
           className="input"
           type="search"
@@ -217,14 +217,12 @@ export function Servers() {
           onChange={(e) => setQuery({ q: e.target.value })}
           placeholder="Search by name"
           aria-label="Search servers by name"
-          style={{ width: 'auto', minWidth: 220 }}
         />
         <select
           className="select"
           value={status}
           onChange={(e) => setQuery({ status: e.target.value })}
           aria-label="Filter by status"
-          style={{ width: 'auto' }}
         >
           <option value="">Any status</option>
           {STATUSES.map((s) => (
@@ -406,13 +404,12 @@ function ServerTable({
               />
             </th>
             <th>Name</th>
-            <th className="wide-only">Image</th>
+            <th className="wide-only md-only">Image</th>
             <th className="wide-only">Node</th>
             <th>Status</th>
             {showRole && <th className="wide-only">Your role</th>}
-            <th className="wide-only">Container</th>
-            <th className="wide-only">Limits</th>
-            <th className="wide-only">Created</th>
+            <th className="wide-only xwide-only">Container</th>
+            <th className="wide-only lg-only">Created</th>
             <th>
               <span className="sr-only">Actions</span>
             </th>
@@ -433,27 +430,16 @@ function ServerTable({
                   />
                 </td>
                 <td>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span className="server-name">
                     <button className="name-btn" onClick={() => navigate(`/servers/${d.id}`)}>
                       {d.name}
                     </button>
-                    <span
-                      style={{
-                        fontSize: '.66rem',
-                        fontWeight: 600,
-                        textTransform: 'uppercase',
-                        letterSpacing: '.04em',
-                        padding: '2px 7px',
-                        borderRadius: 'var(--radius-full)',
-                        background: 'var(--color-surface-2)',
-                        color: 'var(--color-text-subtle)',
-                      }}
-                    >
-                      {serverKind(d)}
-                    </span>
+                    <span className="server-kind">{serverKind(d)}</span>
                   </span>
                 </td>
-                <td className="mono wide-only">{d.dockerImage}</td>
+                <td className="mono wide-only md-only server-image" title={d.dockerImage}>
+                  {d.dockerImage}
+                </td>
                 <td className="wide-only">{d.nodeId ?? '—'}</td>
                 <td>
                   <StatusBadge status={d.status} suspended={isSuspended(d)} title={suspensionNote(d) ?? undefined} />
@@ -461,25 +447,22 @@ function ServerTable({
                   {isGameServer(d) && <PlayerCount deploymentId={d.id} running={d.status === 'running'} />}
                 </td>
                 {showRole && <td className="subtle wide-only">{role ? ROLE_LABELS[role] : '—'}</td>}
-                <td className="mono subtle wide-only">{shortId(d.containerId)}</td>
-                <td className="mono subtle wide-only" style={{ fontSize: '.82rem', whiteSpace: 'nowrap' }}>
-                  {formatLimits(d.resourceLimits)}
-                </td>
-                <td className="subtle tnum wide-only">{formatRelative(d.createdAt)}</td>
+                <td className="mono subtle wide-only xwide-only">{shortId(d.containerId)}</td>
+                <td className="subtle tnum wide-only lg-only">{formatRelative(d.createdAt)}</td>
                 <td>
-                  <span className="actions">
+                  <span className="actions server-actions">
                     {d.status === 'running' ? (
                       <>
                         {can(role, 'control.restart') && (
                           <button className="btn btn--secondary btn--sm" onClick={() => actions.restart(d.id)} disabled={busy} aria-label={`Restart ${d.name}`}>
                             <IconRestart size={15} />
-                            Restart
+                            <span className="btn__label">Restart</span>
                           </button>
                         )}
                         {can(role, 'control.stop') && (
                           <button className="btn btn--danger btn--sm" onClick={() => actions.stop(d.id)} disabled={busy} aria-label={`Stop ${d.name}`}>
                             {busy ? <span className="spinner" /> : <IconStop size={15} />}
-                            Stop
+                            <span className="btn__label">Stop</span>
                           </button>
                         )}
                         {/* A viewer sees the state but no controls, rather than
@@ -496,7 +479,7 @@ function ServerTable({
                     ) : can(role, 'control.start') ? (
                       <button className="btn btn--secondary btn--sm" onClick={() => actions.start(d.id)} disabled={busy} aria-label={`Start ${d.name}`}>
                         {busy ? <span className="spinner" /> : <IconPlay size={15} />}
-                        Start
+                        <span className="btn__label">Start</span>
                       </button>
                     ) : (
                       <span className="subtle" style={{ fontSize: '.82rem' }}>View only</span>

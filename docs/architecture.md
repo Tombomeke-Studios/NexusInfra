@@ -13,11 +13,11 @@ event contracts, or infra topology.
 |---|---|---|
 | `shared` (library) | ✅ Built | Event contract + RabbitMQ helpers, wire-compatible with FinVault |
 | `services/control-room` | ✅ Built | Heartbeat monitoring, status thresholds, uptime % + status transitions, HTTP status/uptime API |
-| `services/node-agent` | ✅ Built | Docker container lifecycle (with resource-limit/restart enforcement) + node heartbeat/resource reporting + the node's part in the cluster's reverse proxy (a Traefik it runs and writes the routes for — an entry node's for every domain, forwarding to other nodes' proxies; the orchestrator hands it the whole picture over internal `PUT /proxy`) |
+| `services/node-agent` | ✅ Built | Docker container lifecycle (with resource-limit/restart enforcement) + node heartbeat/resource reporting + the node's part in the cluster's reverse proxy (a Traefik it runs and writes the routes for — an entry node's for every domain on the entry port each route names — 80, 443 or another, HTTP or HTTPS per route — forwarding to other nodes' proxies with the entry port in a header; the orchestrator hands it the whole picture over internal `PUT /proxy`) |
 | `services/orchestrator` | ✅ Built | Node registry, deployment API + least-loaded node selection, lifecycle events; an SFTP server over the agents' file API when `SFTP_PORT` is set (#235) |
 | `dashboard` | ✅ Built (MVP) | React/Vite panel: login, overview, deployment form, live server list + stop |
 | `services/billing-bridge` | ✅ Built (hosted) | Runtime tracking, credit wallet + ledger, FinVault top-up flow, plan quotas — inert in community edition (#146) |
-| `services/gateway` | ✅ Built | Single entry point: CORS, per-client rate limiting, token validation (JWT verified, API tokens passed to the orchestrator), streaming reverse proxy to the orchestrator (#20), and a WebSocket upgrade proxy for the terminal (#69) |
+| `services/gateway` | ✅ Built | Single entry point: CORS, per-client rate limiting, token validation (JWT verified, API tokens passed to the orchestrator), streaming reverse proxy to the orchestrator (#20), and a WebSocket upgrade proxy for the terminal (#69). Request bodies are read whole (10 MB) except a folder upload's tar, which is piped on as it arrives (`streamsRequestBody`) |
 | `nexusfleet-runner` (NexusFleet's, optional) | 🧪 Prototype (#522) | Not part of this repo: NexusFleet's container (profile `fleet`) that installs a machine as a node over SSH. The orchestrator starts and follows its jobs (`/nodes/install`, `FLEET_RUNNER_URL`) with a short-lived API token of the administrator who asked; it never runs ssh itself |
 | Live container console | ✅ Logs + stats (SSE) + terminal (WS) | Orchestrator proxies the agent's `/logs` + `/stats` SSE and the `/terminal` WebSocket (interactive xterm.js shell, JWT-authenticated) to the dashboard (#68/#71) |
 
@@ -192,6 +192,26 @@ moving those: the orchestrator streams each from the source agent's volume expor
 agent's import (a created-never-started container of the server's own image carries the volume, so
 no helper image is needed), then the backup tars, then switches the record, then cleans the source.
 Start never moves a server by itself (#329) — it starts on the node that has the data.
+
+**Stored logins.** Logins the panel keeps for something outside it live in one store in the
+orchestrator's database — private container registries today; Git hosts and a DNS provider later share
+it, and one token may serve several purposes. They are panel-wide and kept by administrators; the
+password or token is sealed with `SECRETS_KEY` (see [security.md](security.md#stored-secrets-secrets_key))
+and never returned by the API. Each add or change is tested against the registry from the orchestrator
+first. The hosted edition does not offer them.
+
+**Pulling with a login.** A server may name one registry login (`registryCredentialId`, cleared when
+the login is removed). Commands on the broker are stored by it, so a login never rides in one. Before
+any start of such a server (create, start, the reconciler's restart, a move's target), the orchestrator
+opens the login in memory and asks the node agent over its internal HTTP API to pull the image with it:
+`POST /images/pull { image, auth, ifMissing }` answers `202` with a job (or `200` when `ifMissing`
+finds the image already there) and `GET /images/pull/:id` is asked every two seconds until it is done.
+The agent hands the login to Docker for that one pull and keeps nothing of it; jobs are forgotten ten
+minutes after they finish. Only then does `server.start` go out. An update pulls with the login first
+and sends `server.update` with `prePulled: true`, so the agent uses the image it has instead of pulling
+without the login. `POST /images/status { image, containerId, auth }` is the update check's version
+with a login. An agent too old to have these routes answers `404`, which the panel reports as "update
+the node agent".
 
 **Game status (#382).** A running container says nothing about whether anybody can join, so the panel
 asks the game itself, in the game's own protocol: Minecraft Java's Server List Ping (TCP), Bedrock's

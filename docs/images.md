@@ -24,8 +24,10 @@ docker run -d \
 ```
 
 No tag needed, no configuration required. On first start it generates an administrator password and
-the two secrets, prints the credentials once, and keeps them in the volume. Supply any of
-`ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET` or `INTERNAL_API_TOKEN` and yours are used instead.
+the secrets (`JWT_SECRET`, `INTERNAL_API_TOKEN` and `SECRETS_KEY`, which encrypts stored registry
+logins), prints the credentials once, and keeps them in the volume. A volume from before `SECRETS_KEY`
+gets one on its next start. Supply any of `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET`,
+`INTERNAL_API_TOKEN` or `SECRETS_KEY` and yours are used instead.
 
 Replace `community` with `hosted` for the multi-tenant edition; that one also expects
 `FINVAULT_MESSAGE_KEY`.
@@ -142,8 +144,11 @@ scrape_configs:
 | `DATABASE_URL` | yes | `file:/data/orchestrator.db` (SQLite — mount a volume at `/data`), or `postgresql://user:pass@host:5432/db` (#241). Give `orchestrator-migrate` the same value: it applies the migrations, and the orchestrator will not start until it has ([above](#migrations-run-in-their-own-image-192)). See [deployment.md](deployment.md#postgresql). |
 | `JWT_SECRET` | yes | Signs login tokens. Anyone holding it can mint a token for any account — use 32 random bytes. |
 | `INTERNAL_API_TOKEN` | yes | Shared secret for reaching the node agent. Must match the agents'. |
+| `SECRETS_KEY` | no | Community: encrypts the private registry logins the panel stores ([security.md](security.md#stored-secrets-secrets_key)) — 32 random bytes as 64 hex characters or base64 (`openssl rand -hex 32`). Unset or invalid turns private registries off, and the System page says so. **Keep it with your backups**: without it the stored logins cannot be opened and have to be typed again. |
+| `SECRETS_KEY_PREVIOUS` | no | Mid-rotation only: the key being retired. At start the orchestrator seals every login still under it with `SECRETS_KEY`; remove it after that restart. |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | yes | The administrator seeded on first start. A warning is logged on every start while the default password is in place. |
 | `REQUIRE_TOTP` | no | `true` requires a second factor of every account (#229). Un-enrolled accounts can still sign in, but reach only enrolment — refusing the login would lock out everyone the moment it is switched on. |
+| `TOTP_REMEMBER_DAYS` | no | How long "Remember this device" lets a browser skip the 2FA code: `1`–`7` days, `0` hides the box, unset is `7`. Never above 7; lowering it shortens devices already remembered. The password is always asked. |
 | `NODE_AGENT_URL` | no | Single-node fallback. Multi-node setups learn each agent's address from its heartbeat. |
 | `CONTROL_ROOM_URL` | no | For surfacing platform health in the panel. |
 | `TRUST_PROXY` | no | Number of proxies in front: `1` for the dashboard's own nginx (the bundles' default, #401), `2` with a reverse proxy in front of that ([deployment.md](deployment.md#putting-it-behind-tls-245)). Makes per-IP rate limiting measure the caller rather than the proxy. Leave unset unless only the proxy can reach this process — `X-Forwarded-For` is caller-supplied. |
@@ -153,6 +158,7 @@ scrape_configs:
 | `FINVAULT_MERCHANT_NAME` / `FINVAULT_MERCHANT_IBAN` | no | Hosted: the payee a top-up's EPC QR code names (#436) — copy them from FinVault's merchant account (`NEXUSINFRA_MERCHANT_EMAIL` there). Both public on purpose: the QR prints them. Without both, a top-up has no QR. |
 | `MAX_UPLOAD_BYTES` | no | Largest file upload through the panel, default `64mb`. The only limit: the dashboard's nginx sets none of its own (#389). Set the same value on the node agent. |
 | `FLEET_RUNNER_URL` | no | NexusFleet's runner, e.g. `http://nexusfleet-runner:9500` (the bundles' `fleet` profile, #522). Set, the New node form can install a machine over SSH ([Adding a machine](#installing-it-from-the-panel-with-nexusfleet)); unset, it only registers a record. Only `http(s)://`. |
+| `MAX_ARCHIVE_BYTES` | no | Largest folder upload (a site's files, sent as one tar), in bytes; default 256 MB. Streamed, not held in memory. Set the same value on the node agent, which enforces it again. |
 | `SMTP_URL` | no | Turns on **email notifications** (#236), e.g. `smtps://user:pass@smtp.example.com:465` or `smtp://user:pass@mail.local:587` (STARTTLS when offered). Unset means webhooks only, and the panel says so. |
 | `SMTP_FROM` | no | The sender, e.g. `NexusInfra <panel@example.com>`. |
 | `PANEL_URL` | no | The panel's public address, e.g. `https://panel.example.com`. With `SMTP_URL`, turns on **password reset by email** (#344); the mailed link is built from this, never from the request. |
@@ -197,6 +203,7 @@ Volume: `/data` — its SSH key, made at its first start. Keep it: a new key mea
 | `BACKUP_S3_PATH_STYLE` | no | `false` for virtual-hosted addressing (`bucket.endpoint`). Default is path-style, which self-hosted stores expect. |
 | `DISK_PATH` | no | **Rarely needed.** Which filesystem to report disk usage for (#276). The agent works this out by itself: it asks Docker for its data root and measures that when it is readable, and otherwise measures its own root — which under overlay2 already reports the filesystem the Docker data sits on, because that is where the container's writable layer lives. Set this only when the disk you care about is somewhere else, e.g. volumes on a second drive mounted into the agent. A node that cannot measure at all reports nothing rather than zero. |
 | `MAX_DOWNLOAD_BYTES` | no | Largest file one SFTP download may read, in bytes (#235); default 256 MB. The file is held in memory while it is sent. |
+| `MAX_ARCHIVE_BYTES` · `MAX_ARCHIVE_ENTRIES` | no | Largest folder upload, in bytes of tar (default 256 MB), and most files and folders in one (default 10 000). Streamed through to Docker, never held whole. |
 | `IMPORT_ROOT` | no | Enables importing existing server directories (#268). A path a person may point a new server at, so it runs against files already on this host. **Unset means the feature is off, which is the default.** Only a platform administrator may use it, and the agent refuses anything that does not resolve inside this root. Mount the same path into the agent container so it can see it. |
 | `DATABASE_EXPOSE_ADDRESS` | no | Lets a platform administrator also expose a managed database on a port of **this one address** (#490), for a desktop tool — set the node's LAN address. Unset means none is exposed, which is the default: a database is reachable only from its own server, by name, on a network the two share. `0.0.0.0` and `::` are refused (every interface). The port comes from 30000–39999; a router forwarding it would make the database public. |
 | `PROXY_HTTP_PORT` · `PROXY_HTTPS_PORT` | no | The host ports this node's reverse proxy (Traefik, run by the agent once an administrator makes the node an entry node in its Settings) takes web traffic on; default `80` and `443`. Set others to run it beside a proxy the machine already has. A port something else holds is reported to the panel. |
@@ -433,6 +440,6 @@ gateway — see [Before exposing any of this](#before-exposing-any-of-this).
 - Terminate TLS in front of the dashboard and the gateway. Nothing here does it for you.
 - Replace the RabbitMQ credentials; do not leave `guest/guest` reachable.
 - Keep the node agent's port off any public interface.
-- Generate real values for `JWT_SECRET` and `INTERNAL_API_TOKEN`. `openssl rand -hex 32` twice.
+- Generate real values for `JWT_SECRET`, `INTERNAL_API_TOKEN` and (community) `SECRETS_KEY`. `openssl rand -hex 32` for each.
 
 The full model, including what is deliberately not protected yet, is in [security.md](security.md).

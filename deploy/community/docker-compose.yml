@@ -125,6 +125,9 @@ services:
       - DATABASE_URL=${ORCHESTRATOR_DATABASE_URL:-file:/data/orchestrator.db}
       - JWT_SECRET=${JWT_SECRET:?set a strong random value in .env}
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?set a strong random value in .env}
+      # Encrypts stored registry logins. Empty: private registries are off (System page says so).
+      - SECRETS_KEY=${SECRETS_KEY:-}
+      - SECRETS_KEY_PREVIOUS=${SECRETS_KEY_PREVIOUS:-}
       - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@local}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?set a real password in .env}
       - NODE_AGENT_URL=http://node-agent:9100
@@ -144,6 +147,7 @@ services:
       - TRUST_PROXY=${TRUST_PROXY:-1}
       # true = every account must enrol a second factor (#229).
       - REQUIRE_TOTP=${REQUIRE_TOTP:-false}
+      - TOTP_REMEMBER_DAYS=${TOTP_REMEMBER_DAYS:-}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
       # NexusFleet's runner (#522): http://nexusfleet-runner:9500 with the fleet
       # profile on. Unset, New node only registers a record.

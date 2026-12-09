@@ -6,6 +6,7 @@ import { isHosted } from 'shared';
 import { eventsFor, isPrivateAddress, parseChannelInput } from './notify.js';
 import type { Notifier } from './notifier.js';
 import type { NotificationChannelRecord, Repository } from './types.js';
+import { canOnPlatform } from './platform.js';
 
 // An account's notification channels (#236) — under /me, so a channel is always
 // the caller's own and no route takes a user id from the request.
@@ -43,7 +44,7 @@ export function createNotificationRouter(deps: {
 
   router.get('/me/notifications', async (req: Request, res: Response) => {
     const principal = principalOf(req);
-    const admin = principal.platformRole === 'admin' || principal.platformRole === 'owner';
+    const admin = canOnPlatform(principal.platformRole, 'notify.nodeEvents');
     const channels = await repo.listNotificationChannels([principal.id]);
     return res.json({
       channels: channels.map(publicChannel),
@@ -65,8 +66,8 @@ export function createNotificationRouter(deps: {
       return res.status(400).json({ error: 'email is not configured on this installation — ask an administrator to set SMTP_URL' });
     }
 
-    const admin = principal.platformRole === 'admin' || principal.platformRole === 'owner';
-    if (channel.kind === 'webhook' && !admin) {
+    const allowPrivate = canOnPlatform(principal.platformRole, 'notify.privateWebhooks');
+    if (channel.kind === 'webhook' && !allowPrivate) {
       // Refused here with a clear message; refused again at every send, where
       // the address actually connected to is the one checked (DNS rebinding).
       const host = new URL(channel.target).hostname.replace(/^\[|\]$/g, '');
@@ -82,7 +83,7 @@ export function createNotificationRouter(deps: {
     }
 
     const secret = channel.kind === 'webhook' ? randomBytes(24).toString('hex') : null;
-    const created = await repo.createNotificationChannel({ ...channel, userId: principal.id, secret, allowPrivate: channel.kind === 'webhook' && admin, enabled: true });
+    const created = await repo.createNotificationChannel({ ...channel, userId: principal.id, secret, allowPrivate: channel.kind === 'webhook' && allowPrivate, enabled: true });
     // The secret once, now: a receiver needs it to check signatures.
     return res.status(201).json({ ...publicChannel(created), ...(secret ? { secret } : {}) });
   });

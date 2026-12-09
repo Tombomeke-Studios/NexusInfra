@@ -25,6 +25,7 @@ if [ ! -f "$SECRETS" ]; then
   {
     echo "JWT_SECRET=${JWT_SECRET:-$(secret)}"
     echo "INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-$(secret)}"
+    echo "SECRETS_KEY=${SECRETS_KEY:-$(secret)}"
     echo "ADMIN_EMAIL=${ADMIN_EMAIL:-admin@local}"
     echo "ADMIN_PASSWORD=$GEN_ADMIN_PASSWORD"
   } > "$SECRETS"
@@ -48,6 +49,12 @@ if [ ! -f "$SECRETS" ]; then
 
 BANNER
   fi
+fi
+
+# The key for stored registry logins came later than the file: an install made
+# before it gets one now, once. Nothing was sealed with a key it never had.
+if ! grep -q '^SECRETS_KEY=' "$SECRETS"; then
+  echo "SECRETS_KEY=${SECRETS_KEY:-$(secret)}" >> "$SECRETS"
 fi
 
 # Values already in the environment win, so `-e ADMIN_PASSWORD=...` keeps
@@ -75,6 +82,8 @@ fi
   echo "RABBITMQ_URL=$RABBITMQ_URL"
   echo "JWT_SECRET=$JWT_SECRET"
   echo "INTERNAL_API_TOKEN=$INTERNAL_API_TOKEN"
+  echo "SECRETS_KEY=$SECRETS_KEY"
+  echo "SECRETS_KEY_PREVIOUS=${SECRETS_KEY_PREVIOUS:-}"
   echo "ADMIN_EMAIL=$ADMIN_EMAIL"
   echo "ADMIN_PASSWORD=$ADMIN_PASSWORD"
   echo "DATABASE_URL=file:$DATA_DIR/orchestrator.db"

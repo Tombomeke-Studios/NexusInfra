@@ -9,12 +9,13 @@ import { EditionProvider } from '../edition';
 
 // The login flow is driven against a mocked fetch: submitting stores the token
 // and navigates into the app; a failed login surfaces the error.
-function renderLogin(mode: 'sign-in' | 'register' = 'sign-in') {
+function renderLogin(mode: 'sign-in' | 'register' = 'sign-in', at = '/login') {
   return render(
-    <MemoryRouter initialEntries={['/login']}>
+    <MemoryRouter initialEntries={[at]}>
       <Routes>
         <Route path="/login" element={<Login mode={mode} />} />
         <Route path="/" element={<div>Overview page</div>} />
+        <Route path="/proxy" element={<div>Proxy page</div>} />
       </Routes>
     </MemoryRouter>
   );
@@ -44,6 +45,74 @@ describe('Login', () => {
 
     expect(await screen.findByText('Overview page')).toBeInTheDocument();
     expect(getToken()).toBe('tok-xyz');
+  });
+
+  it('says an expired session is why, and goes back to where it was', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin('sign-in', '/login?expired=1&next=%2Fproxy');
+    expect(screen.getByRole('status')).toHaveTextContent('Your session has expired');
+
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('Proxy page')).toBeInTheDocument();
+  });
+
+  it('never returns to an address off the panel', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin('sign-in', '/login?next=%2F%2Fevil.example');
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('Overview page')).toBeInTheDocument();
+  });
+
+  it('asks for a 7-day session only when "Keep me signed in" is ticked', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin();
+    await fillCredentials();
+    const box = screen.getByRole('checkbox', { name: 'Keep me signed in for 7 days' });
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await screen.findByText('Overview page');
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ keepSignedIn: true });
+  });
+
+  it('offers to remember the device with the code, for as many days as the panel allows', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        json: async () => ({ error: 'a two-factor code is required', totpRequired: true, rememberDays: 5 }),
+      } as Response)
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ token: 'tok-xyz' }) } as Response);
+    renderLogin();
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await userEvent.type(await screen.findByLabelText('Two-factor code'), '123456');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Remember this device for 5 days' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await screen.findByText('Overview page');
+    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({ code: '123456', rememberDevice: true });
+  });
+
+  it('does not offer it where the panel turned it off', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      json: async () => ({ error: 'a two-factor code is required', totpRequired: true, rememberDays: 0 }),
+    } as Response);
+    renderLogin();
+    await fillCredentials();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await screen.findByLabelText('Two-factor code');
+    expect(screen.queryByRole('checkbox', { name: /remember this device/i })).not.toBeInTheDocument();
   });
 
   it('signs in with the email the user typed', async () => {

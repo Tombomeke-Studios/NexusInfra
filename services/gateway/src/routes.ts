@@ -34,11 +34,14 @@ export function defaultRoutes(orchestrator: string): RouteRule[] {
     { prefix: '/agent-link', target: orchestrator, public: true },
     { prefix: '/me', target: orchestrator },
     { prefix: '/users', target: orchestrator },
+    { prefix: '/roles', target: orchestrator },
     { prefix: '/teams', target: orchestrator },
     { prefix: '/deployments', target: orchestrator },
     { prefix: '/nodes', target: orchestrator },
     // The cluster's reverse proxy at a glance (administrators; the orchestrator decides).
     { prefix: '/proxy', target: orchestrator },
+    // Private registry logins (administrators; the orchestrator decides).
+    { prefix: '/registries', target: orchestrator },
     { prefix: '/monitoring', target: orchestrator },
     { prefix: '/billing', target: orchestrator },
   ];
@@ -58,4 +61,15 @@ export function matchRoute(path: string, routes: RouteRule[]): MatchedRoute | nu
     }
   }
   return best ? { target: best.target, public: best.public === true, prefix: best.prefix } : null;
+}
+
+/**
+ * Requests whose body is passed on as it arrives instead of read first. The
+ * gateway otherwise reads a body whole (10 MB at most); a folder upload is a
+ * tar of up to 256 MB, which the orchestrator and the agent stream and cap.
+ */
+const STREAMED_BODIES = [/^\/deployments\/[^/]+\/files\/archive$/];
+
+export function streamsRequestBody(path: string): boolean {
+  return STREAMED_BODIES.some((re) => re.test(path));
 }

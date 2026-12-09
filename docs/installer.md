@@ -27,7 +27,8 @@ In order:
 3. **Collects the administrator email and password.** The password is read without echoing. Leave it
    blank and one is generated and shown to you once.
 4. **Generates the secrets.** `JWT_SECRET` and `INTERNAL_API_TOKEN` become 32 random bytes each from
-   `openssl rand` (or the platform's cryptographic RNG on Windows). These are never defaulted: the
+   `openssl rand` (or the platform's cryptographic RNG on Windows); so does `SECRETS_KEY` in the
+   community edition, which encrypts the private registry logins the panel stores. These are never defaulted: the
    first mints login tokens for any account, the second reaches an API that can start containers, so
    a shipped default would be a shipped backdoor. The broker gets a user of its own too
    (`RABBITMQ_USER=nexusinfra`, a random `RABBITMQ_PASS`, #410): RabbitMQ refuses `guest` from any

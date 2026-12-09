@@ -13,11 +13,14 @@ import bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
 import { isHosted, type Edition } from 'shared';
 import type { CreateUserInput, Repository, UserRecord } from './types.js';
+import { activeRoleTable } from './platform.js';
 
-/** Panel-wide standing, distinct from the per-server role a user holds (#175). */
-export type PlatformRole = 'owner' | 'admin' | 'user';
-
-export const PLATFORM_ROLES: readonly PlatformRole[] = ['owner', 'admin', 'user'];
+/**
+ * Panel-wide standing, distinct from the per-server role a user holds (#175):
+ * the slug of a platform role — a built-in (`BUILT_IN_ROLES` in platform.ts)
+ * or one an administrator made. What it may do is in the role table.
+ */
+export type PlatformRole = string;
 
 /**
  * Marks an account that exists to own things but cannot sign in. It is not a
@@ -59,6 +62,15 @@ export function passwordProblem(password: unknown): string | null {
   return null;
 }
 
+/** Why a display name is unacceptable, or null. Shown beside every account, so plain text. */
+export function displayNameProblem(name: unknown): string | null {
+  if (typeof name !== 'string' || !name.trim()) return 'a name is required';
+  if (name.trim().length > 64) return 'a name is at most 64 characters';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(name)) return 'a name cannot contain control characters';
+  return null;
+}
+
 /**
  * Whether anyone may create their own account.
  *
@@ -70,8 +82,9 @@ export function canSelfRegister(edition?: Edition): boolean {
   return isHosted(edition);
 }
 
+/** Whether `value` names a role that exists now (the process's role table). */
 export function isPlatformRole(value: unknown): value is PlatformRole {
-  return typeof value === 'string' && (PLATFORM_ROLES as readonly string[]).includes(value);
+  return typeof value === 'string' && activeRoleTable().has(value);
 }
 
 /** What a user looks like over the wire — never includes the password hash. */
@@ -85,6 +98,8 @@ export interface PublicUser {
   twoFactorEnabled: boolean;
   /** Whether the address has been shown to reach its owner (#367). */
   emailVerified: boolean;
+  /** Whether an administrator has locked the account out. */
+  disabled: boolean;
 }
 
 export function toPublicUser(user: UserRecord): PublicUser {
@@ -92,12 +107,14 @@ export function toPublicUser(user: UserRecord): PublicUser {
     id: user.id,
     email: user.email,
     displayName: user.displayName,
-    platformRole: isPlatformRole(user.platformRole) ? user.platformRole : 'user',
+    // As stored: a role that no longer exists holds nothing, and says so.
+    platformRole: user.platformRole,
     createdAt: user.createdAt,
     // An allowlist, deliberately: totpSecret and passwordHash are on the record
     // this is built from, and both are credentials.
     twoFactorEnabled: Boolean(user.totpEnabledAt),
     emailVerified: Boolean(user.emailVerifiedAt),
+    disabled: Boolean(user.disabledAt),
   };
 }
 
@@ -116,6 +133,7 @@ export interface RegisterInput {
   email: string;
   password: string;
   displayName?: string;
+  /** The role to give; the default role (`defaultRole` in the role table) when absent. */
   platformRole?: PlatformRole;
   /**
    * The creator vouches for the address (#367): an administrator making an
@@ -165,7 +183,8 @@ export function createUserService(deps: { repo: Repository }): UserService {
       email,
       displayName: input.displayName?.trim() || email.split('@')[0],
       passwordHash: await hashPassword(input.password),
-      platformRole: input.platformRole ?? 'user',
+      // None named (a self sign-up, or an administrator who left it): the role every new account gets.
+      platformRole: input.platformRole ?? activeRoleTable().defaultRole,
       emailVerifiedAt: input.verified ? new Date().toISOString() : null,
     } satisfies CreateUserInput);
 

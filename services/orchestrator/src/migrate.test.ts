@@ -67,6 +67,25 @@ describe('moving a server between nodes (#234)', () => {
     expect(log.some((l) => l.includes('node-a') && (l.startsWith('purge') || l.startsWith('rm-')))).toBe(false);
   });
 
+  it('pulls a private image on the target with its login before copying, and stops when it cannot', async () => {
+    await repo.updateDeploymentConfig(id, { registryCredentialId: 'c1' });
+    deps.ensureImage = async (t) => {
+      log.push(`pull ${t.image} @${t.agentUrl} with ${t.registryCredentialId}`);
+      return { pulled: true, digest: null };
+    };
+    await move();
+    expect(log[0]).toBe('pull itzg/minecraft-server @http://node-b with c1');
+
+    log = [];
+    await repo.updateDeploymentStatus(id, { status: 'stopped' });
+    deps.ensureImage = async () => {
+      throw new Error('the login was refused');
+    };
+    await move('node-a');
+    expect(log).toEqual([]);
+    expect((await repo.getDeployment(id))?.nodeId).toBe('node-b');
+  });
+
   it('records what the source clean-up could not remove, without undoing the move', async () => {
     transport.purge = async () => {
       throw new Error('node-a went away');
@@ -113,6 +132,21 @@ describe('moving a server between nodes (#234)', () => {
   it('refuses while the source node is offline — the data cannot be read from it', async () => {
     await repo.upsertNode({ id: 'node-a', lastHeartbeat: new Date(Date.now() - 60_000).toISOString() });
     expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/node-a is offline/) });
+  });
+
+  it('refuses a target whose range leaves the ports out, unless an administrator continues — and logs it (#520)', async () => {
+    await repo.updateDeploymentConfig(id, { ports: { '25565': '25565' } });
+    await repo.replacePortAllocations(id, 'node-a', [25565]);
+    await repo.registerNode({ id: 'node-b', portRange: { start: 8000, end: 8050 } });
+
+    expect(await planMigration(deps, id, 'node-b')).toMatchObject({ ok: false, status: 409, code: 'port_outside_range', ports: [25565] });
+
+    const plan = await planMigration(deps, id, 'node-b', Date.now(), { allowOutsideRange: true, allowedBy: 'liam' });
+    if (!plan.ok) throw new Error(plan.error);
+    await plan.run();
+    expect((await repo.listPortAllocations({ deploymentId: id })).map((a) => [a.nodeId, a.port])).toEqual([['node-b', 25565]]);
+    const events = (await repo.getDeployment(id))!.events;
+    expect(events.find((e) => e.event === 'ports-outside-range')?.message).toBe("port 25565 is outside node-b's port range 8000–8050, allowed by liam");
   });
 
   it("refuses a target where another server holds the server's ports, and claims them on a move (#233)", async () => {

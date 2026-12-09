@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { principalOf, requirePlatformAdmin } from './auth.js';
+import { principalOf, requirePlatformPermission } from './auth.js';
 import { bridgeFetch } from './bridge.js';
 import { usageFor, type EntitlementUsage } from './entitlements.js';
 import type { Repository } from './types.js';
@@ -142,14 +142,14 @@ export function createBillingPlansRouter({ repo, testTools = false }: BillingPla
 
   // ── The provider, about everyone ─────────────────────────────────────────
 
-  router.get('/billing/admin/plans', requirePlatformAdmin, (_req, res) => relay(res, '/plans'));
-  router.post('/billing/admin/plans', requirePlatformAdmin, (req, res) => relay(res, '/plans', json('POST', req.body)));
-  router.put('/billing/admin/plans/:id', requirePlatformAdmin, (req, res) => relay(res, `/plans/${encodeURIComponent(req.params.id)}`, json('PUT', req.body)));
+  router.get('/billing/admin/plans', requirePlatformPermission('billing.admin'), (_req, res) => relay(res, '/plans'));
+  router.post('/billing/admin/plans', requirePlatformPermission('billing.admin'), (req, res) => relay(res, '/plans', json('POST', req.body)));
+  router.put('/billing/admin/plans/:id', requirePlatformPermission('billing.admin'), (req, res) => relay(res, `/plans/${encodeURIComponent(req.params.id)}`, json('PUT', req.body)));
 
   // Every account in the panel, with what billing knows about it. Built from
   // the panel's accounts rather than the bridge's list, so a customer who has
   // registered and done nothing yet is still on the page.
-  router.get('/billing/admin/accounts', requirePlatformAdmin, async (_req: Request, res: Response) => {
+  router.get('/billing/admin/accounts', requirePlatformPermission('billing.admin'), async (_req: Request, res: Response) => {
     let known: BridgeAccount[];
     let plans: Plan[];
     try {
@@ -191,7 +191,7 @@ export function createBillingPlansRouter({ repo, testTools = false }: BillingPla
   // An administrator moving an account is not held to what the account's
   // servers fit: it is the provider's call, and the new plan's ceilings apply to
   // whatever the account does next. The plan still has to be on offer.
-  router.put('/billing/admin/accounts/:userId/plan', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.put('/billing/admin/accounts/:userId/plan', requirePlatformPermission('billing.admin'), async (req: Request, res: Response) => {
     const user = await repo.getUser(req.params.userId);
     if (!user) return res.status(404).json({ error: 'no such account' });
     const planId = (req.body ?? {}).planId;
@@ -201,7 +201,7 @@ export function createBillingPlansRouter({ repo, testTools = false }: BillingPla
 
   // Credit added or removed by hand. `by` is the administrator doing it, taken
   // from the session — it is written into the customer's payment history.
-  router.post('/billing/admin/accounts/:userId/credit', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/billing/admin/accounts/:userId/credit', requirePlatformPermission('billing.admin'), async (req: Request, res: Response) => {
     const user = await repo.getUser(req.params.userId);
     if (!user) return res.status(404).json({ error: 'no such account' });
     const admin = await repo.getUser(principalOf(req).id);
@@ -213,9 +213,9 @@ export function createBillingPlansRouter({ repo, testTools = false }: BillingPla
   // registered unless switched on: move billing time forward, and give one
   // account its own free hours and hourly rate. See billing-bridge/src/testTools.ts.
   if (testTools) {
-    router.get('/billing/admin/test/clock', requirePlatformAdmin, (_req, res) => relay(res, '/test/clock'));
-    router.post('/billing/admin/test/clock', requirePlatformAdmin, (req, res) => relay(res, '/test/clock', json('POST', { hours: (req.body ?? {}).hours })));
-    router.post('/billing/admin/test/accounts/:userId/plan', requirePlatformAdmin, async (req: Request, res: Response) => {
+    router.get('/billing/admin/test/clock', requirePlatformPermission('billing.admin'), (_req, res) => relay(res, '/test/clock'));
+    router.post('/billing/admin/test/clock', requirePlatformPermission('billing.admin'), (req, res) => relay(res, '/test/clock', json('POST', { hours: (req.body ?? {}).hours })));
+    router.post('/billing/admin/test/accounts/:userId/plan', requirePlatformPermission('billing.admin'), async (req: Request, res: Response) => {
       const user = await repo.getUser(req.params.userId);
       if (!user) return res.status(404).json({ error: 'no such account' });
       const { pricePerHour, freeHoursPerMonth } = (req.body ?? {}) as { pricePerHour?: unknown; freeHoursPerMonth?: unknown };

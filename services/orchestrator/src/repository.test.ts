@@ -13,6 +13,27 @@ describe('InMemoryRepository', () => {
     repo = new InMemoryRepository();
   });
 
+  it('keeps a stored login, moves updatedAt for changes but not for a test result', async () => {
+    const row = await repo.createCredential({ id: 'c1', label: 'GHCR', kinds: ['registry'], host: 'ghcr.io', username: 'bot', secret: 'sealed-fake', createdBy: 'u1' });
+    const tested = await repo.updateCredential('c1', { lastTest: { at: '2026-12-08T10:00:00.000Z', result: 'ok', message: null } });
+    expect(tested).toMatchObject({ lastTestResult: 'ok', lastTestedAt: '2026-12-08T10:00:00.000Z', updatedAt: row.updatedAt });
+    const changed = await repo.updateCredential('c1', { username: 'robot', updatedBy: 'u2' });
+    expect(changed).toMatchObject({ username: 'robot', updatedBy: 'u2', label: 'GHCR' });
+    await repo.touchCredential('c1', '2026-12-08T11:00:00.000Z');
+    expect((await repo.getCredential('c1'))?.lastUsedAt).toBe('2026-12-08T11:00:00.000Z');
+    await repo.deleteCredential('c1');
+    expect(await repo.listCredentials()).toEqual([]);
+  });
+
+  it('detaches a removed login from the servers that pulled with it', async () => {
+    await repo.createCredential({ id: 'c2', label: 'LAN', kinds: ['registry'], host: 'registry.lan', username: 'u', secret: 's', createdBy: 'u1' });
+    const config = await repo.createServerConfig({ userId: 'u1', name: 'app', dockerImage: 'registry.lan/app', registryCredentialId: 'c2' });
+    const d = await repo.createDeployment(config.id, null);
+    expect(await repo.listServersUsingCredential('c2')).toEqual([{ deploymentId: d.id, name: 'app' }]);
+    expect(await repo.deleteCredential('c2')).toEqual([d.id]);
+    expect((await repo.getDeployment(d.id))?.registryCredentialId).toBeNull();
+  });
+
   it('upserts a node, preserving prior fields when omitted', async () => {
     await repo.upsertNode({
       id: 'node-1',
@@ -271,5 +292,44 @@ describe('InMemoryRepository', () => {
 
     await repo.deleteSchedule(s.id);
     expect(await repo.getSchedule(s.id)).toBeNull();
+  });
+
+  it('starts with the four built-in roles, as their migration seeds them', async () => {
+    const roles = await repo.listPlatformRoles();
+    expect(roles.map((r) => [r.slug, r.name])).toEqual([['owner', 'Owner'], ['admin', 'Admin'], ['observer', 'Observer'], ['user', 'User']]);
+    expect(roles.find((r) => r.slug === 'user')?.permissions).toEqual(['servers.create']);
+  });
+
+  it('creates, edits and deletes a platform role, moving its accounts to the replacement', async () => {
+    await repo.createPlatformRole({ slug: 'support', name: 'Support', permissions: ['accounts.view'] });
+    await expect(repo.createPlatformRole({ slug: 'support', name: 'Again', permissions: [] })).rejects.toThrow();
+    expect(await repo.updatePlatformRole('support', { permissions: ['accounts.view', 'accounts.manage'] })).toMatchObject({ name: 'Support', permissions: ['accounts.view', 'accounts.manage'] });
+    expect(await repo.updatePlatformRole('nope', { name: 'x' })).toBeNull();
+
+    await repo.createUser({ id: 'u1', email: 'a@example.com', displayName: 'a', passwordHash: '!', platformRole: 'support' });
+    await repo.createUser({ id: 'u2', email: 'b@example.com', displayName: 'b', passwordHash: '!', platformRole: 'user' });
+    expect(await repo.deletePlatformRole('support', 'observer')).toEqual({ accountIds: ['u1'] });
+    expect((await repo.getUser('u1'))?.platformRole).toBe('observer');
+    expect((await repo.getUser('u2'))?.platformRole).toBe('user');
+    expect((await repo.listPlatformRoles()).map((r) => r.slug)).not.toContain('support');
+    expect(await repo.deletePlatformRole('support', 'user')).toBeNull();
+  });
+
+  it('keeps exactly one default role for new accounts, seeded as user, and never deletes it', async () => {
+    const defaults = async () => (await repo.listPlatformRoles()).filter((r) => r.isDefault).map((r) => r.slug);
+    expect(await defaults()).toEqual(['user']);
+    await repo.createPlatformRole({ slug: 'member', name: 'Member', permissions: [] });
+    await repo.createPlatformRole({ slug: 'guest', name: 'Guest', permissions: [] });
+    await Promise.all([repo.setDefaultPlatformRole('member'), repo.setDefaultPlatformRole('guest')]);
+    expect(await defaults()).toHaveLength(1);
+    expect(await repo.setDefaultPlatformRole('member')).toBe(true);
+    expect(await repo.setDefaultPlatformRole('nope')).toBe(false);
+    expect(await defaults()).toEqual(['member']);
+    expect((await repo.updatePlatformRole('member', { name: 'Members' }))?.isDefault).toBe(true);
+
+    await repo.createUser({ id: 'u1', email: 'a@example.com', displayName: 'a', passwordHash: '!', platformRole: 'member' });
+    expect(await repo.deletePlatformRole('member', 'user')).toBe('is-default');
+    expect((await repo.getUser('u1'))?.platformRole).toBe('member');
+    expect(await repo.deletePlatformRole('guest', 'user')).toEqual({ accountIds: [] });
   });
 });

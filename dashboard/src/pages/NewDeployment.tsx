@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useOutsideRangeOverride } from '../components/PortRangeOverride';
 import { useNavigate } from 'react-router-dom';
 import {
   addServerRoute,
@@ -18,6 +19,8 @@ import {
   type EggVariable,
 } from '../api';
 import { IconPlus } from '../components/Icons';
+import { EnvEditor } from '../components/EnvEditor';
+import { envRowProblems, rowsToEnv, type EnvRow } from '../envFile';
 import { useProxyAdmin } from '../components/ProxyCards';
 import { normalizeDomain, syncProblem } from '../proxyView';
 import { useToast } from '../components/Toast';
@@ -32,8 +35,12 @@ import { BILLING_INCLUDED } from '../buildEdition';
 import { useEdition } from '../edition';
 import { WizardFrame } from '../components/wizard/WizardFrame';
 import { ImagePicker } from '../components/wizard/ImagePicker';
+import { RegistryLoginSelect, useRegistryLogins } from '../components/RegistryLoginSelect';
+import { DOCKER_HUB, loginsFor, registryHostOf } from '../registryLogins';
 import { AppLogo } from '../components/wizard/AppLogo';
 import { HardwarePreview } from '../components/wizard/HardwarePreview';
+import { SiteFilesField } from '../components/SiteUpload';
+import { phpPlaceholder, setPendingUpload, siteSummary, type SiteFiles } from '../siteUpload';
 import {
   formatCores,
   formatMemory,
@@ -113,6 +120,10 @@ export function NewDeployment() {
   const [siteId, setSiteId] = useState('php-site');
   const [pickedAppId, setPickedAppId] = useState<string | null>(null);
   const [customImage, setCustomImage] = useState('');
+  // The private registry login an image from "Add another image" is pulled with.
+  const [customLoginId, setCustomLoginId] = useState<string | null>(null);
+  // The registry logins this account may attach (null: none, or not allowed); offered for an image typed in the search too.
+  const registryLogins = useRegistryLogins();
   // An image found on Docker Hub: its name and, once asked, the tags to offer
   // (null while asking; empty when Docker Hub did not answer, so it is typed).
   const [hubImage, setHubImage] = useState<{ name: string; tags: string[] | null } | null>(null);
@@ -126,6 +137,10 @@ export function NewDeployment() {
   // The tag chosen per app, so switching back and forth keeps a choice.
   const [tags, setTags] = useState<Record<string, string>>({});
   const [withDatabase, setWithDatabase] = useState(false);
+  // The site's own files, sent once the new server runs (siteUpload.ts). The web
+  // root is emptied first unless unticked: a fresh one holds only the image's sample page.
+  const [siteFiles, setSiteFiles] = useState<SiteFiles | null>(null);
+  const [clearWebRoot, setClearWebRoot] = useState(true);
   const [engine, setEngine] = useState<DatabaseEngine>('mariadb');
   const [hostPort, setHostPort] = useState('auto');
   // With a proxy running, a website or app is reached by a domain and publishes
@@ -144,7 +159,7 @@ export function NewDeployment() {
 
   // ── Any image ──
   const [ports, setPorts] = useState<Row[]>([{ key: '', value: '' }]);
-  const [env, setEnv] = useState<Row[]>([{ key: '', value: '' }]);
+  const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   // Directories an application keeps across restarts (#324). An egg knows its
   // own; an arbitrary image does not, unless it declares a VOLUME.
   const [persist, setPersist] = useState('');
@@ -175,6 +190,7 @@ export function NewDeployment() {
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const { toast } = useToast();
+  const outsideRange = useOutsideRangeOverride();
 
   useEffect(() => {
     listNodes()
@@ -230,7 +246,7 @@ export function NewDeployment() {
     setRamMb(p.ramMb);
   };
 
-  const submit = async () => {
+  const submit = async (allowPortsOutsideRange = false): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
@@ -258,12 +274,21 @@ export function NewDeployment() {
           ...(usesDatabase ? { database: { engine: chosenEngine } } : {}),
         };
       } else {
-        source = { name, dockerImage: customImage, ports: rowsToRecord(ports), env: rowsToRecord(env), type: 'app', persistPaths: parsePathList(persist) };
+        source = {
+          name,
+          dockerImage: customImage,
+          ports: rowsToRecord(ports),
+          ...rowsToEnv(envRows),
+          type: 'app',
+          persistPaths: parsePathList(persist),
+          ...(customLoginId && !hubImage ? { registryCredentialId: customLoginId } : {}),
+        };
       }
       const created = await createDeployment({
         ...source,
         // 'auto' means "you pick"; anything else is a deliberate pin the API honours (#254).
         nodeId: placement === 'auto' ? undefined : placement,
+        ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}),
         autoRestart: restart !== 'no',
         resourceLimits: {
           // Send whichever unit was chosen; the absolute one wins server-side, so
@@ -280,8 +305,15 @@ export function NewDeployment() {
         // The server exists by now, so a domain that fails is said and finished
         // on its own page; creating again would make a second server.
         try {
-          const r = await addServerRoute(created.id, { domain, containerPort: domainPort, lanOnly });
-          const problem = syncProblem(r.sync);
+          // A Minecraft server on the game router's port; a website on :80 HTTP and :443 HTTPS.
+          const entries = minecraft
+            ? [{ entryPort: 25565, protocol: 'minecraft' as const }]
+            : [
+                { entryPort: 80, protocol: 'http' as const },
+                { entryPort: 443, protocol: 'https' as const },
+              ];
+          let problem: string | null = null;
+          for (const e of entries) problem = syncProblem((await addServerRoute(created.id, { domain, containerPort: domainPort, lanOnly, ...e })).sync) ?? problem;
           if (problem) toast(problem, 'error', 'Domains');
         } catch (err) {
           toast(`${name} was made, but not its domain: ${err instanceof Error ? err.message : 'unknown error'}. Add one on its Settings tab, to port ${domainPort}.`, 'error', 'Domains');
@@ -289,10 +321,22 @@ export function NewDeployment() {
           return;
         }
       }
+      // Files go up once it runs, from its own page. An empty PHP site gets a page
+      // saying where its files go, rather than a 403.
+      const webRoot = entry?.webRoot?.path;
+      const upload = webRoot && siteFiles ? { site: siteFiles, webRoot, clear: clearWebRoot } : webRoot && entry?.id === 'php-site' ? { site: phpPlaceholder(webRoot), webRoot, clear: false } : null;
       toast(`Deploying ${name}`, 'success');
+      if (upload) {
+        setPendingUpload(created.id, upload);
+        navigate(`/servers/${created.id}`);
+        return;
+      }
       navigate('/servers');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create deployment');
+      // A port outside the node's range: an administrator may continue anyway (#520).
+      const answer = await outsideRange(err);
+      if (answer.retry) return submit(true);
+      setError(answer.message ?? 'Failed to create deployment');
     } finally {
       setBusy(false);
     }
@@ -308,12 +352,15 @@ export function NewDeployment() {
     }
     if (s === 2) {
       if (!name.trim()) return 'Give it a name.';
+      if (customImageChosen && Object.keys(envRowProblems(envRows)).length > 0) return 'Fix the environment variables marked in red.';
       if (byDomain) {
         const wanted = normalizeDomain(domain);
         if (!wanted) return 'Give it a domain, or choose a port instead.';
         if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(wanted)) return 'A domain looks like shop.example.com.';
-        const taken = proxy!.routes.find((r) => r.domain === wanted);
-        if (taken) return `${wanted} already goes to ${taken.serverName ?? 'another server'}.`;
+        // The ports it would take: :25565 for Minecraft, :80 and :443 for a website.
+        const ports = minecraft ? [25565] : [80, 443];
+        const taken = proxy!.routes.find((r) => r.domain === wanted && ports.includes(r.entryPort));
+        if (taken) return `${wanted} already goes to ${taken.serverName ?? 'another server'} on :${taken.entryPort}.`;
       } else if (entry) {
         const problem = hostPortProblem(hostPort);
         if (problem) return problem;
@@ -419,9 +466,9 @@ export function NewDeployment() {
     <div className="wz-choices wz-choices--3" role="group" aria-label="Type">
       {(
         [
-          ['game', 'Game server', 'Minecraft, Valheim, Palworld and more, set up for you', GLYPHS.game],
-          ['website', 'Website', 'A static or PHP site, with a database if you want one', GLYPHS.web],
           ['app', 'Application', 'A popular app, or any Docker image', GLYPHS.app],
+          ['website', 'Website', 'A static or PHP site, with a database if you want one', GLYPHS.web],
+          ['game', 'Game server', 'Minecraft, Valheim, Palworld and more, set up for you', GLYPHS.game],
         ] as const
       ).map(([k, title, sub, glyph]) => (
         <button key={k} type="button" data-ripple aria-pressed={kind === k} className={`opt opt--card wz-choice${kind === k ? ' is-active' : ''}`} onClick={() => setKind(k)}>
@@ -464,6 +511,9 @@ export function NewDeployment() {
             );
           })()}
         </>
+      )}
+      {entry.webRoot && (
+        <SiteFilesField site={siteFiles} onChange={setSiteFiles} clear={clearWebRoot} onClearChange={setClearWebRoot} webRoot={entry.webRoot.path} />
       )}
       {entry.database && (
         <div className="wz-switchrow">
@@ -604,6 +654,14 @@ export function NewDeployment() {
             </span>
           </label>
         )}
+        {customImageChosen && !hubImage && (
+          <>
+            <RegistryLoginSelect logins={registryLogins} image={customImage} value={customLoginId} onChange={setCustomLoginId} id="wz-image-login" />
+            {registryLogins && registryHostOf(customImage) !== DOCKER_HUB && loginsFor(registryLogins, customImage).length === 0 && (
+              <span className="field__hint">A private image on {registryHostOf(customImage)}? Its login is added on the System page.</span>
+            )}
+          </>
+        )}
         {entry ? (
           <span className="field__hint">{entry.description}</span>
         ) : (
@@ -682,8 +740,14 @@ export function NewDeployment() {
           Free-form rows are for an image of your own only. */}
       {customImageChosen && (
         <details className="wz-more" open>
-          <summary>Environment and persistent directories</summary>
-          <RowEditor legend="Environment" hint="KEY : value" keyPlaceholder="KEY" valuePlaceholder="value" rows={env} onChange={setEnv} />
+          <summary>Environment variables and persistent directories</summary>
+          <div className="field">
+            <span className="field__label">
+              Environment variables
+              <InfoHint text="Passed to the container when it starts. Paste a whole .env file into a name field, or import one; values marked secret are masked in the panel." label="Environment variables help" />
+            </span>
+            <EnvEditor rows={envRows} onChange={setEnvRows} idPrefix="new-env" />
+          </div>
           <div className="field">
             <label className="field__label" htmlFor="persist-paths">
               Persistent directories
@@ -717,9 +781,11 @@ export function NewDeployment() {
         nodeName={target?.name ?? null}
         cpuTotal={capacity?.cpuCoresTotal ?? null}
         cpuCommitted={capacity?.cpuCoresCommitted ?? 0}
+        cpuReserved={capacity?.cpuCoresReserved}
         cores={requestedCores}
         ramTotalMb={capacity?.ramTotalMb ?? null}
         ramCommittedMb={capacity?.ramCommittedMb ?? 0}
+        ramReservedMb={capacity?.ramReservedMb}
         ramMb={requestedRamMb}
       />
       {overCapacity && (
@@ -895,6 +961,15 @@ export function NewDeployment() {
             <button type="button" className="link-button" onClick={() => edit(1)} aria-label="Edit database">Edit</button>
           </>
         )}
+        {entry?.webRoot && siteFiles && (
+          <>
+            <span className="k">Files</span>
+            <span>
+              <span className="mono">{siteFiles.label}</span> — {siteSummary(siteFiles)}
+            </span>
+            <button type="button" className="link-button" onClick={() => edit(1)} aria-label="Edit files">Edit</button>
+          </>
+        )}
         <span className="k">Name</span>
         <span>{name || '—'}</span>
         <button type="button" className="link-button" onClick={() => edit(2)} aria-label="Edit name">Edit</button>
@@ -948,9 +1023,12 @@ export function NewDeployment() {
                 setStepError(null);
                 setPickerOpen(false);
               }}
-              onPickImage={(image) => {
+              onPickImage={(image, loginId) => {
                 setPickedAppId(null);
                 setCustomImage(image);
+                // From the search (no login asked yet): the one login that fits this registry, if exactly one does.
+                const fitting = loginId === undefined && registryLogins ? loginsFor(registryLogins, image) : [];
+                setCustomLoginId(loginId !== undefined ? loginId : fitting.length === 1 ? fitting[0].id : null);
                 setHubImage(null);
                 setStepError(null);
                 setPickerOpen(false);

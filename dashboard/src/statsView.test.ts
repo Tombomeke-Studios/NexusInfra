@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cpuCard, memoryCard, networkCard, nodeCpuCard, nodeMemoryCard, diskCard, committedCpu, committedRam, fleetUsage, gpuCard, gpuLabel, gpuMeterText, gpuSummaryLabel, shortGpuName } from './statsView';
+import { cpuCard, memoryCard, networkCard, nodeCpuCard, nodeMemoryCard, diskCard, committedCpu, committedRam, stoppedCpu, stoppedRam, fleetUsage, gpuCard, gpuLabel, gpuMeterText, gpuSummaryLabel, shortGpuName } from './statsView';
 
 describe('server stat cards', () => {
   it('shows CPU as cores busy out of cores available, and the share of the machine', () => {
@@ -72,6 +72,14 @@ describe('node stat cards', () => {
   it('says nothing about a total the node has not reported', () => {
     expect(committedCpu({ cpuCoresCommitted: 0, cpuCoresTotal: null })).toBeNull();
     expect(committedRam({ ramCommittedMb: 0, ramTotalMb: null })).toBeNull();
+  });
+
+  it('says how much more the stopped servers would take, only when they add any', () => {
+    expect(stoppedRam({ ramCommittedMb: 2048, ramReservedMb: 2048 + 6656 })).toBe('+6.5 GB stopped');
+    expect(stoppedCpu({ cpuCoresCommitted: 1, cpuCoresReserved: 2.5 })).toBe('+1.5 cores stopped');
+    expect(stoppedCpu({ cpuCoresCommitted: 1, cpuCoresReserved: 2 })).toBe('+1 core stopped');
+    expect(stoppedRam({ ramCommittedMb: 2048, ramReservedMb: 2048 })).toBeNull();
+    expect(stoppedCpu({ cpuCoresCommitted: 1 })).toBeNull(); // an older orchestrator sends no reserved figure
   });
 
   it('adds the fleet up as one machine instead of averaging percentages', () => {
