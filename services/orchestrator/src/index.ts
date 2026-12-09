@@ -275,7 +275,7 @@ const emailVerification = createEmailVerification({ repo, panelUrl, sendMail: pa
 // Installing a node through NexusFleet's runner (#522); off unless FLEET_RUNNER_URL is set.
 const fleetRunnerBase = fleetRunnerUrl();
 const fleetRunner = fleetRunnerBase ? createFleetRunner({ baseUrl: fleetRunnerBase }) : null;
-app.use(catchAsync(createConfigRouter(undefined, { passwordResetByEmail: resetAvailable(passwordReset), sftpPort: sftpPublicPort, emailVerification: emailVerification.available, finvault: finvaultFromEnv(), billingTestTools: isHosted() && process.env.BILLING_TEST_TOOLS === 'true', fleetInstall: fleetRunner !== null })));
+app.use(catchAsync(createConfigRouter(undefined, { passwordResetByEmail: resetAvailable(passwordReset), sftpPort: sftpPublicPort, emailVerification: emailVerification.available, finvault: finvaultFromEnv(), billingTestTools: isHosted() && process.env.BILLING_TEST_TOOLS === 'true', fleetInstall: fleetRunner !== null, panelUrl })));
 app.use(catchAsync(emailVerification.publicRouter()));
 // Public, like login: somebody who forgot their password has no token.
 app.use(catchAsync(createPasswordResetRouter(passwordReset)));

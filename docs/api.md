@@ -95,7 +95,7 @@ Runtime config the dashboard reads before login to decide whether billing UI ren
 Contains no sensitive data.
 
 ```json
-{ "edition": "community", "passwordResetByEmail": false, "sftpPort": 2022, "emailVerification": false, "features": ["agent-link"], "version": "0.5.0" }
+{ "edition": "community", "passwordResetByEmail": false, "sftpPort": 2022, "emailVerification": false, "features": ["agent-link"], "panelUrl": "https://panel.example.com", "version": "0.5.0" }
 ```
 
 `features` lists what this control plane supports beyond the basics, so a client can ask instead of
@@ -107,6 +107,9 @@ guessing from a version: `agent-link` means nodes behind NAT may connect outboun
 `SMTP_URL` *and* `PANEL_URL` set; a yes/no, never the mail setup behind it.
 `sftpPort` is the port to connect to for SFTP (#235) — `SFTP_PUBLIC_PORT`, else `SFTP_PORT` — or `null`
 when SFTP is off.
+`panelUrl` is the panel's public address (`PANEL_URL`), or `null` when it is not set. It is public by nature: the
+address people type. NexusFleet, run on the control plane itself and talking to `localhost`, uses it to tell nodes
+where the broker and the agent link are.
 `version` is the release the orchestrator runs (#447) — the same as `/health` says. The panel reads it
 again when a tab comes back and every five minutes, and offers a reload when it differs from its own.
 

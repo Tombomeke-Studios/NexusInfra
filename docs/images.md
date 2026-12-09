@@ -161,7 +161,7 @@ scrape_configs:
 | `MAX_ARCHIVE_BYTES` | no | Largest folder upload (a site's files, sent as one tar), in bytes; default 256 MB. Streamed, not held in memory. Set the same value on the node agent, which enforces it again. |
 | `SMTP_URL` | no | Turns on **email notifications** (#236), e.g. `smtps://user:pass@smtp.example.com:465` or `smtp://user:pass@mail.local:587` (STARTTLS when offered). Unset means webhooks only, and the panel says so. |
 | `SMTP_FROM` | no | The sender, e.g. `NexusInfra <panel@example.com>`. |
-| `PANEL_URL` | no | The panel's public address, e.g. `https://panel.example.com`. With `SMTP_URL`, turns on **password reset by email** (#344); the mailed link is built from this, never from the request. |
+| `PANEL_URL` | no | The panel's public address, e.g. `https://panel.example.com`. With `SMTP_URL`, turns on **password reset by email** (#344); the mailed link is built from this, never from the request. `GET /config` also gives it (`panelUrl`), so NexusFleet run on this server can tell nodes the public address instead of `localhost`. |
 | `SFTP_PORT` | no | Turns on **SFTP to server files** (#235) on this port inside the container — the bundles use `2022`. Unset means off. It is raw TCP: publish the port directly, not through the dashboard's nginx or the gateway. |
 | `SFTP_PUBLIC_PORT` | no | The port people connect to, shown on the Files tab, when you publish SFTP on a different one. Defaults to `SFTP_PORT`. |
 | `SFTP_HOST_KEY_PATH` | with SFTP | Where the SFTP host key lives; generated on first start. Put it on the `/data` volume (`/data/sftp_host_ed25519_key`) — a key that changes on every upgrade makes every client warn about an attack. |
