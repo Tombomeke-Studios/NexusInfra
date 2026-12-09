@@ -18,6 +18,7 @@ event contracts, or infra topology.
 | `dashboard` | ✅ Built (MVP) | React/Vite panel: login, overview, deployment form, live server list + stop |
 | `services/billing-bridge` | ✅ Built (hosted) | Runtime tracking, credit wallet + ledger, FinVault top-up flow, plan quotas — inert in community edition (#146) |
 | `services/gateway` | ✅ Built | Single entry point: CORS, per-client rate limiting, token validation (JWT verified, API tokens passed to the orchestrator), streaming reverse proxy to the orchestrator (#20), and a WebSocket upgrade proxy for the terminal (#69). Request bodies are read whole (10 MB) except a folder upload's tar, which is piped on as it arrives (`streamsRequestBody`) |
+| `nexusfleet-runner` (NexusFleet's, optional) | 🧪 Prototype (#522) | Not part of this repo: NexusFleet's container (profile `fleet`) that installs a machine as a node over SSH. The orchestrator starts and follows its jobs (`/nodes/install`, `FLEET_RUNNER_URL`) with a short-lived API token of the administrator who asked; it never runs ssh itself |
 | Live container console | ✅ Logs + stats (SSE) + terminal (WS) | Orchestrator proxies the agent's `/logs` + `/stats` SSE and the `/terminal` WebSocket (interactive xterm.js shell, JWT-authenticated) to the dashboard (#68/#71) |
 
 ## Editions (open-core)

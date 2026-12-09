@@ -7,6 +7,9 @@ import { getEdition, getVersion, type Edition } from 'shared';
 
 export const FEATURES = ['agent-link'] as const;
 
+/** Only with FLEET_RUNNER_URL set (#522): the New node form can install a machine through NexusFleet. */
+export const FLEET_INSTALL_FEATURE = 'fleet-install';
+
 /**
  * Where a hosted customer pays a top-up (#435, #436): a link to FinVault, and the
  * payee an EPC QR names — FinVault's merchant account, the one
@@ -30,7 +33,7 @@ export function finvaultFromEnv(env: Record<string, string | undefined> = proces
 
 export function createConfigRouter(
   edition: Edition = getEdition(),
-  options: { passwordResetByEmail?: boolean; sftpPort?: number | null; emailVerification?: boolean; finvault?: FinvaultDetails | null; billingTestTools?: boolean } = {},
+  options: { passwordResetByEmail?: boolean; sftpPort?: number | null; emailVerification?: boolean; finvault?: FinvaultDetails | null; billingTestTools?: boolean; fleetInstall?: boolean } = {},
 ): Router {
   const router = Router();
   router.get('/config', (_req: Request, res: Response) => {
@@ -47,8 +50,9 @@ export function createConfigRouter(
       emailVerification: options.emailVerification === true,
       // What this control plane supports beyond the basics, so a client can ask
       // instead of guessing from a version. `agent-link` (#416): nodes behind NAT
-      // may connect outbound.
-      features: FEATURES,
+      // may connect outbound. `fleet-install` (#522): NexusFleet's runner is
+      // configured, so a node can be installed from the panel.
+      features: options.fleetInstall ? [...FEATURES, FLEET_INSTALL_FEATURE] : FEATURES,
       // Which release this server runs (#447), so a browser holding an older
       // panel can say "reload" after an update. /health says the same openly.
       version: getVersion(),

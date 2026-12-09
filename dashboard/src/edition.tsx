@@ -22,9 +22,11 @@ interface EditionState {
   billingTestTools: boolean;
   /** The release the server runs (#447), or null when it did not say. */
   serverVersion: string | null;
+  /** What the server supports beyond the basics (`/config` `features`), e.g. `fleet-install` (#522). */
+  features: string[];
 }
 
-const DEFAULT_STATE: EditionState = { edition: 'community', isHosted: false, loaded: false, passwordResetByEmail: false, sftpPort: null, emailVerification: false, finvault: null, billingTestTools: false, serverVersion: null };
+const DEFAULT_STATE: EditionState = { edition: 'community', isHosted: false, loaded: false, passwordResetByEmail: false, sftpPort: null, emailVerification: false, finvault: null, billingTestTools: false, serverVersion: null, features: [] };
 
 /** How often the server's config is read again (#447). */
 export const CONFIG_REFRESH_MS = 5 * 60_000;
@@ -54,6 +56,7 @@ export function EditionProvider({ children }: { children: ReactNode }) {
               finvault: cfg.finvault ?? null,
               billingTestTools: cfg.billingTestTools === true,
               serverVersion: typeof cfg.version === 'string' ? cfg.version : null,
+              features: Array.isArray(cfg.features) ? cfg.features.filter((f): f is string => typeof f === 'string') : [],
             });
         })
         .catch(() => {

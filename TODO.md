@@ -416,6 +416,14 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 **Last — its own branch, after everything above** (touches nearly every file; one slip breaks things)
 - [ ] Rename "servers" to "containers" across the panel — decide then whether routes (`/servers`), API paths and the *server role* vocabulary follow or only the UI copy changes
 
+### `feature/fleet-add-node` — install a node from the panel through NexusFleet (fleet-support; Tom confirmed the design, K22 in NexusFleet, on 2026-12-09)
+- [x] Runner client for NexusFleet's `nexusfleet-runner` (#522) — `orchestrator/src/fleetRunner.ts`
+- [x] Start and follow an install job: `GET /nodes/install/ssh-key`, `POST /nodes/install` (a 20-minute `write admin` token for the caller), `GET /nodes/install/:jobId` (revokes it when done); feature `fleet-install` in `/config` when `FLEET_RUNNER_URL` is set; System page row (#522) — `orchestrator/src/fleetInstall.ts`
+- [x] `nexusfleet-runner` service in profile `fleet` in both bundles (#522)
+- [x] The New node form installs through NexusFleet when the feature is on (#522) — `dashboard/src/components/FleetInstallForm.tsx`
+- [x] Document the optional NexusFleet install in "Adding a machine" (#522) — `docs/images.md`
+- [x] Guard the install routes with the platform permission `nodes.manage` (the role table replaced `requirePlatformAdmin`)
+
 ### Final Work — the MVP for the March showcase
 
 > The Final Work (EhB, 2026–2027) turns NexusInfra, FinVault and NexusWatch into one ecosystem you

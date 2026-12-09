@@ -708,6 +708,8 @@ export interface AppConfig {
   billingTestTools?: boolean;
   /** The release the server runs (#447). */
   version?: string;
+  /** What this control plane supports beyond the basics — `agent-link` (#416), `fleet-install` (#522). */
+  features?: string[];
 }
 
 /** One server's disk use (#347); a null is something the node could not measure. */
@@ -1171,6 +1173,50 @@ export function getMonitoring(): Promise<MonitoringSnapshot> {
 /** Register (or relabel) a node's metadata (#113). It reads offline until its agent connects. */
 export function registerNode(input: { id?: string; name?: string; location?: string }): Promise<NodeView> {
   return request('/nodes', { method: 'POST', body: JSON.stringify(input) });
+}
+
+// ── Installing a node through NexusFleet (#522, with the `fleet-install` feature) ──
+export interface FleetInstallInput {
+  address: string;
+  user: string;
+  port?: number;
+  name?: string;
+  location?: string;
+  /** A freshly installed machine: the user's login password, and its sudo password when it differs. */
+  password?: string;
+  sudoPassword?: string;
+}
+
+export type FleetJobState = 'queued' | 'running' | 'succeeded' | 'failed';
+
+/** A NexusFleet install job, as its runner reports it. `results` are NexusFleet's InstallResult objects. */
+export interface FleetJob {
+  id: string;
+  state: FleetJobState;
+  address?: string;
+  name?: string | null;
+  createdAt?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  results?: unknown[];
+  log?: string[];
+  /** The newest log line while the job runs: which step NexusFleet is on. */
+  progress?: { at?: string; step?: string; message?: string } | null;
+  error?: string | null;
+}
+
+/** The runner's public SSH key, for the new machine's authorized_keys. */
+export function getFleetSshKey(): Promise<{ publicKey: string }> {
+  return request('/nodes/install/ssh-key');
+}
+
+/** Start installing a machine. A bad field answers 400 with `problems` (on the `ApiError`'s body). */
+export function startFleetInstall(input: FleetInstallInput): Promise<{ jobId: string }> {
+  return request('/nodes/install', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function getFleetInstallJob(jobId: string): Promise<FleetJob> {
+  return request(`/nodes/install/${encodeURIComponent(jobId)}`);
 }
 
 /** Drain a node, or put it back in the placement pool (#258). Platform admins only. */

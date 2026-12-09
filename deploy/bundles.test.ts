@@ -106,7 +106,7 @@ describe('the release bundles', () => {
   // after the bundles were written and documented in docs/images.md, and none
   // reached its service — setting SMTP_URL in a bundle's .env did nothing.
   const FORWARDED: Record<string, string[]> = {
-    orchestrator: ['SMTP_URL', 'SMTP_FROM', 'PANEL_URL', 'TRUST_PROXY', 'REQUIRE_TOTP', 'MAX_UPLOAD_BYTES'],
+    orchestrator: ['SMTP_URL', 'SMTP_FROM', 'PANEL_URL', 'TRUST_PROXY', 'REQUIRE_TOTP', 'MAX_UPLOAD_BYTES', 'FLEET_RUNNER_URL'],
     'node-agent': [
       'BACKUP_S3_BUCKET', 'BACKUP_S3_ACCESS_KEY_ID', 'BACKUP_S3_SECRET_ACCESS_KEY', 'BACKUP_S3_ENDPOINT',
       'BACKUP_S3_REGION', 'BACKUP_S3_PREFIX', 'BACKUP_S3_PATH_STYLE', 'MAX_UPLOAD_BYTES',
@@ -206,6 +206,27 @@ describe('the release bundles', () => {
       const block = compose.match(new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\n)+)`, 'm'))?.[1] ?? '';
       expect(block, `${name} has no capped log`).toMatch(/^ {4}logging: \*logging$/m);
     }
+  });
+
+  // #522: NexusFleet's runner installs nodes for the panel. Opt-in (profile
+  // `fleet`), never published — it holds an SSH key that opens new machines —
+  // and handed exactly the variables its contract names (NexusFleet's
+  // docs/panel-integration.md).
+  it.each(COMPOSE_FILES.slice(1))('offers NexusFleet’s runner behind the fleet profile, unpublished: %s', (file) => {
+    const compose = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const block = compose.match(/^ {2}nexusfleet-runner:\n((?: {4}.*\n|\n)+)/m)?.[1] ?? '';
+    expect(block, 'no nexusfleet-runner service').toBeTruthy();
+    expect(block).toMatch(/^ {4}profiles: \[fleet\]$/m);
+    expect(block).toMatch(/^ {4}image: \$\{NEXUSFLEET_RUNNER_IMAGE:-ghcr\.io\/tombomeke-studios\/nexusfleet\/runner:dev\}$/m);
+    expect(block).not.toMatch(/^\s*ports:/m);
+    for (const name of ['INTERNAL_API_TOKEN', 'NEXUSFLEET_PANEL_URL', 'NEXUSFLEET_BROKER_HOST', 'BROKER_PORT', 'RABBITMQ_USER', 'RABBITMQ_PASS']) {
+      expect(block, `the runner does not receive ${name}`).toMatch(new RegExp(`^\\s*- ${name}=`, 'm'));
+    }
+    expect(block).toContain('NEXUSFLEET_BROKER_HOST=${NEXUSFLEET_BROKER_HOST:-${BROKER_BIND:-}}');
+    // Its SSH key lives in a named volume, so a recreated runner keeps the key
+    // every machine was told to trust.
+    expect(block).toMatch(/^\s*- nexusfleet_data:\/data$/m);
+    expect(compose).toMatch(/^volumes:\n(?: {2}.*\n)*? {2}nexusfleet_data:$/m);
   });
 
   it('ships a billing-bridge in the hosted bundle and not in the community one', () => {

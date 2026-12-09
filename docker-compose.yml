@@ -172,6 +172,9 @@ services:
       - REQUIRE_TOTP=${REQUIRE_TOTP:-false}
       - TOTP_REMEMBER_DAYS=${TOTP_REMEMBER_DAYS:-}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-64mb}
+      # NexusFleet's runner (#522) ships in the release bundles (profile fleet);
+      # point this at one you run yourself to try it from source.
+      - FLEET_RUNNER_URL=${FLEET_RUNNER_URL:-}
     volumes:
       - orchestrator_data:/data
     depends_on:

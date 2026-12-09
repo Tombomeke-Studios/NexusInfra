@@ -47,6 +47,13 @@ describe('featureChecklist (#447)', () => {
     expect(byId(featureChecklist({ FINVAULT_MERCHANT_NAME: 'NexusInfra', FINVAULT_MERCHANT_IBAN: 'BE89 3770 0771 9941' }, true))['qr-topup'].state).toBe('on');
   });
 
+  it('says whether nodes can be installed through NexusFleet (#522)', () => {
+    expect(byId(featureChecklist({}, false))['fleet-install'].state).toBe('off');
+    const on = byId(featureChecklist({ FLEET_RUNNER_URL: 'http://nexusfleet-runner:9500' }, false))['fleet-install'];
+    expect(on.state).toBe('on');
+    expect(on.variables).toEqual(['FLEET_RUNNER_URL']);
+  });
+
   it('says whether registry logins can be stored, in community only', () => {
     const key = 'ab'.repeat(32);
     expect(byId(featureChecklist({}, false)).registries).toMatchObject({ state: 'warning', variables: ['SECRETS_KEY', 'SECRETS_KEY_PREVIOUS'] });

@@ -5,6 +5,8 @@ import { CountUp } from '../components/CountUp';
 import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
+import { FleetInstallForm } from '../components/FleetInstallForm';
+import { useEdition } from '../edition';
 import { formatBytes, formatRelative } from '../format';
 import { recentActivity, type ActivityTone } from '../activity';
 import { nodeCpuCard, nodeMemoryCard, committedCpu, committedRam, stoppedCpu, stoppedRam, fleetUsage, gpuLabel, gpuMeterText, gpuSummaryLabel } from '../statsView';
@@ -37,6 +39,8 @@ export function Overview() {
   const [addingNode, setAddingNode] = useState(false);
   const { toast } = useToast();
   const { confirm } = useDialog();
+  // With NexusFleet's runner the New node form installs the machine (#522).
+  const fleetInstall = useEdition().features.includes('fleet-install');
   const navigate = useNavigate();
 
   const refresh = useCallback(
@@ -88,6 +92,10 @@ export function Overview() {
       toast(e instanceof Error ? e.message : 'Register failed', 'error', 'Node');
     }
   };
+  const onFleetInstalled = useCallback(() => {
+    toast('Node installed — it is healthy and takes servers now', 'success', 'Node');
+    void refresh();
+  }, [toast, refresh]);
   const removeNode = async (id: string, name: string) => {
     const ok = await confirm({
       title: `Deregister ${name}?`,
@@ -327,7 +335,11 @@ export function Overview() {
             <span style={{ fontWeight: 600, fontSize: '.9rem' }}>New node</span>
           </button>
         ) : (
-          <AddNodeForm onCancel={() => setAddingNode(false)} onCreate={addNode} />
+          fleetInstall ? (
+            <FleetInstallForm onCancel={() => setAddingNode(false)} onInstalled={onFleetInstalled} />
+          ) : (
+            <AddNodeForm onCancel={() => setAddingNode(false)} onCreate={addNode} />
+          )
         )}
       </div>
 

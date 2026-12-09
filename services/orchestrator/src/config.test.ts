@@ -36,6 +36,12 @@ describe('GET /config', () => {
     expect((await request(app).get('/config')).body.features).toContain('agent-link');
   });
 
+  it('lists fleet-install only when NexusFleet’s runner is configured (#522)', async () => {
+    expect((await request(express().use(createConfigRouter('community'))).get('/config')).body.features).not.toContain('fleet-install');
+    const on = await request(express().use(createConfigRouter('community', { fleetInstall: true }))).get('/config');
+    expect(on.body.features).toEqual(['agent-link', 'fleet-install']);
+  });
+
   it('requires no authentication', async () => {
     const app = express().use(createConfigRouter('community'));
     const res = await request(app).get('/config'); // no Authorization header

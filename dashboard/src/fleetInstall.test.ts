@@ -1,0 +1,99 @@
+import { describe, it, expect } from 'vitest';
+import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, forgetJob, formatElapsed, hostRows, outcomeLabel, progressText, rememberedJob, rememberJob, splitFix, splitUserAtHost } from './fleetInstall';
+
+// The New node form's NexusFleet half (#522), pure.
+
+const fields = { address: ' 10.0.0.5 ', user: ' ubuntu ', port: '22', name: '', location: ' rack 1 ', password: '', sudoPassword: '' };
+
+describe('authorizedKeysLine', () => {
+  it('appends the key, single-quoted, and fixes the permissions sshd insists on', () => {
+    expect(authorizedKeysLine('ssh-ed25519 AAAA nexusfleet-runner\n')).toBe(
+      "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo 'ssh-ed25519 AAAA nexusfleet-runner' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
+    );
+  });
+  it('cannot be made to run anything else by a quote in the key', () => {
+    expect(authorizedKeysLine("a'; rm -rf ~; echo '")).toContain(`echo 'a'\\''; rm -rf ~; echo '\\''' >>`);
+  });
+});
+
+describe('the form', () => {
+  it('sends trimmed fields, the port as a number, and leaves blanks out', () => {
+    expect(fleetInstallInput(fields)).toEqual({ address: '10.0.0.5', user: 'ubuntu', port: 22, location: 'rack 1' });
+  });
+  it('asks for an address, a user and a real port', () => {
+    expect(fleetFormProblem({ ...fields, address: ' ' })).toMatch(/address/);
+    expect(fleetFormProblem({ ...fields, user: '' })).toMatch(/SSH user/);
+    expect(fleetFormProblem({ ...fields, port: '70000' })).toMatch(/1 to 65535/);
+    expect(fleetFormProblem({ ...fields, port: '' })).toBeNull();
+    expect(fleetFormProblem(fields)).toBeNull();
+  });
+  it('sends the passwords of a fresh machine as typed, and only for a fresh machine (NexusFleet K24)', () => {
+    const typed = { ...fields, password: ' pass word ', sudoPassword: 'sudo-pass' };
+    expect(fleetInstallInput(typed, true)).toEqual({ address: '10.0.0.5', user: 'ubuntu', port: 22, location: 'rack 1', password: ' pass word ', sudoPassword: 'sudo-pass' });
+    expect(fleetInstallInput(typed)).toEqual({ address: '10.0.0.5', user: 'ubuntu', port: 22, location: 'rack 1' });
+    expect(fleetInstallInput({ ...fields, sudoPassword: 'sudo-pass' }, true)).not.toHaveProperty('sudoPassword');
+  });
+  it('asks for the password of a fresh machine', () => {
+    expect(fleetFormProblem(fields, true)).toMatch(/password/);
+    expect(fleetFormProblem({ ...fields, user: '' }, true)).toMatch(/log in with/);
+    expect(fleetFormProblem({ ...fields, password: 'x' }, true)).toBeNull();
+  });
+});
+
+describe('hostRows', () => {
+  it('reads NexusFleet’s PascalCase install results', () => {
+    const rows = hostRows([
+      { Host: 'node-10-0-0-5', Success: false, Changed: true, Step: 'Docker', Error: 'apt is locked. Fix: wait and run again', Steps: [{ Name: 'Docker', Outcome: 'Failed', Detail: 'apt lock' }] },
+    ]);
+    expect(rows).toEqual([
+      { host: 'node-10-0-0-5', success: false, changed: true, step: 'Docker', error: 'apt is locked. Fix: wait and run again', steps: [{ name: 'Docker', outcome: 'Failed', detail: 'apt lock' }] },
+    ]);
+  });
+  it('ignores anything that is not a result', () => {
+    expect(hostRows(null)).toEqual([]);
+    expect(hostRows(['x', null, {}])).toEqual([{ host: 'host', success: null, changed: null, step: null, error: null, steps: [] }]);
+  });
+});
+
+describe('the words around a job', () => {
+  it('splits "user@address" and leaves a plain address alone', () => {
+    expect(splitUserAtHost(' ubuntu@10.0.0.5 ')).toEqual({ user: 'ubuntu', address: '10.0.0.5' });
+    expect(splitUserAtHost('10.0.0.5')).toBeNull();
+    expect(splitUserAtHost('a@b@c')).toBeNull();
+  });
+  it('sets the Fix apart from the problem', () => {
+    expect(splitFix('SSH refused. Fix: add the key')).toEqual({ problem: 'SSH refused.', fix: 'add the key' });
+    expect(splitFix('Something broke')).toEqual({ problem: 'Something broke', fix: null });
+  });
+  it('says outcomes in words, and an unknown one as NexusFleet named it', () => {
+    expect(outcomeLabel('AlreadyDone')).toBe('already in order');
+    expect(outcomeLabel('Applied')).toBe('done');
+    expect(outcomeLabel('Something')).toBe('Something');
+  });
+  it('counts the time since the start', () => {
+    const start = '2026-12-05T18:00:00.000Z';
+    expect(formatElapsed(start, Date.parse(start) + 65_000)).toBe('1:05');
+    expect(formatElapsed(start, Date.parse(start) + 3_725_000)).toBe('1:02:05');
+    expect(formatElapsed(null, 0)).toBeNull();
+    expect(formatElapsed('not a date', 0)).toBeNull();
+  });
+  it('shows the current step, or nothing before the first log line', () => {
+    expect(progressText({ id: 'j', state: 'running', progress: { step: 'Docker', message: 'applying' } })).toBe('Docker — applying');
+    expect(progressText({ id: 'j', state: 'running', progress: { step: 'Docker' } })).toBe('Docker');
+    expect(progressText({ id: 'j', state: 'running', progress: null })).toBeNull();
+    expect(progressText(null)).toBeNull();
+  });
+});
+
+describe('the remembered job', () => {
+  it('is kept, read back and forgotten; a broken entry reads as none', () => {
+    rememberJob({ jobId: 'abc', address: '10.0.0.5' });
+    expect(rememberedJob()).toEqual({ jobId: 'abc', address: '10.0.0.5' });
+    forgetJob();
+    expect(rememberedJob()).toBeNull();
+    sessionStorage.setItem('nexusinfra.fleetInstallJob', '{not json');
+    expect(rememberedJob()).toBeNull();
+    sessionStorage.clear();
+  });
+});
+
