@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import type { GroupMember } from './api';
-import { groupTabs, sumLiveStats, describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
+import type { DeploymentView, GroupMember, ServerGroup } from './api';
+import { dropPlan, groupRows, moveBox, orderBoxes, UNASSIGNED_BOX, groupTabs, sumLiveStats, describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
 
 const member = (id: string, serviceName: string, startAfter: GroupMember['startAfter'] = [], status: GroupMember['status'] = 'stopped'): GroupMember => ({
   id, name: id, serviceName, startAfter, status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1',
@@ -89,5 +89,41 @@ describe('sumLiveStats (group extras)', () => {
     expect(sumLiveStats([live(50, 1, 100, 512), live(150, 2, 200, 1024)])).toEqual({ cpuPercent: 200, cpuLimitCores: 3, memUsedMb: 300, memLimitMb: 1536, memLimited: true, netKb: 6, rxKb: 20, txKb: 10 });
     expect(sumLiveStats([live(50, 1, 100, 512), live(10, null, 50, 8000, false)])).toMatchObject({ cpuLimitCores: null, memLimited: false, memLimitMb: 0 });
     expect(sumLiveStats([])).toBeNull();
+  });
+});
+
+describe('Servers page boxes', () => {
+  it('orders boxes as saved, new groups before Unassigned, gone ones dropped', () => {
+    expect(orderBoxes(['a', 'b'], undefined)).toEqual(['a', 'b', UNASSIGNED_BOX]);
+    expect(orderBoxes(['a', 'b', 'c'], ['b', 'gone', UNASSIGNED_BOX, 'a'])).toEqual(['b', 'c', UNASSIGNED_BOX, 'a']);
+    expect(orderBoxes([], [UNASSIGNED_BOX])).toEqual([UNASSIGNED_BOX]);
+  });
+
+  it('moves one box to a place', () => {
+    expect(moveBox(['a', 'b', 'c'], 'c', 0)).toEqual(['c', 'a', 'b']);
+    expect(moveBox(['a', 'b', 'c'], 'a', 9)).toEqual(['b', 'c', 'a']);
+    const same = ['a', 'b'];
+    expect(moveBox(same, 'a', 0)).toBe(same);
+  });
+
+  it('lists a group as rows in start order, leaving out what the filter dropped', () => {
+    const member = (id: string, serviceName: string, after: string[] = []) =>
+      ({ id, name: id, serviceName, startAfter: after.map((service) => ({ service, condition: 'started' })), status: 'running', health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1' }) as GroupMember;
+    const rows = [{ id: 'web' }, { id: 'db' }] as DeploymentView[];
+    expect(groupRows({ members: [member('web', 'web', ['db']), member('db', 'db'), member('cache', 'cache')] }, rows).map((r) => r.id)).toEqual(['db', 'web']);
+  });
+
+  it('says what a drop does', () => {
+    const group = { id: 'g1', userId: 'u1', nodeId: 'n1', allowed: { edit: true } } as ServerGroup;
+    const server = { groupId: null, nodeId: 'n1', userId: 'u1', status: 'stopped', role: 'owner' } as DeploymentView;
+    expect(dropPlan(server, group, false)).toEqual({ kind: 'join' });
+    expect(dropPlan({ ...server, groupId: 'g1' }, group, false)).toEqual({ kind: 'none' });
+    expect(dropPlan({ ...server, groupId: 'g1' }, UNASSIGNED_BOX, false)).toEqual({ kind: 'leave' });
+    expect(dropPlan(server, UNASSIGNED_BOX, false)).toEqual({ kind: 'none' });
+    expect(dropPlan({ ...server, nodeId: 'n2' }, group, true)).toEqual({ kind: 'move', to: 'n1' });
+    expect(dropPlan({ ...server, nodeId: 'n2' }, group, false).kind).toBe('refused');
+    expect(dropPlan({ ...server, userId: 'u2' }, group, true).kind).toBe('refused');
+    expect(dropPlan({ ...server, role: 'operator' }, group, true).kind).toBe('refused');
+    expect(dropPlan(server, { ...group, allowed: { ...group.allowed, edit: false } }, true).kind).toBe('refused');
   });
 });

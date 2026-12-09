@@ -464,6 +464,8 @@ export interface CurrentUser {
   creatableRoles?: PlatformRole[];
   /** The role every new account gets — what the new-account form starts on (`GET /me`, account managers only). */
   defaultRole?: PlatformRole;
+  /** The order of the boxes on the Servers page: group ids and `unassigned` (`GET /me` only). */
+  groupOrder?: string[];
 }
 
 /** What the caller may do to one account — the orchestrator's rank rules, answered per row. */
@@ -542,6 +544,11 @@ export function register(email: string, password: string, displayName?: string):
 
 export function getCurrentUser(): Promise<CurrentUser> {
   return request('/me');
+}
+
+/** Save the order of the boxes on the Servers page on the account. */
+export function setGroupOrder(order: string[]): Promise<{ groupOrder: string[] }> {
+  return request('/me/group-order', { method: 'PUT', body: JSON.stringify({ order }) });
 }
 
 // ── Sessions (#227) — where you are signed in, and ending it ─────────────────

@@ -1,4 +1,4 @@
-import type { ContainerStats, GroupMember, GroupRunState, HealthStatus, Healthcheck, RunOptions, ServerGroup, StartAfterEntry } from './api';
+import type { ContainerStats, DeploymentView, GroupMember, GroupRunState, HealthStatus, Healthcheck, RunOptions, ServerGroup, StartAfterEntry } from './api';
 
 // Container groups' wording and small forms, pure (components/ServerGroups.tsx,
 // pages/GroupDetail.tsx, the run options card on a server's Settings).
@@ -7,6 +7,74 @@ import type { ContainerStats, GroupMember, GroupRunState, HealthStatus, Healthch
 export function runningCount(group: Pick<ServerGroup, 'members'>): string {
   const up = group.members.filter((m) => m.status === 'running').length;
   return `${up}/${group.members.length} running`;
+}
+
+/** The Servers page's box for servers in no group: always there, never renamed or deleted. */
+export const UNASSIGNED_BOX = 'unassigned';
+
+/**
+ * The boxes on the Servers page in the person's saved order. A group it does
+ * not know yet goes just before Unassigned; a saved id of a group that is gone
+ * is dropped; Unassigned goes last until it is placed.
+ */
+export function orderBoxes(groupIds: string[], saved: string[] | undefined): string[] {
+  const known = new Set(groupIds);
+  const out = (saved ?? []).filter((id, i, all) => (known.has(id) || id === UNASSIGNED_BOX) && all.indexOf(id) === i);
+  if (!out.includes(UNASSIGNED_BOX)) out.push(UNASSIGNED_BOX);
+  const fresh = groupIds.filter((id) => !out.includes(id));
+  out.splice(out.indexOf(UNASSIGNED_BOX), 0, ...fresh);
+  return out;
+}
+
+/** The order with one box moved to `index` (clamped); the same array when nothing moves. */
+export function moveBox(order: string[], id: string, index: number): string[] {
+  const from = order.indexOf(id);
+  const to = Math.max(0, Math.min(order.length - 1, index));
+  if (from === -1 || from === to) return order;
+  const next = order.filter((x) => x !== id);
+  next.splice(to, 0, id);
+  return next;
+}
+
+/** A group's servers as full rows, in start order; rows the filter left out are left out. */
+export function groupRows(group: Pick<ServerGroup, 'members'>, rows: DeploymentView[]): DeploymentView[] {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  return inStartOrder(group.members).flatMap((m) => byId.get(m.id) ?? []);
+}
+
+/** What dropping a server on a box does: nothing, leave its group, join, move to the group's node first, or why not. */
+export type DropPlan =
+  | { kind: 'none' }
+  | { kind: 'leave' }
+  | { kind: 'join' }
+  | { kind: 'move'; to: string }
+  | { kind: 'refused'; reason: string };
+
+/**
+ * The API stays the judge; this only keeps the page from offering a drop that
+ * would come back refused. `canMove` is the account's `nodes.manage`.
+ */
+export function dropPlan(
+  server: Pick<DeploymentView, 'groupId' | 'nodeId' | 'userId' | 'status'> & { role?: string },
+  target: Pick<ServerGroup, 'id' | 'userId' | 'nodeId' | 'allowed'> | typeof UNASSIGNED_BOX,
+  canMove: boolean,
+  from?: Pick<ServerGroup, 'allowed'> | null,
+): DropPlan {
+  const editsServer = server.role === undefined || server.role === 'owner' || server.role === 'admin';
+  if (target === UNASSIGNED_BOX) {
+    if (!server.groupId) return { kind: 'none' };
+    return from && !from.allowed.edit ? { kind: 'refused', reason: 'you cannot change its group' } : { kind: 'leave' };
+  }
+  if (server.groupId === target.id) return { kind: 'none' };
+  if (!target.allowed.edit) return { kind: 'refused', reason: 'you cannot change that group' };
+  if (!editsServer) return { kind: 'refused', reason: 'your role on this server cannot change it' };
+  if (server.groupId && from && !from.allowed.edit) return { kind: 'refused', reason: 'you cannot change its group' };
+  if (server.userId && server.userId !== target.userId) return { kind: 'refused', reason: "a group's servers all belong to its owner — transfer this server first" };
+  if (server.nodeId !== target.nodeId) {
+    if (!canMove) return { kind: 'refused', reason: `it runs on another node than the group (${target.nodeId}), and only an administrator can move it` };
+    return { kind: 'move', to: target.nodeId };
+  }
+  return { kind: 'join' };
 }
 
 /** The members in the order a group start takes them: after what they wait for, the rest by name. */

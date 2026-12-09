@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { addGroupMember, createGroup, deleteGroup, groupAction, listDeployments, removeGroupMember, updateGroupMember } from './api';
+import { addGroupMember, createGroup, deleteGroup, groupAction, listDeployments, removeGroupMember, setGroupOrder, updateGroupMember } from './api';
 
 // The container-group calls: the paths and bodies the orchestrator expects.
 
@@ -48,5 +48,11 @@ describe('container group client', () => {
     fetchMock.mockResolvedValue(ok({ items: [], total: 0, limit: 25, offset: 0 }));
     await listDeployments({ grouped: false });
     expect(call().url).toMatch(/grouped=false/);
+  });
+
+  it('saves the box order on the account', async () => {
+    await setGroupOrder(['g2', 'unassigned']);
+    expect(call()).toMatchObject({ method: 'PUT', body: { order: ['g2', 'unassigned'] } });
+    expect(call().url).toMatch(/\/me\/group-order$/);
   });
 });
