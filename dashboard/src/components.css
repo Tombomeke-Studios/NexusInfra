@@ -3056,40 +3056,174 @@ summary.domain-group__head::before {
     padding-left: 16px;
     padding-right: 16px;
   }
-/* ── Container groups in the Servers list: one folded line each ─────────── */
+}
+
+/* ── The Servers page as boxes: one per group and Unassigned ─────────────── */
 .server-groups {
   margin-bottom: var(--space-4);
   padding: 2px 14px;
 }
-.server-group + .server-group {
-  border-top: 1px solid var(--color-border);
+.server-boxes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
 }
-.server-group__head {
+.server-box {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  transition: box-shadow 120ms ease, opacity 120ms ease;
+}
+.server-box--over {
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+.server-box--lifted {
+  opacity: 0.55;
+}
+.server-box__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   min-height: 44px;
-  padding: 4px 0;
-  cursor: pointer;
-  list-style: none;
+  padding: 4px 12px;
 }
-.server-group__head::-webkit-details-marker {
-  display: none;
-}
-summary.server-group__head::before {
-  content: '▸';
-  width: 1em;
-  color: var(--color-text-subtle, currentColor);
-}
-.server-group[open] > summary.server-group__head::before {
-  content: '▾';
-}
-.server-group__name {
+.server-box__name {
   font-weight: 600;
 }
-.server-group__run {
+.server-box__run {
   font-size: 0.82rem;
+}
+/* A group's Start / Stop keep to the end of its head line, together. */
+.server-box__head .actions {
+  width: auto;
+  margin-left: auto;
+}
+/* The table inside a box: the box is the card, the table scrolls inside it. */
+.server-box .table-wrap {
+  border: none;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.server-box__sub {
+  font-size: 0.9rem;
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__empty {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 0.86rem;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__pages {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__join {
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.84rem;
+}
+.server-box__join-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+/* On a phone a box's table is tighter, and a hostname goes under its server's name. */
+@media (max-width: 560px) {
+  .server-box .table thead th,
+  .server-box .table tbody td {
+    padding-inline: 8px;
+  }
+  .server-box .server-name {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+}
+/* A row's checkbox and its ⠿ stay together. */
+.row-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* A group member's hostname, beside its name. */
+.server-host {
+  flex: none;
+  font-size: 0.78rem;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm, 4px);
+  background: var(--color-surface-2);
+}
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  border-radius: var(--radius-sm, 4px);
+  color: var(--color-text-subtle);
+  cursor: grab;
+  user-select: none;
+  /* A finger on the handle drags rather than scrolls the page. */
+  touch-action: none;
+}
+.drag-handle:hover,
+.drag-handle:focus-visible,
+.drag-handle[aria-expanded='true'] {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.move-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 180px;
+  max-width: 240px;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+}
+.move-menu__title,
+.move-menu__none {
+  padding: 4px 8px;
+  font-size: 0.76rem;
+  color: var(--color-text-muted);
+}
+.move-menu__item {
+  display: block;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+.move-menu__item:hover:not(:disabled),
+.move-menu__item:focus-visible {
+  background: var(--color-surface-2);
+}
+.move-menu__item:disabled {
+  cursor: default;
+  color: var(--color-text-muted);
+}
+.move-menu__why {
+  display: block;
+  font-size: 0.76rem;
 }
 .server-group__members {
   list-style: none;

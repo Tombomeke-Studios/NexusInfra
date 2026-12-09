@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Servers } from './Servers';
+import { ToastProvider } from '../components/Toast';
 
 const renderServers = () => render(<Servers />, { wrapper: MemoryRouter });
 
@@ -241,7 +242,7 @@ describe('Servers list at scale', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const lastQuery = () =>
-    new URLSearchParams(String(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/deployments')).at(-1)).split('?')[1] ?? '');
+    new URLSearchParams(String(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/deployments') && !u.includes('grouped=true')).at(-1)).split('?')[1] ?? '');
 
   it('renders one page, and says how many there are in total', async () => {
     render(<Servers />, { wrapper: MemoryRouter });
@@ -310,40 +311,109 @@ describe('Servers list with container groups', () => {
       member('m2', 'db', 'running', { health: 'healthy', hasHealthcheck: true }),
     ],
   };
+  // The servers as the list answers them: grouped ones with their group and hostname.
+  const rowsOf = [
+    { ...deployments[0], id: 'm1', name: 'web-server', nodeId: 'n1', userId: 'u1', groupId: 'g1', serviceName: 'web', status: 'stopped' },
+    { ...deployments[0], id: 'm2', name: 'db-server', nodeId: 'n1', userId: 'u1', groupId: 'g1', serviceName: 'db' },
+  ];
+  const idle = { ...deployments[1], nodeId: 'n1', userId: 'u1' };
   const calls: string[] = [];
+  const bodies: Record<string, unknown> = {};
+  let permissions = ['servers.create'];
 
   beforeEach(() => {
     calls.length = 0;
+    permissions = ['servers.create'];
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockImplementation((url: string, options?: RequestInit) => {
-      calls.push(`${options?.method ?? 'GET'} ${url}`);
-      const body = url.includes('/me')
-        ? { ...ME, permissions: ['servers.create'] }
-        : url.includes('/nodes')
-          ? [{ id: 'n1', name: 'home-server' }]
-          : url.endsWith('/groups')
-            ? [group]
-            : url.includes('/groups/g1/')
-              ? { status: 'starting', groupId: 'g1' }
-              : { items: [deployments[1]], total: 1, limit: 25, offset: 0 };
+      const call = `${options?.method ?? 'GET'} ${url}`;
+      calls.push(call);
+      if (options?.body) bodies[call] = JSON.parse(String(options.body));
+      const body = url.includes('/me/group-order')
+        ? { groupOrder: [] }
+        : url.includes('/me')
+          ? { ...ME, permissions }
+          : url.includes('/nodes')
+            ? [{ id: 'n1', name: 'home-server' }, { id: 'n2', name: 'attic' }]
+            : url.endsWith('/groups')
+              ? [group]
+              : url.includes('/groups/g1/')
+                ? { ...group, status: 'starting', groupId: 'g1' }
+                : url.includes('grouped=true')
+                  ? { items: rowsOf, total: 2, limit: 200, offset: 0 }
+                  : { items: [idle], total: 1, limit: 25, offset: 0 };
       return Promise.resolve({ ok: true, status: 200, json: async () => body } as Response);
     });
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('shows a group as one line, its servers inside it in start order, and the rest in the table', async () => {
+  it('shows each group as a box of full rows in start order, and the rest in Unassigned', async () => {
     renderServers();
-    expect(await screen.findByText('Fluxer')).toBeInTheDocument();
+    const box = await screen.findByRole('region', { name: 'Group Fluxer' });
     expect(screen.getByText('1/2 running')).toBeInTheDocument();
-    expect(await screen.findByText('home-server')).toBeInTheDocument();
-    expect(screen.getByText('3 servers')).toBeInTheDocument();
+    expect(await screen.findByText('3 servers')).toBeInTheDocument();
     expect(calls.some((c) => c.includes('/deployments?') && c.includes('grouped=false'))).toBe(true);
 
     const hosts = screen.getAllByTitle('Its hostname in the group').map((el) => el.textContent);
     expect(hosts).toEqual(['db', 'web']);
-    expect(screen.getByText('8080→80')).toBeInTheDocument();
-    expect(screen.getByText('healthy')).toBeInTheDocument();
-    expect(screen.getByText('idle')).toBeInTheDocument();
+    // The same row as the main table: a checkbox and the server's own controls.
+    expect(box).toContainElement(screen.getByRole('checkbox', { name: 'Select web-server' }));
+    expect(box).toContainElement(screen.getByRole('button', { name: 'Start web-server' }));
+    const unassigned = screen.getByRole('region', { name: 'Unassigned servers' });
+    expect(unassigned).toHaveTextContent('idle');
+  });
+
+  it('adds a server to a group from its Move to… menu, asking its hostname', async () => {
+    renderServers();
+    await userEvent.click(await screen.findByRole('button', { name: 'Move idle' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Fluxer' }));
+    expect(screen.getByRole('textbox', { name: 'Hostname in the group' })).toHaveValue('idle');
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(bodies['POST /api/groups/g1/members']).toEqual({ deploymentId: 'd2', serviceName: 'idle', startAfter: [] });
+  });
+
+  it('takes a server out at once, with Undo', async () => {
+    render(<ToastProvider><Servers /></ToastProvider>, { wrapper: MemoryRouter });
+    await userEvent.click(await screen.findByRole('button', { name: 'Move web-server' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Unassigned' }));
+    expect(calls).toContain('DELETE /api/groups/g1/members/m1');
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(bodies['POST /api/groups/g1/members']).toEqual({ deploymentId: 'm1', serviceName: 'web', startAfter: [{ service: 'db', condition: 'healthy' }] });
+  });
+
+  it('refuses a server from another node unless the account may move servers', async () => {
+    idle.nodeId = 'n2';
+    try {
+      renderServers();
+      await userEvent.click(await screen.findByRole('button', { name: 'Move idle' }));
+      expect(screen.getByRole('menuitem', { name: /Fluxer/ })).toBeDisabled();
+    } finally {
+      idle.nodeId = 'n1';
+    }
+  });
+
+  it('offers an administrator to move it to the group\'s node first', async () => {
+    idle.nodeId = 'n2';
+    permissions = ['servers.create', 'nodes.manage'];
+    try {
+      renderServers();
+      await userEvent.click(await screen.findByRole('button', { name: 'Move idle' }));
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Fluxer' }));
+      expect(screen.getByText(/data and backups are copied there/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Move and add' }));
+      expect(bodies['POST /api/deployments/d2/migrate']).toEqual({ nodeId: 'n1' });
+    } finally {
+      idle.nodeId = 'n1';
+    }
+  });
+
+  it('moves a box and saves the order on the account', async () => {
+    renderServers();
+    await userEvent.click(await screen.findByRole('button', { name: 'Move box Fluxer' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Down' }));
+    expect(bodies['PUT /api/me/group-order']).toEqual({ order: ['unassigned', 'g1'] });
+    const boxes = screen.getAllByRole('region').map((el) => el.getAttribute('aria-label'));
+    expect(boxes).toEqual(['Unassigned servers', 'Group Fluxer']);
   });
 
   it('starts and stops the whole group from its line', async () => {

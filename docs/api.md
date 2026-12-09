@@ -677,7 +677,7 @@ it replaced — which is why this is an envelope rather than a truncated array.
 | `status` | Exact status |
 | `nodeId` | Exact node id, or `unassigned` for servers that landed nowhere |
 | `ownerId` | Exact owner account id |
-| `grouped` | `false` leaves out members of container groups, `true` keeps only them; the Servers list shows groups as their own lines |
+| `grouped` | `false` leaves out members of container groups, `true` keeps only them; the Servers page shows each group as its own box |
 | `limit` | Page size — default `25`, capped at `200`, applied whether or not it is given |
 | `offset` | Where the page starts |
 
