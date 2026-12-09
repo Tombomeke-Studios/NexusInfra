@@ -1262,6 +1262,9 @@ a.appbar__brand:focus-visible {
   flex: 1;
   min-width: 0;
 }
+.toast__action {
+  flex: none;
+}
 .toast__heading {
   display: block;
   font-weight: 650;
