@@ -33,7 +33,7 @@ export function finvaultFromEnv(env: Record<string, string | undefined> = proces
 
 export function createConfigRouter(
   edition: Edition = getEdition(),
-  options: { passwordResetByEmail?: boolean; sftpPort?: number | null; emailVerification?: boolean; finvault?: FinvaultDetails | null; billingTestTools?: boolean; fleetInstall?: boolean } = {},
+  options: { passwordResetByEmail?: boolean; sftpPort?: number | null; emailVerification?: boolean; finvault?: FinvaultDetails | null; billingTestTools?: boolean; fleetInstall?: boolean; panelUrl?: string | null } = {},
 ): Router {
   const router = Router();
   router.get('/config', (_req: Request, res: Response) => {
@@ -53,6 +53,11 @@ export function createConfigRouter(
       // may connect outbound. `fleet-install` (#522): NexusFleet's runner is
       // configured, so a node can be installed from the panel.
       features: options.fleetInstall ? [...FEATURES, FLEET_INSTALL_FEATURE] : FEATURES,
+      // The panel's public address (PANEL_URL, already checked by parsePanelUrl), or
+      // null. Public by nature: it is the address people type. A client on the
+      // control plane itself (NexusFleet, which talks to localhost) uses it to tell
+      // nodes where the broker and the agent link are, instead of "localhost".
+      panelUrl: options.panelUrl ?? null,
       // Which release this server runs (#447), so a browser holding an older
       // panel can say "reload" after an update. /health says the same openly.
       version: getVersion(),
