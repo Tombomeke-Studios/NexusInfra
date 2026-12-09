@@ -422,6 +422,7 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 - [x] `nexusfleet-runner` service in profile `fleet` in both bundles (#522)
 - [x] The New node form installs through NexusFleet when the feature is on (#522) — `dashboard/src/components/FleetInstallForm.tsx`
 - [x] Document the optional NexusFleet install in "Adding a machine" (#522) — `docs/images.md`
+- [x] Guard the install routes with the platform permission `nodes.manage` (the role table replaced `requirePlatformAdmin`)
 
 ### Final Work — the MVP for the March showcase
 

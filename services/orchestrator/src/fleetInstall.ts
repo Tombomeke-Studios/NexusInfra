@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { principalOf, requirePlatformAdmin } from './auth.js';
+import { principalOf, requirePlatformPermission } from './auth.js';
 import { formatScopes, generateApiToken } from './apiTokens.js';
 import { FleetRunnerError, isFinished, type FleetRunner } from './fleetRunner.js';
 import type { Repository } from './types.js';
@@ -152,7 +152,7 @@ export function createFleetInstallRouter(deps: FleetInstallDeps): Router {
   const off = (res: Response) => res.status(404).json({ error: 'installing nodes with NexusFleet is not set up here (FLEET_RUNNER_URL)' });
 
   // The runner's public key, to add to the new machine's authorized_keys.
-  router.get('/nodes/install/ssh-key', requirePlatformAdmin, async (_req: Request, res: Response) => {
+  router.get('/nodes/install/ssh-key', requirePlatformPermission('nodes.manage'), async (_req: Request, res: Response) => {
     if (!runner) return off(res);
     res.setHeader('cache-control', 'no-store');
     try {
@@ -162,7 +162,7 @@ export function createFleetInstallRouter(deps: FleetInstallDeps): Router {
     }
   });
 
-  router.post('/nodes/install', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.post('/nodes/install', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     if (!runner) return off(res);
     const principal = principalOf(req);
     // Starting a job mints a token; a token that can mint tokens cannot really be
@@ -198,7 +198,7 @@ export function createFleetInstallRouter(deps: FleetInstallDeps): Router {
     return res.status(202).json({ jobId: job.id });
   });
 
-  router.get('/nodes/install/:jobId', requirePlatformAdmin, async (req: Request, res: Response) => {
+  router.get('/nodes/install/:jobId', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
     if (!runner) return off(res);
     const { jobId } = req.params;
     if (!JOB_ID.test(jobId)) return res.status(404).json({ error: 'install job not found' });
