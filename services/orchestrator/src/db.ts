@@ -164,7 +164,19 @@ function toUserRecord(u: PrismaUser): UserRecord {
     totpEnabledAt: iso(u.totpEnabledAt),
     emailVerifiedAt: iso(u.emailVerifiedAt),
     disabledAt: iso(u.disabledAt),
+    groupOrder: parseGroupOrder(u.groupOrder),
   };
+}
+
+/** A stored box order; anything unreadable is no order rather than an error. */
+function parseGroupOrder(raw: string | null): string[] | null {
+  if (!raw) return null;
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : null;
+  } catch {
+    return null;
+  }
 }
 
 function toPlatformRoleRecord(r: { slug: string; name: string; permissions: string; createdAt: Date; defaultFor?: unknown[] }): PlatformRoleRecord {
@@ -551,11 +563,12 @@ export class PrismaRepository implements Repository {
   }
 
   async updateUser(id: string, patch: UpdateUserInput): Promise<UserRecord | null> {
-    const data: { platformRole?: string; displayName?: string; email?: string; disabledAt?: Date | null } = {};
+    const data: { platformRole?: string; displayName?: string; email?: string; disabledAt?: Date | null; groupOrder?: string | null } = {};
     if (patch.platformRole !== undefined) data.platformRole = patch.platformRole;
     if (patch.displayName !== undefined) data.displayName = patch.displayName;
     if (patch.email !== undefined) data.email = patch.email;
     if (patch.disabledAt !== undefined) data.disabledAt = patch.disabledAt ? new Date(patch.disabledAt) : null;
+    if (patch.groupOrder !== undefined) data.groupOrder = patch.groupOrder ? JSON.stringify(patch.groupOrder) : null;
     try {
       return toUserRecord(await this.client.user.update({ where: { id }, data }));
     } catch {

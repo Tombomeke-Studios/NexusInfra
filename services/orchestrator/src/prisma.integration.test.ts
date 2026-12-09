@@ -330,6 +330,13 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.updateUser('u-off', { disabledAt: null }))?.disabledAt).toBeNull();
   });
 
+  it('stores the Servers page box order on the account', async () => {
+    await repo.createUser({ id: 'u-ord', email: 'ord@example.com', displayName: 'o', passwordHash: '!', platformRole: 'user' });
+    expect((await repo.getUser('u-ord'))?.groupOrder).toBeNull();
+    await repo.updateUser('u-ord', { groupOrder: ['g1', 'unassigned'] });
+    expect((await repo.getUser('u-ord'))?.groupOrder).toEqual(['g1', 'unassigned']);
+  });
+
   it('deletes an account in one go, handing its servers and teams to an heir', async () => {
     await repo.createUser({ id: 'u-gone', email: 'gone@example.com', displayName: 'g', passwordHash: '!', platformRole: 'user' });
     await repo.createUser({ id: 'u-heir', email: 'heir@example.com', displayName: 'h', passwordHash: '!', platformRole: 'user' });

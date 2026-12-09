@@ -196,6 +196,13 @@ the panel shows only what they allow — and `platformRoleName`, the name of its
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 
+### `PUT /me/group-order`
+
+The order of the boxes on the Servers page, saved on the account so it follows you to any browser:
+`{ "order": ["<group id>", "unassigned", …] }` → `200 { groupOrder }`. Repeats are dropped; at most 500
+entries of up to 64 characters, otherwise `400`. Ids are not checked — a deleted group's is simply never
+shown. `GET /me` returns it as `groupOrder` (empty until you first drag a box).
+
 ### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
 
 Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,

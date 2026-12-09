@@ -39,6 +39,9 @@ model User {
   // Set while an administrator has locked the account out: no sign-in, API
   // token or SFTP. Its servers keep running; clearing it restores everything.
   disabledAt      DateTime?
+  // The order of the boxes on the Servers page: a JSON list of group ids and
+  // "unassigned". Null until the person first drags one.
+  groupOrder      String?
 }
 
 // A platform role: what an account's `platformRole` points at. The four

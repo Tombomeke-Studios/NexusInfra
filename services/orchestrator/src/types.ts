@@ -79,6 +79,8 @@ export interface UserRecord {
   emailVerifiedAt?: string | null;
   /** Set while an administrator has locked the account out; null or absent otherwise. */
   disabledAt?: string | null;
+  /** The order of the boxes on their Servers page: group ids and `unassigned`; null until they drag one. */
+  groupOrder?: string[] | null;
 }
 
 /** A platform role as stored: built-in or made by an administrator. `platform.ts` turns these into the role table. */
@@ -110,6 +112,8 @@ export interface UpdateUserInput {
   email?: string;
   /** Lock the account out (a time) or let it back in (null). */
   disabledAt?: string | null;
+  /** The Servers page's box order, already checked by the caller. */
+  groupOrder?: string[] | null;
 }
 
 export type NodeHealth = 'healthy' | 'degraded' | 'offline';

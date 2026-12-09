@@ -123,6 +123,7 @@ export class InMemoryRepository implements Repository {
     if (patch.displayName !== undefined) updated.displayName = patch.displayName;
     if (patch.email !== undefined) updated.email = patch.email;
     if (patch.disabledAt !== undefined) updated.disabledAt = patch.disabledAt;
+    if (patch.groupOrder !== undefined) updated.groupOrder = patch.groupOrder ? [...patch.groupOrder] : null;
     this.users.set(id, updated);
     return updated;
   }

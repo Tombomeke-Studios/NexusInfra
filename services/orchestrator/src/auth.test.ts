@@ -314,6 +314,22 @@ describe('account routes', () => {
     expect(good.status).toBe(204);
     expect(await users.authenticate('admin@local', 'newpassword1')).not.toBeNull();
   });
+
+  it('keeps the Servers page box order on the account', async () => {
+    const auth = { authorization: `Bearer ${token}` };
+    expect((await request(app).get('/me').set(auth)).body.groupOrder).toEqual([]);
+    const saved = await request(app).put('/me/group-order').set(auth).send({ order: ['g2', 'unassigned', 'g1', 'g2'] });
+    expect(saved.status).toBe(200);
+    expect(saved.body.groupOrder).toEqual(['g2', 'unassigned', 'g1']);
+    expect((await request(app).get('/me').set(auth)).body.groupOrder).toEqual(['g2', 'unassigned', 'g1']);
+  });
+
+  it('refuses a box order that is not a list of ids', async () => {
+    const auth = { authorization: `Bearer ${token}` };
+    expect((await request(app).put('/me/group-order').set(auth).send({ order: 'g1' })).status).toBe(400);
+    expect((await request(app).put('/me/group-order').set(auth).send({ order: [''] })).status).toBe(400);
+    expect((await request(app).put('/me/group-order').set(auth).send({ order: Array.from({ length: 501 }, (_, i) => `g${i}`) })).status).toBe(400);
+  });
 });
 
 describe('account administration', () => {
