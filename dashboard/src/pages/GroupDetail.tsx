@@ -221,20 +221,21 @@ export function GroupDetail() {
 
           {(group.allowed.delete || group.allowed.edit) && (
             <DangerZone>
-              {group.allowed.delete && (
-                <DangerAction
-                  title={group.members.length ? `Delete group and its ${group.members.length} server${group.members.length === 1 ? '' : 's'}` : 'Delete group'}
-                  description="Each server is deleted as from its own page: container, files, databases and backups."
-                  label="Delete"
-                  onClick={() => void destroy('delete')}
-                />
-              )}
+              {/* The milder action first; deleting everything comes last. */}
               {group.allowed.edit && group.members.length > 0 && (
                 <DangerAction
                   title="Ungroup"
                   description="The servers stay, each on its own; their group hostnames stop working."
                   label="Ungroup"
                   onClick={() => void destroy('ungroup')}
+                />
+              )}
+              {group.allowed.delete && (
+                <DangerAction
+                  title={group.members.length ? `Delete group and its ${group.members.length} server${group.members.length === 1 ? '' : 's'}` : 'Delete group'}
+                  description="Each server is deleted as from its own page: container, files, databases and backups."
+                  label="Delete"
+                  onClick={() => void destroy('delete')}
                 />
               )}
             </DangerZone>

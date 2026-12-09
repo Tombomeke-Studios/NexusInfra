@@ -117,6 +117,9 @@ describe('GroupDetail', () => {
   it('names the servers a delete takes with it', async () => {
     renderPage();
     expect(await screen.findByText('Delete group and its 2 servers')).toBeInTheDocument();
+    // Ungroup, the milder action, comes before Delete.
+    const [first, second] = screen.getAllByRole('button', { name: /^(Ungroup|Delete)$/ });
+    expect([first.textContent, second.textContent]).toEqual(['Ungroup', 'Delete']);
     await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('db-server, web-server');
