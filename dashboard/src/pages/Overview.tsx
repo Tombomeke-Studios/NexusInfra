@@ -6,7 +6,7 @@ import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { FleetInstallForm } from '../components/FleetInstallForm';
-import { rememberedJob, type InstallSummary } from '../fleetInstall';
+import { rememberedJobs, type InstallSummary } from '../fleetInstall';
 import { useEdition } from '../edition';
 import { formatBytes, formatRelative } from '../format';
 import { recentActivity, type ActivityTone } from '../activity';
@@ -45,8 +45,8 @@ export function Overview() {
   // The install being followed (#579). The dialog stays mounted while one runs, hidden or
   // not, so it keeps following it: the tile says how it is going, and success still toasts.
   const [install, setInstall] = useState<InstallSummary | null>(() => {
-    const job = rememberedJob();
-    return job ? { address: job.address, state: 'running' } : null;
+    const jobs = rememberedJobs();
+    return jobs.length ? { what: jobs.length === 1 ? jobs[0].address : `${jobs.length} machines`, state: 'running' } : null;
   });
   const navigate = useNavigate();
 
@@ -345,11 +345,11 @@ export function Overview() {
             {fleetInstall && install && !addingNode && install.state !== 'succeeded' && (
               <span className={`node-add__note${install.state === 'failed' ? ' node-add__note--failed' : ''}`}>
                 {install.state === 'failed' ? (
-                  <>Install of {install.address} failed</>
+                  <>Install of {install.what} failed</>
                 ) : (
                   <>
                     <span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} aria-hidden="true" />
-                    Installing {install.address}
+                    Installing {install.what}
                   </>
                 )}
               </span>

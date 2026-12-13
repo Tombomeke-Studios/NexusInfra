@@ -424,6 +424,8 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 - [x] Document the optional NexusFleet install in "Adding a machine" (#522) — `docs/images.md`
 - [x] Guard the install routes with the platform permission `nodes.manage` (the role table replaced `requirePlatformAdmin`)
 - [x] Show the install in a dialog of its own: option cards, a one-line key with Copy, a step list with progress, the error with its Fix set apart; a hidden install is still followed on the New node tile (#579)
+- [x] Install several machines at once (`POST /nodes/install/batch`, up to 10) and give a queued job's token the time it waits (#579)
+- [x] A guide page on adding nodes (`/guide/nodes`): what happens, key or password side by side, what a machine needs, fixing a failed install; the dialog's copy cut down to match (#579)
 
 ### Final Work — the MVP for the March showcase
 

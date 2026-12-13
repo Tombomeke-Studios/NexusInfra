@@ -147,10 +147,14 @@ export function outcomeLabel(outcome: string): string {
   return OUTCOME_LABEL[outcome] ?? outcome;
 }
 
-/** The install being followed, as the New node tile shows it (#579). */
+/**
+ * The install being followed, as the New node tile shows it (#579): `what` is the
+ * machine's address, or "3 machines"; `state` is running until every job is over,
+ * then failed when any failed.
+ */
 export interface InstallSummary {
-  address: string;
-  state: FleetJobState;
+  what: string;
+  state: 'running' | 'succeeded' | 'failed';
 }
 
 /** How a step is drawn: its icon and colour in the install dialog's step list. */
@@ -209,7 +213,11 @@ export function progressText(job: FleetJob | null): string | null {
   return null;
 }
 
-/** The job this tab is following, kept so closing the form (or reloading) does not lose it. */
+/**
+ * The jobs this tab is following, kept so hiding the dialog (or reloading) does not
+ * lose them. A list since several machines can be installed at once (#579); an entry
+ * from before that — one job, not in a list — is read as a list of one.
+ */
 const RUNNING_JOB_KEY = 'nexusinfra.fleetInstallJob';
 
 export interface RememberedJob {
@@ -217,29 +225,79 @@ export interface RememberedJob {
   address: string;
 }
 
-export function rememberJob(job: RememberedJob, storage: Storage | undefined = globalThis.sessionStorage): void {
+const isRemembered = (v: unknown): v is RememberedJob =>
+  Boolean(v) && typeof (v as RememberedJob).jobId === 'string' && typeof (v as RememberedJob).address === 'string';
+
+export function rememberJobs(jobs: RememberedJob[], storage: Storage | undefined = globalThis.sessionStorage): void {
   try {
-    storage?.setItem(RUNNING_JOB_KEY, JSON.stringify(job));
+    if (jobs.length === 0) storage?.removeItem(RUNNING_JOB_KEY);
+    else storage?.setItem(RUNNING_JOB_KEY, JSON.stringify(jobs.map(({ jobId, address }) => ({ jobId, address }))));
   } catch {
-    // No storage (private mode, full): the job just is not resumed.
+    // No storage (private mode, full): the jobs just are not resumed.
   }
 }
 
-export function rememberedJob(storage: Storage | undefined = globalThis.sessionStorage): RememberedJob | null {
+export function rememberedJobs(storage: Storage | undefined = globalThis.sessionStorage): RememberedJob[] {
   try {
     const raw = storage?.getItem(RUNNING_JOB_KEY);
-    const v = raw ? (JSON.parse(raw) as Partial<RememberedJob>) : null;
-    return v && typeof v.jobId === 'string' && typeof v.address === 'string' ? { jobId: v.jobId, address: v.address } : null;
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    const list = Array.isArray(v) ? v : v ? [v] : [];
+    return list.filter(isRemembered).map(({ jobId, address }) => ({ jobId, address }));
   } catch {
-    return null;
+    return [];
   }
 }
 
-export function forgetJob(storage: Storage | undefined = globalThis.sessionStorage): void {
+export function forgetJobs(storage: Storage | undefined = globalThis.sessionStorage): void {
   try {
     storage?.removeItem(RUNNING_JOB_KEY);
   } catch {
     // Nothing to forget.
   }
+}
+
+/** The most machines one install takes; the orchestrator's MAX_INSTALL_BATCH. */
+export const MAX_MACHINES = 10;
+
+export interface MachineLine {
+  address: string;
+  user?: string;
+  name?: string;
+}
+
+/**
+ * The Several machines box (#579): one machine per line, `[user@]address [name]`, as
+ * NexusFleet's own text file takes them — empty lines and `#` comments skipped.
+ * Problems name the line; the orchestrator checks every field again.
+ */
+export function parseMachineList(text: string): { machines: MachineLine[]; problems: string[] } {
+  const machines: MachineLine[] = [];
+  const problems: string[] = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) return;
+    const [target, name, ...rest] = line.split(/\s+/);
+    if (rest.length) {
+      problems.push(`Line ${i + 1}: one machine per line — an address and, if you like, a name.`);
+      return;
+    }
+    const split = splitUserAtHost(target);
+    machines.push({ address: split ? split.address : target, ...(split ? { user: split.user } : {}), ...(name ? { name } : {}) });
+  });
+  if (machines.length > MAX_MACHINES) problems.push(`At most ${MAX_MACHINES} machines at once — this list has ${machines.length}.`);
+  const seen = new Set<string>();
+  for (const m of machines) {
+    const key = m.address.toLowerCase();
+    if (seen.has(key)) problems.push(`${m.address} is in the list twice.`);
+    seen.add(key);
+  }
+  return { machines, problems };
+}
+
+/** How a set of followed jobs is doing, for the dialog's heading and the New node tile. */
+export function batchCounts(states: Array<FleetJobState | 'refused' | undefined>): { total: number; installed: number; failed: number; open: number } {
+  const installed = states.filter((s) => s === 'succeeded').length;
+  const failed = states.filter((s) => s === 'failed' || s === 'refused').length;
+  return { total: states.length, installed, failed, open: states.length - installed - failed };
 }
 

@@ -1,22 +1,24 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { ApiError, getFleetInstallJob, getFleetSshKey, startFleetInstall, type FleetJob } from '../api';
+import { ApiError, getFleetInstallJob, getFleetSshKey, startFleetInstall, startFleetInstallBatch, type FleetBatchJob, type FleetJob } from '../api';
 import { useFocusTrap } from '../focusTrap';
-import { InfoHint } from './InfoHint';
 import {
   authorizedKeysLine,
+  batchCounts,
   fleetFormProblem,
   fleetInstallInput,
   FLEET_POLL_MS,
-  forgetJob,
+  forgetJobs,
   formatElapsed,
   hostRows,
   isFinishedState,
+  MAX_MACHINES,
   outcomeLabel,
+  parseMachineList,
   progressText,
-  rememberJob,
-  rememberedJob,
+  rememberJobs,
+  rememberedJobs,
   splitFix,
   splitUserAtHost,
   STATE_LABEL,
@@ -28,16 +30,15 @@ import {
 } from '../fleetInstall';
 
 // The New node install when the control plane has NexusFleet's runner (#522,
-// feature `fleet-install`): asks for the machine, shows the runner's key to
-// trust, starts the install and follows it. NexusFleet does all the work; this
-// only shows what it reports. Errors are shown as NexusFleet words them — they
-// carry a `Fix:` sentence, which is set apart so it is the first thing read.
+// feature `fleet-install`): asks for the machine (or machines), shows the runner's
+// key to trust, starts the install and follows it. NexusFleet does all the work;
+// this only shows what it reports. Errors are shown as NexusFleet words them —
+// they carry a `Fix:` sentence, which is set apart so it is the first thing read.
 //
-// A dialog of its own (#579): it used to live in one cell of the node grid, where
-// the key line wrapped over nine lines and the steps were squeezed into a column.
-// Escape and Hide only close the dialog — a running install keeps going, and the
-// job being followed is kept in sessionStorage, so reopening (or reloading the
-// page) picks it up again.
+// A dialog of its own (#579), kept short: what each choice means at length is on
+// the guide page (/guide/nodes), linked from the header. Escape and Hide only close
+// the dialog — the page keeps it mounted while a job runs, so a hidden install is
+// still followed, and the jobs are kept in sessionStorage for a reload.
 //
 // Two ways in: trust the runner's key by pasting one line on the machine, or —
 // for a freshly installed machine — give its user's password, which NexusFleet
@@ -45,6 +46,19 @@ import {
 // passwords live only in this form's state until they are sent, and are cleared then.
 
 const EMPTY: FleetFormFields = { address: '', user: '', port: '22', name: '', location: '', password: '', sudoPassword: '' };
+
+/** A machine being followed: its job, or why the runner did not take it. */
+interface Followed {
+  address: string;
+  jobId: string | null;
+  job: FleetJob | null;
+  /** Never started, or no longer known to the runner: the reason, as a line to show. */
+  problem?: string;
+  pollError?: string | null;
+}
+
+const isOver = (f: Followed) => Boolean(f.problem) || isFinishedState(f.job?.state);
+const stateOf = (f: Followed) => (f.problem ? 'refused' : f.job?.state);
 
 function ErrorText({ text }: { text: string }) {
   const { problem, fix } = splitFix(text);
@@ -64,8 +78,7 @@ const STEP_ICON: Record<StepTone, string> = { done: '✓', unchanged: '✓', fai
 
 function Dialog({ titleId, onClose, children }: { titleId: string; onClose: () => void; children: ReactNode }) {
   const panelRef = useRef<HTMLDivElement>(null);
-  // First focus on the field to type in (the address), not on the help mark in the
-  // header, whose tooltip would then cover the title. Runs before the trap's own effect.
+  // First focus on the field to type in, not on a link in the header. Runs before the trap's own effect.
   useEffect(() => {
     panelRef.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus();
   }, []);
@@ -109,34 +122,153 @@ function DialogHead({ titleId, title, sub, onClose, closeLabel }: { titleId: str
   );
 }
 
+/** One machine's install: its steps, the error with its Fix, the log. */
+function JobDetail({ entry, now }: { entry: Followed; now: number }) {
+  const { job } = entry;
+  const rows = hostRows(job?.results);
+  const finished = isFinishedState(job?.state);
+  const doing = progressText(job);
+  const healthyHost = job?.state === 'succeeded' ? rows.find((r) => r.success)?.host : undefined;
+  const progress = job?.state === 'failed' ? null : stepProgress(rows.flatMap((r) => r.steps), finished);
+  const elapsed = formatElapsed(job?.startedAt, finished && job?.finishedAt ? Date.parse(job.finishedAt) : now);
+
+  if (entry.problem) return <ErrorText text={entry.problem} />;
+  return (
+    <>
+      <div className="fleet-status">
+        <span className={`badge ${job?.state === 'succeeded' ? 'badge--success' : job?.state === 'failed' ? 'badge--danger' : job?.state === 'running' ? 'badge--info' : 'badge--neutral'}`}>
+          {finished ? <span className="badge__dot" /> : <span className="spinner" style={{ width: 11, height: 11, borderWidth: 1.5 }} aria-hidden="true" />}
+          <strong style={{ fontWeight: 600 }}>{job ? STATE_LABEL[job.state] ?? job.state : 'Starting'}</strong>
+        </span>
+        {elapsed && <span className="subtle tnum">{finished ? 'took' : 'running for'} {elapsed}</span>}
+      </div>
+
+      {job?.state !== 'failed' && (
+        <div className={`fleet-progress${progress === null ? ' fleet-progress--unknown' : ''}${job?.state === 'succeeded' ? ' fleet-progress--done' : ''}`} aria-hidden="true">
+          <div className="fleet-progress__fill" style={progress === null ? undefined : { width: `${Math.round(progress * 100)}%` }} />
+        </div>
+      )}
+
+      {!finished && (
+        <p className="fleet-now">
+          {doing ? (
+            <>
+              Now: <span className="mono">{doing}</span>
+            </>
+          ) : job?.state === 'queued' ? (
+            'Waiting: the installer does one machine at a time.'
+          ) : (
+            'Connecting to the machine…'
+          )}
+        </p>
+      )}
+
+      {job?.state === 'succeeded' && (
+        <div className="fleet-success">
+          <span className="fleet-success__mark" aria-hidden="true">✓</span>
+          <span>
+            The node is healthy and takes servers now.{' '}
+            {healthyHost && <Link to={`/nodes/${encodeURIComponent(healthyHost)}`}>Open {healthyHost}</Link>}
+          </span>
+        </div>
+      )}
+      {job?.state === 'failed' && job.error && <ErrorText text={job.error} />}
+      {entry.pollError && <p role="alert" className="fleet-error">{entry.pollError}</p>}
+
+      {rows.map((r) => (
+        <section key={r.host} className="fleet-host">
+          <div className="fleet-host__head">
+            <span className="mono">{r.host}</span>
+            <span className="subtle">
+              {r.success === true ? (r.changed === false ? 'already a node, nothing changed' : 'done') : r.success === false ? `failed${r.step ? ` at ${r.step}` : ''}` : 'in progress'}
+            </span>
+          </div>
+          {r.error && r.error !== job?.error && <ErrorText text={r.error} />}
+          {r.steps.length > 0 && (
+            <ol className="fleet-steps">
+              {r.steps.map((s, i) => {
+                const tone = stepTone(s.outcome, finished);
+                return (
+                  <li key={`${s.name}-${i}`} className={`fleet-step fleet-step--${tone}`}>
+                    <span className="fleet-step__icon" aria-hidden="true">
+                      {tone === 'current' ? <span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> : STEP_ICON[tone]}
+                    </span>
+                    <span className="fleet-step__name">{s.name}</span>
+                    <span className="fleet-step__outcome">{s.outcome ? `: ${outcomeLabel(s.outcome)}` : tone === 'current' ? ': running' : ''}</span>
+                    {s.detail && <span className="fleet-step__detail">— {s.detail}</span>}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </section>
+      ))}
+
+      {job?.log && job.log.length > 0 && (
+        <details className="fleet-log" open={job.state === 'failed'}>
+          <summary>Log ({job.log.length} lines)</summary>
+          <pre className="mono">{job.log.join('\n')}</pre>
+        </details>
+      )}
+    </>
+  );
+}
+
+/** One line of the several-machines overview: how it is going, folded open to its detail. */
+function MachineRow({ entry, now }: { entry: Followed; now: number }) {
+  const state = stateOf(entry);
+  const doing = progressText(entry.job);
+  const failedAt = hostRows(entry.job?.results).find((r) => r.success === false)?.step;
+  const text =
+    state === 'refused' ? 'Not started'
+    : state === 'succeeded' ? 'Installed'
+    : state === 'failed' ? `Failed${failedAt ? ` at ${failedAt}` : ''}`
+    : state === 'running' ? (doing ? `Installing — ${doing.split(' — ')[0]}` : 'Installing')
+    : 'Waiting';
+  const tone = state === 'succeeded' ? 'done' : state === 'failed' || state === 'refused' ? 'failed' : state === 'running' ? 'current' : 'skipped';
+  return (
+    <details className="fleet-machine" open={state === 'failed' || state === 'refused'}>
+      <summary className={`fleet-step fleet-step--${tone}`}>
+        <span className="fleet-step__icon" aria-hidden="true">
+          {tone === 'current' ? <span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> : STEP_ICON[tone as StepTone]}
+        </span>
+        <span className="fleet-step__name mono">{entry.address}</span>
+        <span className="fleet-machine__state">{text}</span>
+      </summary>
+      <div className="fleet-machine__body">
+        <JobDetail entry={entry} now={now} />
+      </div>
+    </details>
+  );
+}
+
 export function FleetInstallForm({
   open = true,
   onCancel,
   onInstalled,
   onJobChange,
 }: {
-  /** False while hidden: nothing is drawn, but a running job is still followed. */
+  /** False while hidden: nothing is drawn, but running jobs are still followed. */
   open?: boolean;
   onCancel: () => void;
   onInstalled: () => void;
-  /** The job being followed, for the New node tile; null when there is none. */
-  onJobChange?: (job: InstallSummary | null) => void;
+  /** What is being followed, for the New node tile; null when nothing is. */
+  onJobChange?: (summary: InstallSummary | null) => void;
 }) {
   const titleId = useId();
-  const resumed = useRef(rememberedJob());
-  const [fields, setFields] = useState<FleetFormFields>(() => (resumed.current ? { ...EMPTY, address: resumed.current.address } : EMPTY));
+  const [fields, setFields] = useState<FleetFormFields>(EMPTY);
+  const [many, setMany] = useState(false);
+  const [machinesText, setMachinesText] = useState('');
   const [publicKey, setPublicKey] = useState<string | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [jobId, setJobId] = useState<string | null>(resumed.current?.jobId ?? null);
-  const [job, setJob] = useState<FleetJob | null>(null);
-  const [pollError, setPollError] = useState<string | null>(null);
+  const [followed, setFollowed] = useState<Followed[]>(() => rememberedJobs().map((r) => ({ address: r.address, jobId: r.jobId, job: null })));
   const [now, setNow] = useState(() => Date.now());
   const [fresh, setFresh] = useState(false);
-  const installed = useRef(false);
+  const announced = useRef(new Set<string>());
 
   useEffect(() => {
     let active = true;
@@ -148,32 +280,38 @@ export function FleetInstallForm({
     };
   }, []);
 
-  // Follow the job every few seconds until it is over.
+  // Follow every job that is not over, every few seconds.
+  const openIds = followed.filter((f) => f.jobId && !isOver(f)).map((f) => f.jobId as string).join(',');
   useEffect(() => {
-    if (!jobId) return;
+    if (!openIds) return;
     let active = true;
+    const ids = openIds.split(',');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      try {
-        const next = await getFleetInstallJob(jobId);
-        if (!active) return;
-        setJob(next);
-        setPollError(null);
-        if (isFinishedState(next.state)) {
-          forgetJob();
-          if (next.state === 'succeeded' && !installed.current) {
-            installed.current = true;
-            onInstalled();
+      const answers = await Promise.all(
+        ids.map(async (id) => {
+          try {
+            return { id, job: await getFleetInstallJob(id) };
+          } catch (e) {
+            // A job the runner no longer knows will not come back.
+            const gone = e instanceof ApiError && e.status === 404;
+            return { id, error: e instanceof Error ? e.message : 'Could not read the job', gone };
           }
-          return;
-        }
-      } catch (e) {
-        if (!active) return;
-        setPollError(e instanceof Error ? e.message : 'Could not read the job');
-        // A job the runner no longer knows will not come back.
-        if (e instanceof ApiError && e.status === 404) {
-          forgetJob();
-          return;
+        }),
+      );
+      if (!active) return;
+      setFollowed((list) =>
+        list.map((f) => {
+          const a = answers.find((x) => x.id === f.jobId);
+          if (!a) return f;
+          if ('job' in a && a.job) return { ...f, job: a.job, pollError: null };
+          return 'gone' in a && a.gone ? { ...f, problem: a.error } : { ...f, pollError: a.error };
+        }),
+      );
+      for (const a of answers) {
+        if ('job' in a && a.job?.state === 'succeeded' && !announced.current.has(a.id)) {
+          announced.current.add(a.id);
+          onInstalled();
         }
       }
       timer = setTimeout(poll, FLEET_POLL_MS);
@@ -183,24 +321,34 @@ export function FleetInstallForm({
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [jobId, onInstalled]);
+  }, [openIds, onInstalled]);
 
-  // A clock for "running for m:ss", only while a job runs and is on screen.
-  const running = Boolean(jobId) && !isFinishedState(job?.state);
+  // Keep what is still open, for a reload; forget it all once nothing is.
+  useEffect(() => {
+    rememberJobs(followed.filter((f) => f.jobId && !isOver(f)).map((f) => ({ jobId: f.jobId as string, address: f.address })));
+  }, [followed]);
+
+  // A clock for "running for m:ss", only while something runs and is on screen.
+  const running = followed.some((f) => !isOver(f));
   useEffect(() => {
     if (!running || !open) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [running, open]);
 
-  // Tell the page what is being followed, so the New node tile can say so.
-  const followedAddress = fields.address.trim() || job?.address || '';
-  const followedState = job?.state;
+  // Tell the page how it is going, so the New node tile can say so.
+  const counts = batchCounts(followed.map(stateOf));
+  const summaryKey = followed.length ? `${counts.total}:${counts.open}:${counts.failed}` : '';
   useEffect(() => {
-    onJobChange?.(jobId ? { address: followedAddress, state: followedState ?? 'running' } : null);
-    // followedAddress is left out on purpose: it only matters with a job, and the
-    // address field is not followed as it is typed.
-  }, [jobId, followedState, onJobChange]);
+    if (!onJobChange) return;
+    if (!followed.length) {
+      onJobChange(null);
+      return;
+    }
+    const what = followed.length === 1 ? followed[0].address : `${followed.length} machines`;
+    onJobChange({ what, state: counts.open > 0 ? 'running' : counts.failed > 0 ? 'failed' : 'succeeded' });
+    // summaryKey says everything the summary depends on.
+  }, [summaryKey, onJobChange]);
 
   const set = (key: keyof FleetFormFields) => (e: React.ChangeEvent<HTMLInputElement>) => setFields((f) => ({ ...f, [key]: e.target.value }));
   // "ubuntu@10.0.0.5" in the address field: the user goes where it belongs.
@@ -209,8 +357,8 @@ export function FleetInstallForm({
       const split = splitUserAtHost(f.address);
       return split && !f.user.trim() ? { ...f, address: split.address, user: split.user } : f;
     });
-  const formProblem = fleetFormProblem(fields, fresh);
   const line = publicKey ? authorizedKeysLine(publicKey) : null;
+  const machineList = useMemo(() => parseMachineList(machinesText), [machinesText]);
 
   const copy = async () => {
     if (!line) return;
@@ -223,155 +371,140 @@ export function FleetInstallForm({
     }
   };
 
-  const submit = async () => {
+  const fail = (e: unknown, fallback: string) => {
+    setSubmitError(e instanceof Error ? e.message : fallback);
+    const p = e instanceof ApiError ? e.body?.problems : undefined;
+    setProblems(Array.isArray(p) ? p.filter((x): x is string => typeof x === 'string') : []);
+  };
+
+  const submitOne = async () => {
     const split = splitUserAtHost(fields.address);
     const ready = split && !fields.user.trim() ? { ...fields, address: split.address, user: split.user } : fields;
     const problem = fleetFormProblem(ready, fresh);
-    if (problem) {
-      setSubmitError(problem);
-      return;
-    }
+    if (problem) return setSubmitError(problem);
     setFields(ready);
+    const { jobId } = await startFleetInstall(fleetInstallInput(ready, fresh));
+    setFollowed([{ address: ready.address.trim(), jobId, job: null }]);
+  };
+
+  const submitMany = async () => {
+    const { machines, problems: lineProblems } = machineList;
+    if (machines.length === 0) return setSubmitError('Enter at least one machine, one per line.');
+    if (lineProblems.length) {
+      setSubmitError('The list of machines has problems:');
+      return setProblems(lineProblems);
+    }
+    if (!fields.user.trim() && machines.some((m) => !m.user)) return setSubmitError('Enter the SSH user, or write user@address on every line.');
+    if (fresh && !fields.password) return setSubmitError('Enter the password: NexusFleet logs in with it once on every machine.');
+    const port = Number(fields.port.trim());
+    let jobs: FleetBatchJob[];
+    try {
+      ({ jobs } = await startFleetInstallBatch({
+        machines,
+        user: fields.user.trim(),
+        ...(fields.port.trim() && Number.isFinite(port) ? { port } : {}),
+        ...(fields.location.trim() ? { location: fields.location.trim() } : {}),
+        ...(fresh && fields.password ? { password: fields.password } : {}),
+        ...(fresh && fields.password && fields.sudoPassword ? { sudoPassword: fields.sudoPassword } : {}),
+      }));
+    } catch (e) {
+      // Nothing started: the runner could not be reached for the first machine.
+      const body = e instanceof ApiError ? (e.body as { jobs?: FleetBatchJob[] } | undefined) : undefined;
+      if (!body?.jobs?.length) throw e;
+      jobs = body.jobs;
+    }
+    setFollowed(
+      jobs.map((j) => ({
+        address: j.address,
+        jobId: j.jobId ?? null,
+        job: null,
+        ...(j.jobId ? {} : { problem: [j.error ?? 'The installer did not take this machine.', ...(j.problems ?? [])].join('\n') }),
+      })),
+    );
+  };
+
+  const submit = async () => {
     setBusy(true);
     setSubmitError(null);
     setProblems([]);
     try {
-      const { jobId: id } = await startFleetInstall(fleetInstallInput(ready, fresh));
+      await (many ? submitMany() : submitOne());
       // The passwords have done their job: nothing keeps them.
       setFields((f) => ({ ...f, password: '', sudoPassword: '' }));
-      rememberJob({ jobId: id, address: ready.address.trim() });
-      installed.current = false;
-      setJob(null);
-      setJobId(id);
     } catch (e) {
-      setSubmitError(e instanceof Error ? e.message : 'Could not start the install');
-      const p = e instanceof ApiError ? e.body?.problems : undefined;
-      setProblems(Array.isArray(p) ? p.filter((x): x is string => typeof x === 'string') : []);
+      fail(e, 'Could not start the install');
     } finally {
       setBusy(false);
     }
   };
 
-  const startOver = () => {
-    forgetJob();
-    setJobId(null);
-    setJob(null);
-    setPollError(null);
+  /** Back to the form; with `retry`, holding the machines that did not make it. */
+  const startOver = (retry = false) => {
+    if (retry) {
+      const again = followed.filter((f) => stateOf(f) === 'failed' || stateOf(f) === 'refused').map((f) => f.address);
+      if (again.length > 1 || many) {
+        setMany(true);
+        setMachinesText(again.join('\n'));
+      } else if (again.length === 1) setFields((f) => ({ ...f, address: again[0] }));
+    } else {
+      setFields(EMPTY);
+      setMachinesText('');
+    }
+    forgetJobs();
+    announced.current.clear();
+    setFollowed([]);
   };
 
   if (!open) return null;
 
-  if (jobId) {
-    const rows = hostRows(job?.results);
-    const finished = isFinishedState(job?.state);
-    const doing = progressText(job);
-    const elapsed = formatElapsed(job?.startedAt, finished && job?.finishedAt ? Date.parse(job.finishedAt) : now);
-    const healthyHost = job?.state === 'succeeded' ? rows.find((r) => r.success)?.host : undefined;
-    const allSteps = rows.flatMap((r) => r.steps);
-    const progress = job?.state === 'failed' ? null : stepProgress(allSteps, finished);
-    const badge =
-      job?.state === 'succeeded' ? 'badge--success' : job?.state === 'failed' ? 'badge--danger' : job?.state === 'running' ? 'badge--info' : 'badge--neutral';
+  if (followed.length > 0) {
+    const finished = counts.open === 0;
+    const single = followed.length === 1 ? followed[0] : null;
     const close = finished ? () => { startOver(); onCancel(); } : onCancel;
+    const what = single ? single.address : `${followed.length} machines`;
+    const verb = !finished ? 'Installing' : counts.failed === 0 ? 'Installed' : counts.installed === 0 ? 'Could not install' : 'Installed some of';
     return (
       <Dialog titleId={titleId} onClose={close}>
         <DialogHead
           titleId={titleId}
-          title={`${job?.state === 'succeeded' ? 'Installed' : job?.state === 'failed' ? 'Could not install' : 'Installing'} ${fields.address.trim() || job?.address || ''}`.trim()}
-          sub="NexusFleet sets the machine up over SSH and reports each step here."
+          title={`${verb} ${what}`}
+          sub={
+            single
+              ? 'NexusFleet sets the machine up over SSH and reports each step here.'
+              : finished
+                ? `${counts.installed} installed · ${counts.failed} failed`
+                : `${counts.installed} installed · ${counts.failed} failed · ${counts.open} to go — one machine at a time.`
+          }
           onClose={close}
           closeLabel={finished ? 'Close dialog' : 'Hide dialog'}
         />
         <div className="fleet-dialog__body" aria-live="polite">
-          <div className="fleet-status">
-            <span className={`badge ${badge}`}>
-              {finished ? <span className="badge__dot" /> : <span className="spinner" style={{ width: 11, height: 11, borderWidth: 1.5 }} aria-hidden="true" />}
-              <strong style={{ fontWeight: 600 }}>{job ? STATE_LABEL[job.state] ?? job.state : 'Starting'}</strong>
-            </span>
-            {elapsed && <span className="subtle tnum">{finished ? 'took' : 'running for'} {elapsed}</span>}
-            {!finished && !elapsed && <span className="subtle">— this takes a few minutes</span>}
-          </div>
-
-          {job?.state !== 'failed' && (
-            <div className={`fleet-progress${progress === null ? ' fleet-progress--unknown' : ''}${job?.state === 'succeeded' ? ' fleet-progress--done' : ''}`} aria-hidden="true">
-              <div className="fleet-progress__fill" style={progress === null ? undefined : { width: `${Math.round(progress * 100)}%` }} />
-            </div>
-          )}
-
-          {!finished && (
-            <p className="fleet-now">
-              {doing ? (
-                <>
-                  Now: <span className="mono">{doing}</span>
-                </>
-              ) : job?.state === 'queued' ? (
-                'Another install is running first; this one starts right after it.'
-              ) : (
-                'Connecting to the machine…'
-              )}
-            </p>
-          )}
-
-          {job?.state === 'succeeded' && (
-            <div className="fleet-success">
-              <span className="fleet-success__mark" aria-hidden="true">✓</span>
-              <span>
-                The node is healthy and takes servers now.{' '}
-                {healthyHost && <Link to={`/nodes/${encodeURIComponent(healthyHost)}`}>Open {healthyHost}</Link>}
-              </span>
-            </div>
-          )}
-          {job?.state === 'failed' && job.error && <ErrorText text={job.error} />}
-          {pollError && <p role="alert" className="fleet-error">{pollError}</p>}
-
-          {rows.map((r) => (
-            <section key={r.host} className="fleet-host">
-              <div className="fleet-host__head">
-                <span className="mono">{r.host}</span>
-                <span className="subtle">
-                  {r.success === true ? (r.changed === false ? 'already a node, nothing changed' : 'done') : r.success === false ? `failed${r.step ? ` at ${r.step}` : ''}` : 'in progress'}
-                </span>
+          {single ? (
+            <JobDetail entry={single} now={now} />
+          ) : (
+            <>
+              <div className={`fleet-progress${finished && counts.failed === 0 ? ' fleet-progress--done' : ''}`} aria-hidden="true">
+                <div className="fleet-progress__fill" style={{ width: `${Math.round(((counts.installed + counts.failed) / counts.total) * 100)}%` }} />
               </div>
-              {r.error && r.error !== job?.error && <ErrorText text={r.error} />}
-              {r.steps.length > 0 && (
-                <ol className="fleet-steps">
-                  {r.steps.map((s, i) => {
-                    const tone = stepTone(s.outcome, finished);
-                    return (
-                      <li key={`${s.name}-${i}`} className={`fleet-step fleet-step--${tone}`}>
-                        <span className="fleet-step__icon" aria-hidden="true">
-                          {tone === 'current' ? <span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} /> : STEP_ICON[tone]}
-                        </span>
-                        <span className="fleet-step__name">{s.name}</span>
-                        <span className="fleet-step__outcome">
-                          {s.outcome ? `: ${outcomeLabel(s.outcome)}` : tone === 'current' ? ': running' : ''}
-                        </span>
-                        {s.detail && <span className="fleet-step__detail">— {s.detail}</span>}
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-            </section>
-          ))}
-
-          {job?.log && job.log.length > 0 && (
-            <details className="fleet-log" open={job.state === 'failed'}>
-              <summary>Log ({job.log.length} lines)</summary>
-              <pre className="mono">{job.log.join('\n')}</pre>
-            </details>
+              <div className="fleet-machines">
+                {followed.map((f) => <MachineRow key={f.jobId ?? f.address} entry={f} now={now} />)}
+              </div>
+            </>
           )}
-          {!finished && <p className="subtle fleet-hint">You can hide this: the install keeps going, and New node shows it again.</p>}
+          {!finished && <p className="subtle fleet-hint">You can hide this: the install keeps going, and the New node tile shows how it goes.</p>}
         </div>
         <footer className="fleet-dialog__foot">
-          {job?.state === 'succeeded' && (
-            <button className="btn btn--ghost btn--sm" data-ripple onClick={() => { startOver(); setFields(EMPTY); }}>Install another</button>
+          {finished && counts.installed > 0 && (
+            <button className="btn btn--ghost btn--sm" data-ripple onClick={() => startOver()}>Install another</button>
           )}
           <span style={{ flex: 1 }} />
           <button className="btn btn--secondary btn--sm" data-ripple onClick={close}>
             {finished ? 'Close' : 'Hide'}
           </button>
-          {job?.state === 'failed' && (
-            <button className="btn btn--primary btn--sm" data-ripple onClick={startOver}>Try again</button>
+          {finished && counts.failed > 0 && (
+            <button className="btn btn--primary btn--sm" data-ripple onClick={() => startOver(true)}>
+              {counts.failed > 1 ? `Try ${counts.failed} again` : 'Try again'}
+            </button>
           )}
         </footer>
       </Dialog>
@@ -409,6 +542,9 @@ export function FleetInstallForm({
     </label>
   );
 
+  const count = machineList.machines.length;
+  const userHint = many ? 'Unless a line says user@address.' : undefined;
+
   return (
     <Dialog titleId={titleId} onClose={onCancel}>
       <form
@@ -423,8 +559,8 @@ export function FleetInstallForm({
           title="Install node"
           sub={
             <>
-              NexusFleet installs Docker and the node agent over SSH, then waits until the node is healthy.
-              <InfoHint text="The machine needs Ubuntu with SSH on and a user that may use sudo. NexusFleet uses this panel's own secrets for the agent, so there is nothing to copy by hand." label="What does install need?" />
+              NexusFleet installs Docker and the agent over SSH.{' '}
+              <Link to="/guide/nodes" target="_blank" rel="noopener">How it works</Link>
             </>
           }
           onClose={onCancel}
@@ -432,22 +568,14 @@ export function FleetInstallForm({
         />
         <div className="fleet-dialog__body">
           <fieldset className="fleet-ways">
-            <legend className="fleet-section">How does the installer get in?</legend>
-            {way(false, 'I add its key on the machine (one line to paste)', 'Works for any machine you can already log in to.')}
-            {way(true, 'It is a freshly installed machine: use its user’s password once', 'NexusFleet adds its key itself, then forgets the password.')}
+            <legend className="fleet-section">How does NexusFleet log in?</legend>
+            {way(false, 'SSH key', 'You run one command on the machine first.')}
+            {way(true, 'Password', 'For a fresh install: used once, then forgotten.')}
           </fieldset>
 
-          {fresh ? (
-            <p className="fleet-note">
-              NexusFleet logs in once with this password, adds its key and lets the user use sudo without a password. After that
-              it only uses the key. The password is not stored or logged. The machine must allow password logins (Ubuntu Server
-              does by default).
-            </p>
-          ) : (
+          {!fresh && (
             <div className="fleet-block">
-              <div className="fleet-section">
-                <span className="fleet-num">1</span> On the new machine, as the SSH user below, run this once — it lets the installer log in:
-              </div>
+              <div className="fleet-section">Run this on {many ? 'each machine' : 'the machine'}, as the SSH user:</div>
               {keyError ? (
                 <p role="alert" className="fleet-error">{keyError}</p>
               ) : line ? (
@@ -462,23 +590,47 @@ export function FleetInstallForm({
           )}
 
           <div className="fleet-block">
-            <div className="fleet-section">
-              {!fresh && <span className="fleet-num">2</span>} Tell NexusFleet where the machine is:
+            <div className="fleet-section fleet-section--split">
+              <span>{many ? 'Machines' : 'Machine'}</span>
+              <span className="fleet-seg" role="group" aria-label="How many machines">
+                <button type="button" className={!many ? 'is-on' : ''} aria-pressed={!many} onClick={() => setMany(false)}>One</button>
+                <button type="button" className={many ? 'is-on' : ''} aria-pressed={many} onClick={() => setMany(true)}>Several</button>
+              </span>
             </div>
             <div className="fleet-grid">
-              {field('address', 'Address', '192.168.1.20 or host.example.com', { onBlur: splitAddress, className: 'fleet-field--wide', hint: 'ubuntu@192.168.1.20 works too.', autoFocus: true })}
-              {field('user', 'SSH user', 'ubuntu', { className: 'fleet-field--span2' })}
+              {many ? (
+                <label className="fleet-field fleet-field--wide">
+                  <span className="fleet-field__label">
+                    One per line <span className="subtle" style={{ fontWeight: 400 }}>— address, optionally a name after it</span>
+                  </span>
+                  <textarea
+                    className="input mono fleet-textarea"
+                    rows={5}
+                    placeholder={'192.168.1.21\n192.168.1.22 node-attic\nubuntu@192.168.1.23'}
+                    value={machinesText}
+                    onChange={(e) => setMachinesText(e.target.value)}
+                    spellCheck={false}
+                    data-autofocus
+                  />
+                  <span className="fleet-field__hint">
+                    {count === 0 ? `Up to ${MAX_MACHINES}. Lines starting with # are skipped.` : `${count} machine${count === 1 ? '' : 's'}${count > MAX_MACHINES ? ` — at most ${MAX_MACHINES}` : ''}`}
+                  </span>
+                </label>
+              ) : (
+                field('address', 'Address', '192.168.1.20 or host.example.com', { onBlur: splitAddress, className: 'fleet-field--wide', autoFocus: true })
+              )}
+              {field('user', 'SSH user', 'ubuntu', { className: 'fleet-field--span2', hint: userHint })}
               {field('port', 'SSH port', '22', { inputMode: 'numeric' })}
-              {fresh && field('password', 'Password of the SSH user', '', { secret: true })}
-              {fresh && field('sudoPassword', 'Sudo password', 'only if it differs', { secret: true, optional: true, className: 'fleet-field--rest' })}
-              {field('name', 'Node name', 'node-<address>', { optional: true })}
-              {field('location', 'Location', 'home-server, hetzner-fsn1, …', { optional: true })}
+              {fresh && field('password', 'Login password', '', { secret: true, className: 'fleet-field--span2' })}
+              {fresh && field('sudoPassword', 'Sudo password', 'if different', { secret: true, optional: true })}
+              {!many && field('name', 'Node name', 'node-<address>', { optional: true, className: 'fleet-field--half' })}
+              {field('location', 'Location', 'home-server, rack 1, …', { optional: true, className: many ? 'fleet-field--wide' : 'fleet-field--rest' })}
             </div>
           </div>
 
-          {(submitError || (formProblem && fields.address.trim() && fields.user.trim())) && (
+          {submitError && (
             <div role="alert" className="fleet-error">
-              {submitError ?? formProblem}
+              {submitError}
               {problems.length > 0 && (
                 <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                   {problems.map((p) => <li key={p}>{p}</li>)}
@@ -490,7 +642,9 @@ export function FleetInstallForm({
         <footer className="fleet-dialog__foot">
           <span style={{ flex: 1 }} />
           <button type="button" className="btn btn--secondary btn--sm" data-ripple onClick={onCancel}>Cancel</button>
-          <button type="submit" className="btn btn--primary btn--sm" data-ripple disabled={busy} style={{ minWidth: 110 }}>{busy ? 'Starting…' : 'Install'}</button>
+          <button type="submit" className="btn btn--primary btn--sm" data-ripple disabled={busy} style={{ minWidth: 110 }}>
+            {busy ? 'Starting…' : many && count > 1 ? `Install ${count}` : 'Install'}
+          </button>
         </footer>
       </form>
     </Dialog>

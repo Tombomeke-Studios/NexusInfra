@@ -2611,12 +2611,73 @@ summary.domain-group__head::before {
 .fleet-field--rest {
   grid-column: 2 / -1;
 }
-/* The two optional fields share one row. */
-.fleet-grid > .fleet-field:nth-last-child(2) {
+.fleet-field--half {
   grid-column: 1 / 2;
 }
-.fleet-grid > .fleet-field:last-child {
-  grid-column: 2 / -1;
+.fleet-textarea {
+  height: auto;
+  min-height: 112px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  resize: vertical;
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+.fleet-section--split {
+  justify-content: space-between;
+}
+/* One / Several: a small segmented switch beside the section title. */
+.fleet-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+}
+.fleet-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 550;
+  padding: 3px 12px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+}
+.fleet-seg button.is-on {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.12));
+}
+.fleet-machines {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.fleet-machine + .fleet-machine {
+  border-top: 1px solid var(--color-border);
+}
+.fleet-machine > summary {
+  list-style: none;
+  cursor: pointer;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+.fleet-machine > summary::-webkit-details-marker {
+  display: none;
+}
+.fleet-machine__state {
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+.fleet-machine__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 12px 14px;
 }
 .fleet-field__label {
   font-size: 0.76rem;
@@ -2828,6 +2889,135 @@ summary.domain-group__head::before {
   margin: -4px 0 0;
   font-size: 0.75rem;
 }
+/* ── Guide pages (/guide/nodes, #579) ─────────────────────────────────── */
+.guide {
+  line-height: 1.6;
+  font-size: 0.92rem;
+}
+.guide h1 {
+  font-size: 1.5rem;
+  margin: 4px 0 10px;
+}
+.guide h2 {
+  font-size: 1.08rem;
+  margin: 34px 0 10px;
+}
+.guide h3 {
+  font-size: 0.98rem;
+  margin: 0 0 2px;
+}
+.guide p {
+  margin: 0 0 12px;
+}
+.guide__crumb {
+  font-size: 0.8rem;
+  color: var(--color-text-subtle);
+}
+.guide__lead {
+  font-size: 1rem;
+  color: var(--color-text-muted);
+}
+.guide__note {
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 40%, transparent);
+  background: var(--color-warning-soft);
+  font-size: 0.86rem;
+}
+.guide-steps {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.guide-steps li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+}
+.guide-steps strong {
+  color: var(--color-text);
+  font-size: 0.9rem;
+}
+.guide-steps__num {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.guide-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.guide-compare section {
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+.guide-compare__when {
+  color: var(--color-primary);
+  font-size: 0.84rem;
+  font-weight: 550;
+}
+.guide-compare dl,
+.guide-faq {
+  margin: 0;
+}
+.guide-compare dt,
+.guide-faq dt {
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-subtle);
+  margin-top: 10px;
+}
+.guide-faq dt {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.9rem;
+  color: var(--color-text);
+  margin-top: 14px;
+}
+.guide-compare dd,
+.guide-faq dd {
+  margin: 2px 0 0;
+  font-size: 0.86rem;
+  color: var(--color-text-muted);
+}
+.guide-list {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+.guide-list li {
+  margin-bottom: 4px;
+}
+@media (max-width: 720px) {
+  .guide-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .guide-compare {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* The New node tile while an install runs. */
 .node-add__note {
   font-size: 0.76rem;
@@ -2846,8 +3036,7 @@ summary.domain-group__head::before {
   .fleet-grid {
     grid-template-columns: minmax(0, 1fr) 84px;
   }
-  .fleet-grid > .fleet-field:nth-last-child(2),
-  .fleet-grid > .fleet-field:last-child,
+  .fleet-field--half,
   .fleet-field--rest {
     grid-column: 1 / -1;
   }
