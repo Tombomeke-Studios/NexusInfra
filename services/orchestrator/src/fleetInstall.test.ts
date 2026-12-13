@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { InMemoryRepository } from './repository.js';
-import { createFleetInstallRouter, INSTALL_TOKEN_TTL_MS, parseInstallInput } from './fleetInstall.js';
+import { createFleetInstallRouter, INSTALL_TOKEN_TTL_MS, installTokenTtlMs, MAX_INSTALL_BATCH, parseInstallInput, RUNNER_JOB_LIMIT_MS } from './fleetInstall.js';
 import { FleetRunnerError, type FleetJob, type FleetRunner } from './fleetRunner.js';
 import { authenticateApiToken } from './auth.js';
 
@@ -236,5 +236,105 @@ describe('the NexusFleet install routes', () => {
     await request(app).post('/nodes/install').send({ address: '10.0.0.6', user: 'fleet' });
     const tokens = await repo.listApiTokens(ADMIN.id);
     expect(tokens.map((t) => t.name)).toEqual(['NexusFleet install 10.0.0.6']);
+  });
+});
+
+// Several machines at once, and tokens that outlive the runner's queue (#579).
+describe('installing several machines', () => {
+  let repo: InMemoryRepository;
+  let runner: ReturnType<typeof fakeRunner>;
+
+  beforeEach(async () => {
+    repo = new InMemoryRepository();
+    await repo.createUser({ id: ADMIN.id, email: 'root@example.com', displayName: 'root', passwordHash: '!', platformRole: 'admin' });
+    runner = fakeRunner();
+  });
+
+  it('gives a job queued behind others a token that lasts their wait too', async () => {
+    expect(installTokenTtlMs(0)).toBe(INSTALL_TOKEN_TTL_MS);
+    expect(installTokenTtlMs(2)).toBe(INSTALL_TOKEN_TTL_MS + 2 * RUNNER_JOB_LIMIT_MS);
+    // Never unbounded, whatever the panel thinks is ahead.
+    expect(installTokenTtlMs(500)).toBe(INSTALL_TOKEN_TTL_MS + MAX_INSTALL_BATCH * RUNNER_JOB_LIMIT_MS);
+  });
+
+  it('starts one job per machine, in order, with the shared fields and a token each', async () => {
+    const now = Date.now();
+    const res = await request(appFor(repo, runner, ADMIN, () => now))
+      .post('/nodes/install/batch')
+      .send({ machines: [{ address: '10.0.0.5' }, { address: '10.0.0.6', user: 'pi', name: 'node-b' }], user: 'tom', port: 22, location: 'lab', password: 'fresh-fake' });
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual({ jobs: [{ address: '10.0.0.5', jobId: 'job-1' }, { address: '10.0.0.6', jobId: 'job-2' }] });
+    expect(JSON.stringify(res.body)).not.toContain('fresh-fake');
+    expect(runner.started.map(({ apiToken: _t, ...rest }) => rest)).toEqual([
+      { address: '10.0.0.5', user: 'tom', port: 22, location: 'lab', password: 'fresh-fake' },
+      { address: '10.0.0.6', user: 'pi', port: 22, name: 'node-b', location: 'lab', password: 'fresh-fake' },
+    ]);
+    const tokens = await repo.listApiTokens(ADMIN.id);
+    expect(tokens.map((t) => t.expiresAt).sort()).toEqual([
+      new Date(now + installTokenTtlMs(0)).toISOString(),
+      new Date(now + installTokenTtlMs(1)).toISOString(),
+    ]);
+  });
+
+  it('checks the whole list before starting anything, naming the machine of each problem', async () => {
+    const res = await request(appFor(repo, runner))
+      .post('/nodes/install/batch')
+      .send({ machines: [{ address: '10.0.0.5', name: 'node-a' }, { address: '-oProxy' }, { address: '10.0.0.5' }, { address: '10.0.0.7', name: 'node-a' }], user: 'tom' });
+    expect(res.status).toBe(400);
+    expect(res.body.problems).toEqual([
+      expect.stringMatching(/^machine 2 \(-oProxy\): address/),
+      'machine 3 (10.0.0.5): this address is in the list twice',
+      'machine 4 (10.0.0.7): another machine already has the name node-a',
+    ]);
+    expect(runner.startJob).not.toHaveBeenCalled();
+    expect(await repo.listApiTokens(ADMIN.id)).toEqual([]);
+  });
+
+  it('refuses an empty list and one longer than the limit', async () => {
+    const app = appFor(repo, runner);
+    expect((await request(app).post('/nodes/install/batch').send({ machines: [], user: 'tom' })).status).toBe(400);
+    const many = Array.from({ length: MAX_INSTALL_BATCH + 1 }, (_, i) => ({ address: `10.0.1.${i + 1}` }));
+    const res = await request(app).post('/nodes/install/batch').send({ machines: many, user: 'tom' });
+    expect(res.body.problems).toEqual([`machines: at most ${MAX_INSTALL_BATCH} at once`]);
+  });
+
+  it('reports a machine the runner refuses on its own line, and still starts the rest', async () => {
+    runner.startJob = vi.fn(async (input) => {
+      if (input.address === '10.0.0.6') throw new FleetRunnerError('the host is refused', 400, ['address: not in the inventory']);
+      runner.started.push({ ...input });
+      return { id: `job-${runner.started.length}`, state: 'queued' as const };
+    });
+    const res = await request(appFor(repo, runner))
+      .post('/nodes/install/batch')
+      .send({ machines: [{ address: '10.0.0.5' }, { address: '10.0.0.6' }, { address: '10.0.0.7' }], user: 'tom' });
+    expect(res.status).toBe(202);
+    expect(res.body.jobs).toEqual([
+      { address: '10.0.0.5', jobId: 'job-1' },
+      { address: '10.0.0.6', error: 'the host is refused', problems: ['address: not in the inventory'] },
+      { address: '10.0.0.7', jobId: 'job-2' },
+    ]);
+    // The refused machine's token went with it.
+    expect(await repo.listApiTokens(ADMIN.id)).toHaveLength(2);
+  });
+
+  it('stops at an unreachable runner and answers 502 when nothing started', async () => {
+    runner.startJob = vi.fn(async () => {
+      throw new FleetRunnerError('the NexusFleet runner could not be reached', null);
+    });
+    const res = await request(appFor(repo, runner))
+      .post('/nodes/install/batch')
+      .send({ machines: [{ address: '10.0.0.5' }, { address: '10.0.0.6' }], user: 'tom' });
+    expect(res.status).toBe(502);
+    expect(res.body.jobs).toEqual([{ address: '10.0.0.5', error: 'the NexusFleet runner could not be reached' }]);
+    expect(runner.startJob).toHaveBeenCalledTimes(1);
+    expect(await repo.listApiTokens(ADMIN.id)).toEqual([]);
+  });
+
+  it('is for signed-in platform administrators only, like one machine', async () => {
+    expect((await request(appFor(repo, runner, MEMBER)).post('/nodes/install/batch').send({ machines: [{ address: '10.0.0.5' }], user: 'tom' })).status).toBe(403);
+    const viaToken = appFor(repo, runner, { ...ADMIN, tokenId: 'tok-1', scopes: ['write', 'admin'] });
+    expect((await request(viaToken).post('/nodes/install/batch').send({ machines: [{ address: '10.0.0.5' }], user: 'tom' })).status).toBe(403);
+    expect((await request(appFor(repo, null)).post('/nodes/install/batch').send({ machines: [{ address: '10.0.0.5' }], user: 'tom' })).status).toBe(404);
+    expect(runner.startJob).not.toHaveBeenCalled();
   });
 });
