@@ -3043,6 +3043,10 @@ summary.domain-group__head::before {
   .fleet-field--span2 {
     grid-column: 1 / 2;
   }
+  /* A password label beside the port does not fit on a phone. */
+  .fleet-field--phone-full {
+    grid-column: 1 / -1;
+  }
   .fleet-dialog__head,
   .fleet-dialog__body,
   .fleet-dialog__foot {

@@ -621,8 +621,8 @@ export function FleetInstallForm({
               )}
               {field('user', 'SSH user', 'ubuntu', { className: 'fleet-field--span2', hint: userHint })}
               {field('port', 'SSH port', '22', { inputMode: 'numeric' })}
-              {fresh && field('password', 'Login password', '', { secret: true, className: 'fleet-field--span2' })}
-              {fresh && field('sudoPassword', 'Sudo password', 'if different', { secret: true, optional: true })}
+              {fresh && field('password', 'Login password', '', { secret: true, className: 'fleet-field--span2 fleet-field--phone-full' })}
+              {fresh && field('sudoPassword', 'Sudo password', 'if different', { secret: true, optional: true, className: 'fleet-field--phone-full' })}
               {!many && field('name', 'Node name', 'node-<address>', { optional: true, className: 'fleet-field--half' })}
               {field('location', 'Location', 'home-server, rack 1, …', { optional: true, className: many ? 'fleet-field--wide' : 'fleet-field--rest' })}
             </div>
