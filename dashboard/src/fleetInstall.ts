@@ -147,6 +147,48 @@ export function outcomeLabel(outcome: string): string {
   return OUTCOME_LABEL[outcome] ?? outcome;
 }
 
+/** The install being followed, as the New node tile shows it (#579). */
+export interface InstallSummary {
+  address: string;
+  state: FleetJobState;
+}
+
+/** How a step is drawn: its icon and colour in the install dialog's step list. */
+export type StepTone = 'done' | 'unchanged' | 'failed' | 'skipped' | 'current';
+
+/**
+ * A step's outcome as a tone. A step without an outcome yet is the one NexusFleet is on
+ * while the job runs, and one that never got one once it is over. An outcome this panel
+ * does not know is drawn as done rather than as a failure it cannot vouch for.
+ */
+export function stepTone(outcome: string, finished: boolean): StepTone {
+  switch (outcome) {
+    case 'Failed':
+      return 'failed';
+    case 'AlreadyDone':
+      return 'unchanged';
+    case 'NotRun':
+    case 'RolledBack':
+      return 'skipped';
+    case '':
+      return finished ? 'skipped' : 'current';
+    default:
+      return 'done';
+  }
+}
+
+/**
+ * How far the job is, from 0 to 1, for the progress bar: the steps with an outcome over
+ * all steps NexusFleet has reported. Null before it reports any — the bar then shows
+ * that something is happening without claiming how much.
+ */
+export function stepProgress(steps: StepRow[], finished: boolean): number | null {
+  if (finished) return 1;
+  if (steps.length === 0) return null;
+  const settled = steps.filter((s) => s.outcome !== '').length;
+  return Math.min(0.95, settled / steps.length);
+}
+
 /** How long a job has been going, as m:ss (or h:mm:ss). */
 export function formatElapsed(fromIso: string | null | undefined, nowMs: number): string | null {
   const from = fromIso ? Date.parse(fromIso) : NaN;

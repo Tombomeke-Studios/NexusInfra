@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, forgetJob, formatElapsed, hostRows, outcomeLabel, progressText, rememberedJob, rememberJob, splitFix, splitUserAtHost } from './fleetInstall';
+import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, forgetJob, formatElapsed, hostRows, outcomeLabel, progressText, rememberedJob, rememberJob, splitFix, splitUserAtHost, stepProgress, stepTone } from './fleetInstall';
 
 // The New node form's NexusFleet half (#522), pure.
 
@@ -97,3 +97,31 @@ describe('the remembered job', () => {
   });
 });
 
+
+describe('the step list (#579)', () => {
+  const step = (outcome: string) => ({ name: 'Docker', outcome, detail: null });
+
+  it('draws each outcome NexusFleet reports with its own tone', () => {
+    expect(stepTone('Applied', false)).toBe('done');
+    expect(stepTone('AlreadyDone', false)).toBe('unchanged');
+    expect(stepTone('Failed', true)).toBe('failed');
+    expect(stepTone('NotRun', true)).toBe('skipped');
+    expect(stepTone('RolledBack', true)).toBe('skipped');
+  });
+
+  it('marks the step without an outcome as current while the job runs, and as skipped once it is over', () => {
+    expect(stepTone('', false)).toBe('current');
+    expect(stepTone('', true)).toBe('skipped');
+  });
+
+  it('never draws an outcome it does not know as a failure', () => {
+    expect(stepTone('SomethingNew', false)).toBe('done');
+  });
+
+  it('measures progress by the steps that have an outcome, and never claims done before the job is', () => {
+    expect(stepProgress([], false)).toBeNull();
+    expect(stepProgress([step('Applied'), step('')], false)).toBe(0.5);
+    expect(stepProgress([step('Applied'), step('Applied')], false)).toBe(0.95);
+    expect(stepProgress([step('Failed')], true)).toBe(1);
+  });
+});

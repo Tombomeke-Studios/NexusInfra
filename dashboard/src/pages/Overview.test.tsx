@@ -415,6 +415,22 @@ describe('Overview — installing a node through NexusFleet', () => {
     expect(await screen.findByText('Installing 10.0.0.5')).toBeInTheDocument();
   });
 
+  it('opens as a dialog, and keeps following a hidden install on the New node tile (#579)', async () => {
+    await openForm();
+    expect(screen.getByRole('dialog', { name: 'Install node' })).toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    await screen.findByText('Installing');
+    await userEvent.click(screen.getByRole('button', { name: 'Hide' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(await screen.findByText('Installing 10.0.0.5')).toBeInTheDocument();
+    // Hidden, the job is still asked about: the tile hears that it failed.
+    jobAnswers = [{ body: { id: 'job-1', state: 'failed', error: 'SSH authentication failed. Fix: add the key', results: [] } }];
+    expect(await screen.findByText('Install of 10.0.0.5 failed', {}, { timeout: 4000 })).toBeInTheDocument();
+  });
+
   it('links to the new node once it is healthy', async () => {
     jobAnswers = [{ body: { id: 'job-1', state: 'succeeded', results: [{ Host: 'node-10-0-0-5', Success: true, Changed: true, Steps: [{ Step: 'Docker', Outcome: 'Applied' }] }] } }];
     await openForm();

@@ -6,6 +6,7 @@ import { useToast } from '../components/Toast';
 import { useDialog } from '../components/Dialog';
 import { InfoHint } from '../components/InfoHint';
 import { FleetInstallForm } from '../components/FleetInstallForm';
+import { rememberedJob, type InstallSummary } from '../fleetInstall';
 import { useEdition } from '../edition';
 import { formatBytes, formatRelative } from '../format';
 import { recentActivity, type ActivityTone } from '../activity';
@@ -41,6 +42,12 @@ export function Overview() {
   const { confirm } = useDialog();
   // With NexusFleet's runner the New node form installs the machine (#522).
   const fleetInstall = useEdition().features.includes('fleet-install');
+  // The install being followed (#579). The dialog stays mounted while one runs, hidden or
+  // not, so it keeps following it: the tile says how it is going, and success still toasts.
+  const [install, setInstall] = useState<InstallSummary | null>(() => {
+    const job = rememberedJob();
+    return job ? { address: job.address, state: 'running' } : null;
+  });
   const navigate = useNavigate();
 
   const refresh = useCallback(
@@ -329,17 +336,30 @@ export function Overview() {
           );
         })}
 
-        {!addingNode ? (
+        {/* With NexusFleet the install opens as a dialog (#579), so the tile stays;
+            it says so when an install is still running in the background. */}
+        {!addingNode || fleetInstall ? (
           <button className="node-add" data-ripple onClick={() => setAddingNode(true)}>
             <span style={{ fontSize: '1.6rem', lineHeight: 1, fontWeight: 300 }}>+</span>
             <span style={{ fontWeight: 600, fontSize: '.9rem' }}>New node</span>
+            {fleetInstall && install && !addingNode && install.state !== 'succeeded' && (
+              <span className={`node-add__note${install.state === 'failed' ? ' node-add__note--failed' : ''}`}>
+                {install.state === 'failed' ? (
+                  <>Install of {install.address} failed</>
+                ) : (
+                  <>
+                    <span className="spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} aria-hidden="true" />
+                    Installing {install.address}
+                  </>
+                )}
+              </span>
+            )}
           </button>
         ) : (
-          fleetInstall ? (
-            <FleetInstallForm onCancel={() => setAddingNode(false)} onInstalled={onFleetInstalled} />
-          ) : (
-            <AddNodeForm onCancel={() => setAddingNode(false)} onCreate={addNode} />
-          )
+          <AddNodeForm onCancel={() => setAddingNode(false)} onCreate={addNode} />
+        )}
+        {fleetInstall && (addingNode || install) && (
+          <FleetInstallForm open={addingNode} onCancel={() => setAddingNode(false)} onInstalled={onFleetInstalled} onJobChange={setInstall} />
         )}
       </div>
 

@@ -2428,3 +2428,436 @@ summary.domain-group__head::before {
     height: 18px;
   }
 }
+
+/* ── Installing a node through NexusFleet (#522, #579) ──────────────────────
+   A dialog of its own: in one cell of the node grid the key line wrapped over
+   nine lines and the steps were squeezed into a column. */
+.fleet-scrim {
+  align-items: flex-start;
+  overflow-y: auto;
+  padding: max(24px, 6vh) 16px 24px;
+}
+.fleet-dialog {
+  width: 100%;
+  max-width: 660px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-lg);
+  animation: rise 220ms var(--ease-out) both;
+  min-width: 0;
+}
+.fleet-dialog__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+.fleet-dialog__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.fleet-dialog__title {
+  margin: 0 0 3px;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+.fleet-dialog__sub {
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+.fleet-dialog__body {
+  padding: 18px 22px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.fleet-dialog__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--color-border);
+  margin-top: 12px;
+}
+.fleet-section {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text);
+  margin-bottom: 8px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fleet-num {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.fleet-ways {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  min-width: 0;
+}
+.fleet-way {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: border-color 160ms, background 160ms, box-shadow 160ms;
+}
+.fleet-way:hover {
+  border-color: var(--color-border-strong);
+}
+.fleet-way--on {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 6%, transparent);
+  box-shadow: 0 0 0 1px var(--color-primary) inset;
+}
+.fleet-way input {
+  margin: 3px 0 0;
+  accent-color: var(--color-primary-solid);
+}
+.fleet-way__title {
+  display: block;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.fleet-way__text {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.77rem;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+.fleet-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--color-surface-2);
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+.fleet-code {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface-2);
+  min-width: 0;
+}
+.fleet-code pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 0.74rem;
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
+}
+.fleet-code__copy {
+  flex: none;
+  align-self: center;
+  margin: 0 8px;
+}
+.fleet-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px;
+  gap: 12px;
+}
+.fleet-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.fleet-field--wide {
+  grid-column: 1 / -1;
+}
+.fleet-field--span2 {
+  grid-column: 1 / 3;
+}
+.fleet-field--rest {
+  grid-column: 2 / -1;
+}
+/* The two optional fields share one row. */
+.fleet-grid > .fleet-field:nth-last-child(2) {
+  grid-column: 1 / 2;
+}
+.fleet-grid > .fleet-field:last-child {
+  grid-column: 2 / -1;
+}
+.fleet-field__label {
+  font-size: 0.76rem;
+  font-weight: 550;
+  color: var(--color-text-muted);
+}
+.fleet-field__hint {
+  font-size: 0.72rem;
+  color: var(--color-text-subtle);
+}
+.fleet-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fleet-error__fix {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--color-danger) 25%, transparent);
+  color: var(--color-text);
+}
+
+/* The running install */
+.fleet-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.84rem;
+}
+.fleet-status .badge {
+  text-transform: none;
+}
+.fleet-progress {
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  overflow: hidden;
+}
+.fleet-progress__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-primary-solid);
+  transition: width 600ms var(--ease-out);
+}
+.fleet-progress--done .fleet-progress__fill {
+  background: var(--color-success);
+}
+.fleet-progress--unknown .fleet-progress__fill {
+  width: 30%;
+  animation: fleet-sweep 1.4s ease-in-out infinite;
+}
+@keyframes fleet-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fleet-progress--unknown .fleet-progress__fill {
+    animation: none;
+    width: 100%;
+    opacity: 0.35;
+  }
+}
+.fleet-now {
+  margin: -6px 0 0;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.fleet-success {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--color-success-soft);
+  font-size: 0.86rem;
+}
+.fleet-success__mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-success);
+  color: var(--color-surface);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.fleet-host {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.fleet-host__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 9px 12px;
+  background: var(--color-surface-2);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.fleet-host__head .subtle {
+  font-weight: 400;
+}
+.fleet-host > .fleet-error {
+  margin: 10px 12px 0;
+}
+.fleet-steps {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+}
+.fleet-step {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  padding: 5px 12px;
+  font-size: 0.82rem;
+}
+.fleet-step__icon {
+  flex: none;
+  align-self: center;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-border-strong);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--color-surface);
+}
+.fleet-step__name {
+  font-weight: 550;
+}
+.fleet-step__outcome,
+.fleet-step__detail {
+  color: var(--color-text-muted);
+}
+/* Flex trims a leading space, so the gap before the detail is a margin. */
+.fleet-step__detail {
+  margin-left: 0.4em;
+  overflow-wrap: anywhere;
+}
+.fleet-step--done .fleet-step__icon {
+  background: var(--color-success);
+  border-color: var(--color-success);
+}
+.fleet-step--unchanged .fleet-step__icon {
+  background: var(--color-neutral);
+  border-color: var(--color-neutral);
+}
+.fleet-step--failed .fleet-step__icon {
+  background: var(--color-danger-solid);
+  border-color: var(--color-danger-solid);
+}
+.fleet-step--failed .fleet-step__outcome {
+  color: var(--color-danger);
+}
+.fleet-step--current {
+  background: color-mix(in srgb, var(--color-primary) 6%, transparent);
+}
+.fleet-step--current .fleet-step__icon {
+  border: 0;
+  color: var(--color-primary);
+}
+.fleet-step--skipped .fleet-step__name,
+.fleet-step--skipped .fleet-step__outcome {
+  color: var(--color-text-subtle);
+}
+.fleet-log summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 550;
+  color: var(--color-text-muted);
+}
+/* A terminal in both themes: the log reads as output, not as panel copy. */
+.fleet-log pre {
+  margin: 8px 0 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: #0d1117;
+  color: #d1d7e0;
+  font-size: 0.72rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fleet-hint {
+  margin: -4px 0 0;
+  font-size: 0.75rem;
+}
+/* The New node tile while an install runs. */
+.node-add__note {
+  font-size: 0.76rem;
+  color: var(--color-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.node-add__note--failed {
+  color: var(--color-danger);
+}
+@media (max-width: 560px) {
+  .fleet-ways {
+    grid-template-columns: 1fr;
+  }
+  .fleet-grid {
+    grid-template-columns: minmax(0, 1fr) 84px;
+  }
+  .fleet-grid > .fleet-field:nth-last-child(2),
+  .fleet-grid > .fleet-field:last-child,
+  .fleet-field--rest {
+    grid-column: 1 / -1;
+  }
+  .fleet-field--span2 {
+    grid-column: 1 / 2;
+  }
+  .fleet-dialog__head,
+  .fleet-dialog__body,
+  .fleet-dialog__foot {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
