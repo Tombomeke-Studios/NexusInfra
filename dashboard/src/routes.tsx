@@ -8,6 +8,7 @@ import { NewDeployment } from './pages/NewDeployment';
 import { Servers } from './pages/Servers';
 import { ServerDetail } from './pages/ServerDetail';
 import { NodeDetail } from './pages/NodeDetail';
+import { NodeGuide } from './pages/NodeGuide';
 import { Teams } from './pages/Teams';
 import { Preferences } from './pages/Preferences';
 import { Account } from './pages/Account';
@@ -40,6 +41,8 @@ export function AppRoutes() {
           <Route path="/servers" element={<Servers />} />
           <Route path="/servers/:id" element={<ServerDetail />} />
           <Route path="/nodes/:id" element={<NodeDetail />} />
+          {/* Not under /nodes: a node called "guide" keeps its page (#579). */}
+          <Route path="/guide/nodes" element={<NodeGuide />} />
           <Route path="/teams" element={<Teams />} />
           <Route path="/preferences" element={<Preferences />} />
           <Route path="/account" element={<Account />} />

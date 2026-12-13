@@ -1215,6 +1215,24 @@ export function startFleetInstall(input: FleetInstallInput): Promise<{ jobId: st
   return request('/nodes/install', { method: 'POST', body: JSON.stringify(input) });
 }
 
+/** Several machines at once (#579): `machines` with their own address (and user or name), the rest shared. */
+export interface FleetInstallBatchInput extends Omit<FleetInstallInput, 'address' | 'name'> {
+  machines: Array<{ address: string; user?: string; name?: string }>;
+}
+
+/** One line of a batch's answer: the machine's job, or why the runner did not take it. */
+export interface FleetBatchJob {
+  address: string;
+  jobId?: string;
+  error?: string;
+  problems?: string[];
+}
+
+/** Start one job per machine. A bad list answers 400 with `problems` naming each machine. */
+export function startFleetInstallBatch(input: FleetInstallBatchInput): Promise<{ jobs: FleetBatchJob[] }> {
+  return request('/nodes/install/batch', { method: 'POST', body: JSON.stringify(input) });
+}
+
 export function getFleetInstallJob(jobId: string): Promise<FleetJob> {
   return request(`/nodes/install/${encodeURIComponent(jobId)}`);
 }

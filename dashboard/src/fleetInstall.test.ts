@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { authorizedKeysLine, fleetFormProblem, fleetInstallInput, forgetJob, formatElapsed, hostRows, outcomeLabel, progressText, rememberedJob, rememberJob, splitFix, splitUserAtHost } from './fleetInstall';
+import { authorizedKeysLine, batchCounts, fleetFormProblem, fleetInstallInput, forgetJobs, formatElapsed, hostRows, MAX_MACHINES, outcomeLabel, parseMachineList, progressText, rememberedJobs, rememberJobs, splitFix, splitUserAtHost, stepProgress, stepTone } from './fleetInstall';
 
 // The New node form's NexusFleet half (#522), pure.
 
@@ -85,15 +85,75 @@ describe('the words around a job', () => {
   });
 });
 
-describe('the remembered job', () => {
-  it('is kept, read back and forgotten; a broken entry reads as none', () => {
-    rememberJob({ jobId: 'abc', address: '10.0.0.5' });
-    expect(rememberedJob()).toEqual({ jobId: 'abc', address: '10.0.0.5' });
-    forgetJob();
-    expect(rememberedJob()).toBeNull();
+describe('the remembered jobs', () => {
+  it('are kept, read back and forgotten; a broken entry reads as none', () => {
+    rememberJobs([{ jobId: 'abc', address: '10.0.0.5' }, { jobId: 'def', address: '10.0.0.6' }]);
+    expect(rememberedJobs()).toEqual([{ jobId: 'abc', address: '10.0.0.5' }, { jobId: 'def', address: '10.0.0.6' }]);
+    forgetJobs();
+    expect(rememberedJobs()).toEqual([]);
     sessionStorage.setItem('nexusinfra.fleetInstallJob', '{not json');
-    expect(rememberedJob()).toBeNull();
+    expect(rememberedJobs()).toEqual([]);
     sessionStorage.clear();
+  });
+
+  it('reads the one job a tab kept before #579 as a list of one', () => {
+    sessionStorage.setItem('nexusinfra.fleetInstallJob', JSON.stringify({ jobId: 'abc', address: '10.0.0.5' }));
+    expect(rememberedJobs()).toEqual([{ jobId: 'abc', address: '10.0.0.5' }]);
+    sessionStorage.clear();
+  });
+
+  it('forgets everything when nothing is left to follow', () => {
+    rememberJobs([{ jobId: 'abc', address: '10.0.0.5' }]);
+    rememberJobs([]);
+    expect(sessionStorage.getItem('nexusinfra.fleetInstallJob')).toBeNull();
   });
 });
 
+describe('the several-machines box (#579)', () => {
+  it('takes one machine per line, a user before it and a name after it, skipping blanks and comments', () => {
+    expect(parseMachineList('192.168.1.21\n\n  ubuntu@192.168.1.22 node-b  \n# the attic\n192.168.1.23 # spare\r\n')).toEqual({
+      machines: [{ address: '192.168.1.21' }, { address: '192.168.1.22', user: 'ubuntu', name: 'node-b' }, { address: '192.168.1.23' }],
+      problems: [],
+    });
+  });
+
+  it('names the line of anything it cannot read, an address given twice, and a list over the limit', () => {
+    expect(parseMachineList('10.0.0.1 a b').problems).toEqual(['Line 1: one machine per line — an address and, if you like, a name.']);
+    expect(parseMachineList('10.0.0.1\n10.0.0.1').problems).toEqual(['10.0.0.1 is in the list twice.']);
+    const many = Array.from({ length: MAX_MACHINES + 1 }, (_, i) => `10.0.1.${i}`).join('\n');
+    expect(parseMachineList(many).problems).toEqual([`At most ${MAX_MACHINES} machines at once — this list has ${MAX_MACHINES + 1}.`]);
+  });
+
+  it('counts how the machines are doing; one the installer did not take counts as failed', () => {
+    expect(batchCounts(['succeeded', 'failed', 'refused', 'running', 'queued', undefined])).toEqual({ total: 6, installed: 1, failed: 2, open: 3 });
+  });
+});
+
+
+describe('the step list (#579)', () => {
+  const step = (outcome: string) => ({ name: 'Docker', outcome, detail: null });
+
+  it('draws each outcome NexusFleet reports with its own tone', () => {
+    expect(stepTone('Applied', false)).toBe('done');
+    expect(stepTone('AlreadyDone', false)).toBe('unchanged');
+    expect(stepTone('Failed', true)).toBe('failed');
+    expect(stepTone('NotRun', true)).toBe('skipped');
+    expect(stepTone('RolledBack', true)).toBe('skipped');
+  });
+
+  it('marks the step without an outcome as current while the job runs, and as skipped once it is over', () => {
+    expect(stepTone('', false)).toBe('current');
+    expect(stepTone('', true)).toBe('skipped');
+  });
+
+  it('never draws an outcome it does not know as a failure', () => {
+    expect(stepTone('SomethingNew', false)).toBe('done');
+  });
+
+  it('measures progress by the steps that have an outcome, and never claims done before the job is', () => {
+    expect(stepProgress([], false)).toBeNull();
+    expect(stepProgress([step('Applied'), step('')], false)).toBe(0.5);
+    expect(stepProgress([step('Applied'), step('Applied')], false)).toBe(0.95);
+    expect(stepProgress([step('Failed')], true)).toBe(1);
+  });
+});

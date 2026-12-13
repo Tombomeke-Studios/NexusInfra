@@ -17,6 +17,22 @@ import type { Repository } from './types.js';
 /** How long a job's token lives. A node install takes minutes; this is its ceiling. */
 export const INSTALL_TOKEN_TTL_MS = 20 * 60_000;
 
+/**
+ * The runner runs one job at a time and stops one after 15 minutes (NexusFleet's
+ * docs/panel-integration.md). A job queued behind others waits up to that long per
+ * job before it even starts, so its token lives that much longer (#579): a token
+ * that expired in the queue failed the job at Connect-NexusInfra with a 401.
+ */
+export const RUNNER_JOB_LIMIT_MS = 15 * 60_000;
+
+/** At most this many machines in one request; also the most jobs counted ahead of a new one. */
+export const MAX_INSTALL_BATCH = 10;
+
+/** A job's token lifetime when `ahead` jobs of this panel are still queued or running before it. */
+export function installTokenTtlMs(ahead: number): number {
+  return INSTALL_TOKEN_TTL_MS + Math.min(Math.max(0, ahead), MAX_INSTALL_BATCH) * RUNNER_JOB_LIMIT_MS;
+}
+
 export interface InstallInput {
   address: string;
   user: string;
@@ -99,9 +115,45 @@ export function parseInstallInput(body: unknown): { input: InstallInput } | { pr
   };
 }
 
+/**
+ * Several machines (#579): `machines` is a list of { address, user?, name? }; the
+ * other fields (user, port, location, passwords) are shared by all of them. Each
+ * machine is checked with `parseInstallInput`; a problem names its line.
+ */
+export function parseInstallBatch(body: unknown): { inputs: InstallInput[] } | { problems: string[] } {
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const machines = Array.isArray(b.machines) ? b.machines : [];
+  if (machines.length === 0) return { problems: ['machines: give at least one machine'] };
+  if (machines.length > MAX_INSTALL_BATCH) return { problems: [`machines: at most ${MAX_INSTALL_BATCH} at once`] };
+  const shared = { user: b.user, port: b.port, location: b.location, password: b.password, sudoPassword: b.sudoPassword };
+  const problems: string[] = [];
+  const inputs: InstallInput[] = [];
+  const addresses = new Set<string>();
+  const names = new Set<string>();
+  machines.forEach((m, i) => {
+    const own = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+    const ownAddress = typeof own.address === 'string' ? own.address.trim() : '';
+    const label = `machine ${i + 1}${ownAddress ? ` (${ownAddress})` : ''}`;
+    const result = parseInstallInput({ ...shared, address: own.address, ...(own.user ? { user: own.user } : {}), name: own.name });
+    if ('problems' in result) {
+      for (const problem of result.problems) problems.push(`${label}: ${problem}`);
+      return;
+    }
+    const address = result.input.address.toLowerCase();
+    if (addresses.has(address)) problems.push(`${label}: this address is in the list twice`);
+    addresses.add(address);
+    if (result.input.name) {
+      if (names.has(result.input.name)) problems.push(`${label}: another machine already has the name ${result.input.name}`);
+      names.add(result.input.name);
+    }
+    inputs.push(result.input);
+  });
+  return problems.length ? { problems } : { inputs };
+}
+
 interface JobToken {
   tokenId: string;
-  startedAt: number;
+  expiresAt: number;
 }
 
 export interface FleetInstallDeps {
@@ -135,8 +187,35 @@ export function createFleetInstallRouter(deps: FleetInstallDeps): Router {
   /** Tokens past their lifetime are dead anyway; drop their rows and entries. */
   async function sweep(): Promise<void> {
     for (const [jobId, entry] of tokens) {
-      if (now() - entry.startedAt >= INSTALL_TOKEN_TTL_MS) await revoke(jobId);
+      if (now() >= entry.expiresAt) await revoke(jobId);
     }
+  }
+
+  /**
+   * Mints a job's token and starts the job. The jobs this panel still follows are
+   * the ones ahead of it in the runner's queue; its token outlives their wait.
+   */
+  async function startJob(runner: FleetRunner, userId: string, input: InstallInput): Promise<{ id: string }> {
+    const expiresAt = now() + installTokenTtlMs(tokens.size);
+    const { secret, hash } = generateApiToken();
+    const record = await repo.createApiToken({
+      userId,
+      name: `NexusFleet install ${input.address}`.slice(0, 100),
+      tokenHash: hash,
+      scopes: formatScopes(['write', 'admin']),
+      expiresAt: new Date(expiresAt).toISOString(),
+    });
+    let job: { id: string };
+    try {
+      job = await runner.startJob({ ...input, apiToken: secret });
+    } catch (err) {
+      // No job holds it: the token goes at once.
+      await repo.deleteApiToken(record.id).catch(() => undefined);
+      throw err;
+    }
+    tokens.set(job.id, { tokenId: record.id, expiresAt });
+    console.log(`[orchestrator] NexusFleet install job ${job.id} started for ${input.address} by ${userId}`);
+    return job;
   }
 
   function runnerProblem(res: Response, err: unknown): Response {
@@ -174,28 +253,44 @@ export function createFleetInstallRouter(deps: FleetInstallDeps): Router {
     if ('problems' in parsed) return res.status(400).json({ error: 'the install form has problems', problems: parsed.problems });
 
     await sweep();
-    const startedAt = now();
-    const { secret, hash } = generateApiToken();
-    const record = await repo.createApiToken({
-      userId: principal.id,
-      name: `NexusFleet install ${parsed.input.address}`.slice(0, 100),
-      tokenHash: hash,
-      scopes: formatScopes(['write', 'admin']),
-      expiresAt: new Date(startedAt + INSTALL_TOKEN_TTL_MS).toISOString(),
-    });
-
     let job: { id: string };
     try {
-      job = await runner.startJob({ ...parsed.input, apiToken: secret });
+      job = await startJob(runner, principal.id, parsed.input);
     } catch (err) {
-      // No job holds it: the token goes at once.
-      await repo.deleteApiToken(record.id).catch(() => undefined);
       return runnerProblem(res, err);
     }
-    tokens.set(job.id, { tokenId: record.id, startedAt });
-    console.log(`[orchestrator] NexusFleet install job ${job.id} started for ${parsed.input.address} by ${principal.id}`);
     res.setHeader('cache-control', 'no-store');
     return res.status(202).json({ jobId: job.id });
+  });
+
+  // Several machines at once (#579): one runner job each, started in the order given.
+  // The whole form is checked before anything starts; a machine the runner refuses is
+  // reported on its own line and the rest still start. Registered before the
+  // `:jobId` route only for reading order — the methods differ.
+  router.post('/nodes/install/batch', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
+    if (!runner) return off(res);
+    const principal = principalOf(req);
+    if (principal.tokenId) {
+      return res.status(403).json({ error: 'an API token cannot start a node install; sign in to do this' });
+    }
+    const parsed = parseInstallBatch(req.body);
+    if ('problems' in parsed) return res.status(400).json({ error: 'the install form has problems', problems: parsed.problems });
+
+    await sweep();
+    const jobs: Array<{ address: string; jobId?: string; error?: string; problems?: string[] }> = [];
+    for (const input of parsed.inputs) {
+      try {
+        const job = await startJob(runner, principal.id, input);
+        jobs.push({ address: input.address, jobId: job.id });
+      } catch (err) {
+        if (!(err instanceof FleetRunnerError)) throw err;
+        jobs.push({ address: input.address, error: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
+        // A runner that cannot be reached cannot be reached for the next machine either.
+        if (err.status !== 400) break;
+      }
+    }
+    res.setHeader('cache-control', 'no-store');
+    return res.status(jobs.some((j) => j.jobId) ? 202 : 502).json({ jobs });
   });
 
   router.get('/nodes/install/:jobId', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {

@@ -352,7 +352,7 @@ describe('Overview — installing a node through NexusFleet', () => {
 
   it('installs a freshly installed machine with its user’s password, and forgets the password once sent', async () => {
     await openForm();
-    await userEvent.click(screen.getByLabelText(/freshly installed machine/));
+    await userEvent.click(screen.getByRole('radio', { name: /Password/ }));
     // No key to paste in this way in.
     expect(screen.queryByText(/echo 'ssh-ed25519/)).not.toBeInTheDocument();
     await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
@@ -361,7 +361,7 @@ describe('Overview — installing a node through NexusFleet', () => {
     // The password is required in this way in.
     expect(await screen.findByText(/Enter the password of that user/)).toBeInTheDocument();
 
-    const password = screen.getByLabelText(/Password of the SSH user/);
+    const password = screen.getByLabelText(/Login password/);
     expect(password).toHaveAttribute('type', 'password');
     await userEvent.type(password, 'fresh-pass');
     await userEvent.click(screen.getByRole('button', { name: 'Install' }));
@@ -413,6 +413,57 @@ describe('Overview — installing a node through NexusFleet', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Hide' }));
     await userEvent.click(await screen.findByRole('button', { name: /New node/ }));
     expect(await screen.findByText('Installing 10.0.0.5')).toBeInTheDocument();
+  });
+
+  it('installs several machines from one list, and shows each one', async () => {
+    const answers: Record<string, unknown> = {
+      'job-1': { id: 'job-1', state: 'succeeded', results: [{ Host: 'node-a', Success: true, Changed: true, Steps: [] }] },
+      'job-2': { id: 'job-2', state: 'running', progress: { step: 'Docker', message: 'applying' }, results: [] },
+    };
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      let a = respond(u, init);
+      if (u.endsWith('/nodes/install/batch')) {
+        a = { status: 202, body: { jobs: [{ address: '10.0.0.5', jobId: 'job-1' }, { address: '10.0.0.6', jobId: 'job-2' }, { address: '10.0.0.7', error: 'the host is refused' }] } };
+      }
+      const id = /\/nodes\/install\/(job-\d)$/.exec(u)?.[1];
+      if (id) a = { body: answers[id] };
+      const status = a.status ?? 200;
+      return Promise.resolve({ ok: status < 300, status, statusText: 'x', json: async () => a.body } as Response);
+    });
+    await openForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Several' }));
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.21/), '10.0.0.5{enter}10.0.0.6 node-b{enter}10.0.0.7');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install 3' }));
+
+    expect(await screen.findByText('Installing 3 machines')).toBeInTheDocument();
+    const post = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/nodes/install/batch'));
+    expect(JSON.parse(String(post![1].body))).toEqual({
+      machines: [{ address: '10.0.0.5' }, { address: '10.0.0.6', name: 'node-b' }, { address: '10.0.0.7' }],
+      user: 'fleet',
+      port: 22,
+    });
+    expect((await screen.findAllByText('Installed', { selector: '.fleet-machine__state' })).length).toBe(1);
+    expect(await screen.findByText('Installing — Docker')).toBeInTheDocument();
+    expect(screen.getByText('Not started')).toBeInTheDocument();
+    expect(screen.getByText('the host is refused')).toBeInTheDocument();
+  });
+
+  it('opens as a dialog, and keeps following a hidden install on the New node tile (#579)', async () => {
+    await openForm();
+    expect(screen.getByRole('dialog', { name: 'Install node' })).toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText(/192\.168\.1\.20/), '10.0.0.5');
+    await userEvent.type(screen.getByPlaceholderText('ubuntu'), 'fleet');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    await screen.findByText('Installing');
+    await userEvent.click(screen.getByRole('button', { name: 'Hide' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(await screen.findByText('Installing 10.0.0.5')).toBeInTheDocument();
+    // Hidden, the job is still asked about: the tile hears that it failed.
+    jobAnswers = [{ body: { id: 'job-1', state: 'failed', error: 'SSH authentication failed. Fix: add the key', results: [] } }];
+    expect(await screen.findByText('Install of 10.0.0.5 failed', {}, { timeout: 4000 })).toBeInTheDocument();
   });
 
   it('links to the new node once it is healthy', async () => {

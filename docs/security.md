@@ -386,7 +386,7 @@ container next to the control plane with no published port. What crosses which l
   used. The password is validated without being echoed, is in no answer, no log and no job, and is not
   stored anywhere (not in the database, not in sessionStorage).
 - **The panel's API:** each job acts with an API token minted for the administrator who started it —
-  scopes `write admin`, expiring after 20 minutes, revoked as soon as the job is reported finished (and
+  scopes `write admin`, expiring after 20 minutes (longer for a job queued behind others: 15 minutes more per job ahead, at most 10 counted, #579 — the runner runs one at a time, and a token that expired in the queue failed the job), revoked as soon as the job is reported finished (and
   dropped at once if the runner never took the job). So everything the job changes is that person's in
   the audit trail, and the runner holds no standing credential. The token travels only in the body of
   the call to the runner, on the compose network; it is in no answer and no log. Starting a job needs a
