@@ -427,6 +427,11 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 - [x] Install several machines at once (`POST /nodes/install/batch`, up to 10) and give a queued job's token the time it waits (#579)
 - [x] A guide page on adding nodes (`/guide/nodes`): what happens, key or password side by side, what a machine needs, fixing a failed install; the dialog's copy cut down to match (#579)
 
+### `feature/fleet-agent-security` — agents behind TLS, a token per node, per-node broker users (fleet-support; Tom approved on 2026-12-14, K34/K35 in NexusFleet)
+- [x] Let an administrator give the orchestrator an extra CA for agent URLs: `NODE_EXTRA_CA_CERTS` + a read-only `certs/` folder in the compose files (#581)
+- [ ] Give each node its own agent token instead of the shared `INTERNAL_API_TOKEN` (#582)
+- [ ] Document the broker facts a per-node RabbitMQ user relies on (#583)
+
 ### Final Work — the MVP for the March showcase
 
 > The Final Work (EhB, 2026–2027) turns NexusInfra, FinVault and NexusWatch into one ecosystem you

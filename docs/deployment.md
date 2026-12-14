@@ -162,6 +162,10 @@ Nothing in the stack terminates TLS itself, deliberately: certificate renewal, H
 are a reverse proxy's job, and every host already has one it prefers. Put the panel behind one and
 publish nothing else.
 
+An agent can sit behind TLS too (an `https://` agent URL, e.g. NexusFleet's Caddy in front of each
+agent); with a certificate from a CA of your own, give the orchestrator that CA with
+`NODE_EXTRA_CA_CERTS` ([security.md](security.md#agents-behind-tls-with-a-ca-of-your-own-581)).
+
 ### What to expose, and what not to
 
 | Service | Expose? |
