@@ -553,6 +553,26 @@ traffic in the system — files and root shells — onto a connection that may c
 (see Transport security).
 
 
+### Agents behind TLS with a CA of your own (#581)
+
+The orchestrator calls a direct node's `AGENT_URL` with Node's `fetch` (undici) and opens the terminal
+with the `ws` client. Both accept `https://`/`wss://`, and both check the certificate against Node's
+public CAs only — so an agent behind a TLS proxy with a certificate from your own CA (NexusFleet puts
+Caddy with its own CA in front of each agent) was refused.
+
+`NODE_EXTRA_CA_CERTS` is Node's own setting for that: a PEM file whose CAs are added to the trusted set
+when the process starts. The compose files pass it through and mount `./certs` read-only at `/certs`;
+unset, nothing changes. Every TLS connection the orchestrator makes uses the default trust store, so one
+setting covers every agent call (`agentFetch`: files, backups, databases, the proxy sync, SFTP, image
+pulls) and the terminal. Calls over an agent link are not TLS to the agent at all; the link's own `wss://`
+goes the other way (agent → gateway) and is checked by the agent.
+
+**What it costs.** The extra CA is trusted for **every** name the orchestrator connects to — registries,
+webhooks, mail, Docker Hub — not only for agents. Whoever holds that CA's private key can impersonate
+any of them to the orchestrator. Keep the key where the CA was made (NexusFleet's user folder), never in
+`certs/` or on the control plane, and use a CA that signs nothing but agent certificates. Never use
+`NODE_TLS_REJECT_UNAUTHORIZED=0` instead: it turns the check off for everything.
+
 ### Confirming an email address (#367)
 
 In the hosted edition an account's address is more than a login name: a top-up's payment request is

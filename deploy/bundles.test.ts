@@ -229,6 +229,24 @@ describe('the release bundles', () => {
     expect(compose).toMatch(/^volumes:\n(?: {2}.*\n)*? {2}nexusfleet_data:$/m);
   });
 
+  // #581 (NexusFleet K34): an agent behind a TLS proxy with a certificate from a
+  // CA of your own (NexusFleet makes one) is refused, because Node trusts only
+  // its public CAs. The orchestrator gets an optional CA through Node's own
+  // NODE_EXTRA_CA_CERTS and a read-only certs folder; unset changes nothing.
+  it.each(COMPOSE_FILES)('lets the orchestrator trust an extra CA, read-only and optional: %s', (file) => {
+    const compose = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const block = compose.match(/^ {2}orchestrator:\n((?: {4}.*\n|\n)+)/m)?.[1] ?? '';
+    expect(block).toMatch(/^\s*- NODE_EXTRA_CA_CERTS=\$\{NODE_EXTRA_CA_CERTS:-\}$/m);
+    expect(block).toMatch(/^\s*- \$\{EXTRA_CA_CERTS_DIR:-\.\/certs\}:\/certs:ro$/m);
+  });
+
+  // The folder ships with each bundle, so the mount never makes Docker create
+  // an empty root-owned directory in its place.
+  it.each(['community', 'hosted'])('ships the certs folder and documents the CA in .env.example: %s', (edition) => {
+    expect(readFileSync(join(DEPLOY, edition, 'certs', 'README.md'), 'utf8')).toContain('NODE_EXTRA_CA_CERTS=/certs/');
+    expect(readFileSync(join(DEPLOY, edition, '.env.example'), 'utf8')).toMatch(/^# NODE_EXTRA_CA_CERTS=\/certs\/[a-z-]+\.pem$/m);
+  });
+
   it('ships a billing-bridge in the hosted bundle and not in the community one', () => {
     const hosted = readFileSync(join(DEPLOY, 'hosted', 'docker-compose.yml'), 'utf8');
     const community = readFileSync(join(DEPLOY, 'community', 'docker-compose.yml'), 'utf8');

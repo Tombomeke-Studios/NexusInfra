@@ -159,8 +159,14 @@ services:
       # NexusFleet's runner (#522): http://nexusfleet-runner:9500 with the fleet
       # profile on. Unset, New node only registers a record.
       - FLEET_RUNNER_URL=${FLEET_RUNNER_URL:-}
+      # An extra CA the orchestrator trusts (#581), e.g. NexusFleet's CA for agents
+      # behind a TLS proxy (https:// agent URLs). Put the PEM file in the certs
+      # folder and set NODE_EXTRA_CA_CERTS=/certs/<file>.pem in .env. Unset = Node's
+      # public CAs only, as before.
+      - NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-}
     volumes:
       - orchestrator_data:/data
+      - ${EXTRA_CA_CERTS_DIR:-./certs}:/certs:ro
     depends_on:
       rabbitmq:
         condition: service_started

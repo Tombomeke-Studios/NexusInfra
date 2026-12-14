@@ -158,6 +158,7 @@ scrape_configs:
 | `FINVAULT_MERCHANT_NAME` / `FINVAULT_MERCHANT_IBAN` | no | Hosted: the payee a top-up's EPC QR code names (#436) — copy them from FinVault's merchant account (`NEXUSINFRA_MERCHANT_EMAIL` there). Both public on purpose: the QR prints them. Without both, a top-up has no QR. |
 | `MAX_UPLOAD_BYTES` | no | Largest file upload through the panel, default `64mb`. The only limit: the dashboard's nginx sets none of its own (#389). Set the same value on the node agent. |
 | `FLEET_RUNNER_URL` | no | NexusFleet's runner, e.g. `http://nexusfleet-runner:9500` (the bundles' `fleet` profile, #522). Set, the New node form can install a machine over SSH ([Adding a machine](#installing-it-from-the-panel-with-nexusfleet)); unset, it only registers a record. Only `http(s)://`. |
+| `NODE_EXTRA_CA_CERTS` | no | A PEM file of extra CAs the orchestrator trusts beside Node's public ones (#581) — for agents behind a TLS proxy whose certificate comes from a CA of your own, such as NexusFleet's (`https://` agent URLs; [security.md](security.md#agents-behind-tls-with-a-ca-of-your-own-581)). The compose files mount `./certs` (or `EXTRA_CA_CERTS_DIR`) read-only at `/certs`, so: `NODE_EXTRA_CA_CERTS=/certs/nexusfleet-ca.pem`. Read once at start. Unset changes nothing. |
 | `MAX_ARCHIVE_BYTES` | no | Largest folder upload (a site's files, sent as one tar), in bytes; default 256 MB. Streamed, not held in memory. Set the same value on the node agent, which enforces it again. |
 | `SMTP_URL` | no | Turns on **email notifications** (#236), e.g. `smtps://user:pass@smtp.example.com:465` or `smtp://user:pass@mail.local:587` (STARTTLS when offered). Unset means webhooks only, and the panel says so. |
 | `SMTP_FROM` | no | The sender, e.g. `NexusInfra <panel@example.com>`. |
@@ -167,6 +168,7 @@ scrape_configs:
 | `SFTP_HOST_KEY_PATH` | with SFTP | Where the SFTP host key lives; generated on first start. Put it on the `/data` volume (`/data/sftp_host_ed25519_key`) — a key that changes on every upgrade makes every client warn about an attack. |
 
 Volume: `/data` — the database, which also holds notifications waiting to be retried, and the SFTP host key. Back this up.
+Optional bind mount: `/certs` (read-only) — CA certificates for `NODE_EXTRA_CA_CERTS`, never their keys.
 
 ### `nexusfleet-runner` (optional, NexusFleet's image)
 
