@@ -247,8 +247,8 @@ export function Servers() {
     setOrder(next);
     setGroupOrder(next).catch((e: unknown) => toast(e instanceof Error ? e.message : 'Could not save the order of the boxes', 'error'));
   };
-  const drag = useBoxDrag((item, target) => {
-    if (item.kind === 'box') return reorder(item.id, boxes.indexOf(target));
+  const drag = useBoxDrag((item, target, slot) => {
+    if (item.kind === 'box') return reorder(item.id, slot ?? boxes.indexOf(target));
     const server = [...(deployments ?? []), ...groupedRows].find((d) => d.id === item.id);
     if (server) moves.request(server, target);
   });
@@ -266,8 +266,21 @@ export function Servers() {
   const rowHandle = (d: DeploymentView) => (
     <MoveHandle label={`Move ${d.name}`} title="Drag into another box, or click for Move to…" items={moves.destinations(d, boxes)} drag={drag.handle({ kind: 'server', id: d.id })} tookClick={drag.tookClick} />
   );
+  // While a box is dragged, the boxes are drawn where they would end up (a preview of the drop).
+  const shownBoxes = drag.dragging?.kind === 'box' && drag.slot !== null ? moveBox(boxes, drag.dragging.id, drag.slot) : boxes;
+  // While a server is dragged over another box, that box shows where it would go.
+  const draggedServer = drag.dragging?.kind === 'server' ? [...(deployments ?? []), ...groupedRows].find((d) => d.id === drag.dragging?.id) ?? null : null;
+  const dropPreview = (id: string): ReactNode => {
+    if (!draggedServer || drag.over !== id || (draggedServer.groupId ?? UNASSIGNED_BOX) === id) return null;
+    const into = groups.find((g) => g.id === id);
+    return (
+      <p className="server-box__drop-preview" aria-hidden="true">
+        <span className="mono">{draggedServer.name}</span> {into ? `joins ${into.name}` : 'leaves its group'}
+      </p>
+    );
+  };
   const boxState = (id: string) => ({
-    over: drag.over === id && drag.dragging !== null && !(drag.dragging.kind === 'box' && drag.dragging.id === id),
+    over: drag.dragging?.kind === 'server' && drag.over === id && (draggedServer?.groupId ?? UNASSIGNED_BOX) !== id,
     lifted: drag.dragging?.kind === 'box' && drag.dragging.id === id,
     boxProps: drag.box(id),
   });
@@ -473,12 +486,13 @@ export function Servers() {
         </div>
       ) : (
         <div className="server-boxes">
-          {boxes.map((id) => {
+          {shownBoxes.map((id) => {
             if (id === UNASSIGNED_BOX) {
               // While filtering, an empty Unassigned box only says so when nothing matched anywhere.
               if (filtering && deployments.length === 0 && groupedRows.length > 0) return null;
               return (
                 <ServerBox key={id} label="Unassigned servers" head={<>{boxHandle(id, 'Unassigned')}<strong className="server-box__name">Unassigned</strong><span className="subtle">{total}</span></>} {...boxState(id)}>
+                  {dropPreview(id)}
                   {unassigned}
                 </ServerBox>
               );
@@ -495,6 +509,7 @@ export function Servers() {
                 head={<GroupBoxHead group={g} handle={boxHandle(id, g.name)} nodeName={nodeName} busy={groupBusy === g.id} run={(group, action) => void runGroup(group, action)} />}
                 {...boxState(id)}
               >
+                {dropPreview(id)}
                 {joining && <JoinForm key={joining.server.id} pending={joining} nodeName={nodeName} onJoin={moves.join} onCancel={moves.cancel} />}
                 {rows.length > 0 ? (
                   <ServerTable rows={rows} pendingId={pendingId} actions={actions} navigate={navigate} selection={{ selected, toggle, toggleAll }} label={`servers in ${g.name}`} showRole={rows.some((d) => me && d.userId && d.userId !== me.id)} handle={rowHandle} showHost />

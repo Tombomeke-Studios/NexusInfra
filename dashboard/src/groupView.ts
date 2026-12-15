@@ -36,6 +36,11 @@ export function moveBox(order: string[], id: string, index: number): string[] {
   return next;
 }
 
+/** Where a dragged box lands: after every other box whose middle is above the pointer (page coordinates). */
+export function boxSlot(middles: number[], y: number): number {
+  return middles.filter((m) => m < y).length;
+}
+
 /** A group's servers as full rows, in start order; rows the filter left out are left out. */
 export function groupRows(group: Pick<ServerGroup, 'members'>, rows: DeploymentView[]): DeploymentView[] {
   const byId = new Map(rows.map((r) => [r.id, r]));

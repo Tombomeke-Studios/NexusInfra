@@ -3078,8 +3078,48 @@ summary.domain-group__head::before {
 .server-box--over {
   box-shadow: 0 0 0 2px var(--color-primary);
 }
-.server-box--lifted {
-  opacity: 0.55;
+.server-box--lifted,
+.is-drag-source {
+  opacity: 0.35;
+}
+/* A row's entrance animation holds its opacity; the faded original must win over it. */
+tr.is-drag-source {
+  animation: none !important;
+}
+/* The see-through copy that follows the pointer while dragging a row or box. */
+.drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1000;
+  pointer-events: none;
+  opacity: 0.8;
+  max-height: 180px;
+  /* A wide row is cut to a card's width rather than spanning the screen. */
+  max-width: min(560px, 90vw);
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.35), 0 0 0 1px var(--color-primary);
+  rotate: 1deg;
+}
+.drag-ghost .table {
+  margin: 0;
+  width: 100%;
+}
+/* No text selection or scroll-snatching while something is being dragged. */
+body.is-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+/* Where a dragged server would go: a dashed line at the top of the box under it. */
+.server-box__drop-preview {
+  margin: 8px 12px;
+  padding: 8px 12px;
+  border: 1.5px dashed var(--color-primary);
+  border-radius: var(--radius);
+  color: var(--color-primary);
+  font-size: 0.88rem;
 }
 .server-box__head {
   display: flex;

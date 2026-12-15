@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { DeploymentView, GroupMember, ServerGroup } from './api';
-import { dropPlan, groupRows, moveBox, orderBoxes, UNASSIGNED_BOX, groupTabs, sumLiveStats, describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
+import { boxSlot, dropPlan, groupRows, moveBox, orderBoxes, UNASSIGNED_BOX, groupTabs, sumLiveStats, describeStartAfter, inStartOrder, joinArgs, portsLabel, runFormOf, runLine, runningCount, runOptionsOf, splitArgs, suggestServiceName } from './groupView';
 
 const member = (id: string, serviceName: string, startAfter: GroupMember['startAfter'] = [], status: GroupMember['status'] = 'stopped'): GroupMember => ({
   id, name: id, serviceName, startAfter, status, health: null, hasHealthcheck: false, ports: {}, nodeId: 'n1',
@@ -104,6 +104,15 @@ describe('Servers page boxes', () => {
     expect(moveBox(['a', 'b', 'c'], 'a', 9)).toEqual(['b', 'c', 'a']);
     const same = ['a', 'b'];
     expect(moveBox(same, 'a', 0)).toBe(same);
+  });
+
+  it('lands a dragged box after every other box whose middle is above the pointer', () => {
+    // The other boxes' middles at 100, 300 and 500 (page coordinates).
+    expect(boxSlot([100, 300, 500], 50)).toBe(0);
+    expect(boxSlot([100, 300, 500], 301)).toBe(2);
+    expect(boxSlot([100, 300, 500], 900)).toBe(3);
+    // The preview draws the boxes where the drop would put them.
+    expect(moveBox(['a', 'b', 'c', 'd'], 'a', boxSlot([100, 300, 500], 301))).toEqual(['b', 'c', 'a', 'd']);
   });
 
   it('lists a group as rows in start order, leaving out what the filter dropped', () => {

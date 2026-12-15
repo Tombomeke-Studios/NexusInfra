@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
@@ -16,7 +16,7 @@ import {
   type ServerGroup,
   type StartAfterEntry,
 } from '../api';
-import { dropPlan, portsLabel, runLine, runningCount, suggestServiceName, UNASSIGNED_BOX } from '../groupView';
+import { boxSlot, dropPlan, portsLabel, runLine, runningCount, suggestServiceName, UNASSIGNED_BOX } from '../groupView';
 import { StatusBadge } from './StatusBadge';
 import { StartAfterPicker } from './StartAfterPicker';
 import { useOutsideRangeOverride } from './PortRangeOverride';
@@ -123,92 +123,158 @@ export function MemberLine({ member, children }: { member: GroupMember; children
 // ── The Servers page as boxes ────────────────────────────────────────────
 // One box per group and one called Unassigned, in the person's saved order.
 // Boxes are dragged by their ⠿ handle to reorder; a server is dragged by its
-// own ⠿ into another box. A mouse uses HTML drag and drop; a finger drags the
-// same handle with pointer events. A tap or click on a handle opens its
-// "Move to…" menu instead, which is also the keyboard's way.
+// own ⠿ into another box, with pointer events for mouse, pen and finger alike:
+// a see-through copy follows the pointer, the boxes show where a box would land,
+// and a box a server is dragged over shows that it would join. A tap or click
+// on a handle opens its "Move to…" menu instead, which is also the keyboard's way.
 
 /** What is being dragged: a server row or a whole box. */
 export type DragItem = { kind: 'server'; id: string } | { kind: 'box'; id: string };
 
-/** How far a finger moves before a press on a handle becomes a drag rather than a tap. */
-const TOUCH_SLOP = 8;
+/** How far a pointer moves before a press on a handle becomes a drag rather than a click or tap. */
+const DRAG_SLOP = 6;
+/** Within this many pixels of the window's top or bottom edge a drag scrolls the page. */
+const SCROLL_EDGE = 60;
 
 export interface DragHandleProps {
   draggable: boolean;
-  onDragStart: (e: DragEvent<HTMLElement>) => void;
-  onDragEnd: () => void;
   onPointerDown: (e: PointerEvent<HTMLElement>) => void;
 }
 
-/** Drag state for the page: props for each handle and each box, and `onDrop` when something lands. */
-export function useBoxDrag(onDrop: (item: DragItem, boxId: string) => void) {
+/**
+ * A see-through copy of a row or box that follows the pointer. A table row is
+ * copied into a table of its own with each cell's width kept, or the copy
+ * would collapse to its text.
+ */
+function makeGhost(source: HTMLElement, x: number, y: number): { el: HTMLElement; dx: number; dy: number } {
+  const rect = source.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = 'drag-ghost';
+  el.setAttribute('aria-hidden', 'true');
+  el.style.width = `${rect.width}px`;
+  if (source.tagName === 'TR') {
+    const table = document.createElement('table');
+    table.className = 'table';
+    const body = document.createElement('tbody');
+    const row = source.cloneNode(true) as HTMLTableRowElement;
+    Array.from(source.children).forEach((cell, i) => {
+      const copy = row.children[i] as HTMLElement | undefined;
+      if (copy) copy.style.width = `${(cell as HTMLElement).getBoundingClientRect().width}px`;
+    });
+    body.appendChild(row);
+    table.appendChild(body);
+    el.appendChild(table);
+  } else {
+    el.appendChild(source.cloneNode(true));
+  }
+  // Nothing in the copy may be focused or announced.
+  el.querySelectorAll('a, button, input, select').forEach((n) => n.setAttribute('tabindex', '-1'));
+  document.body.appendChild(el);
+  const dx = x - rect.left;
+  const dy = y - rect.top;
+  el.style.transform = `translate(${x - dx}px, ${y - dy}px)`;
+  return { el, dx, dy };
+}
+
+/**
+ * Drag state for the page. One way for mouse, pen and finger (pointer events):
+ * a see-through copy follows the pointer and the original fades; `over` is the
+ * box under the pointer, and for a box being moved `slot` is where it would
+ * land among the others (measured from where they stood when the drag began,
+ * so the preview moving them does not move the target). A click or tap that
+ * never moved opens the handle's menu instead.
+ */
+export function useBoxDrag(onDrop: (item: DragItem, boxId: string, slot: number | null) => void) {
   const [dragging, setDragging] = useState<DragItem | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  const [slot, setSlot] = useState<number | null>(null);
   const drop = useRef(onDrop);
   drop.current = onDrop;
-  // A finger drag ends with a pointerup on the handle, which may also click it.
+  // A drag ends with a pointerup on or near the handle, which may also click it.
   const swallowClick = useRef(false);
-  const end = useCallback(() => {
-    setDragging(null);
-    setOver(null);
-  }, []);
 
   const handle = (item: DragItem): DragHandleProps => ({
-    draggable: true,
-    onDragStart: (e) => {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', item.id);
-      const shown = e.currentTarget.closest('tr, .server-box');
-      if (shown) e.dataTransfer.setDragImage(shown, 12, 12);
-      setDragging(item);
-    },
-    onDragEnd: end,
+    draggable: false,
     onPointerDown: (e) => {
-      if (e.pointerType === 'mouse') return;
+      if (e.button !== 0) return;
+      const handleEl = e.currentTarget;
       const startX = e.clientX;
       const startY = e.clientY;
-      let active = false;
+      let ghost: ReturnType<typeof makeGhost> | null = null;
+      let source: HTMLElement | null = null;
       let target: string | null = null;
-      const move = (ev: globalThis.PointerEvent) => {
-        if (!active && Math.hypot(ev.clientX - startX, ev.clientY - startY) < TOUCH_SLOP) return;
-        if (!active) {
-          active = true;
-          setDragging(item);
+      let targetSlot: number | null = null;
+      // Where the other boxes' middles were when the drag began, in page coordinates.
+      let middles: number[] = [];
+      let lastY = startY;
+      let scrolling = 0;
+
+      const place = (x: number, y: number) => {
+        if (ghost) ghost.el.style.transform = `translate(${x - ghost.dx}px, ${y - ghost.dy}px)`;
+        const boxEl = document.elementFromPoint?.(x, y)?.closest<HTMLElement>('[data-box]');
+        target = boxEl?.dataset.box ?? null;
+        if (item.kind === 'box') {
+          targetSlot = boxSlot(middles, y + window.scrollY);
+          setSlot(targetSlot);
         }
-        const box = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-box]');
-        target = box?.dataset.box ?? null;
         setOver(target);
+      };
+      const scroll = () => {
+        const h = window.innerHeight;
+        const step = lastY < SCROLL_EDGE ? -12 : lastY > h - SCROLL_EDGE ? 12 : 0;
+        if (step) {
+          window.scrollBy(0, step);
+          place(lastX, lastY);
+        }
+        scrolling = requestAnimationFrame(scroll);
+      };
+      let lastX = startX;
+
+      const move = (ev: globalThis.PointerEvent) => {
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        if (!ghost) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_SLOP) return;
+          source = handleEl.closest<HTMLElement>('tr, .server-box');
+          if (!source) return;
+          middles = Array.from(document.querySelectorAll<HTMLElement>('[data-box]'))
+            .filter((b) => !(item.kind === 'box' && b.dataset.box === item.id))
+            .map((b) => {
+              const r = b.getBoundingClientRect();
+              return r.top + window.scrollY + r.height / 2;
+            });
+          ghost = makeGhost(source, startX, startY);
+          source.classList.add('is-drag-source');
+          document.body.classList.add('is-dragging');
+          setDragging(item);
+          scrolling = requestAnimationFrame(scroll);
+        }
+        ev.preventDefault();
+        place(ev.clientX, ev.clientY);
       };
       const stop = (ev: globalThis.PointerEvent) => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', stop);
         window.removeEventListener('pointercancel', stop);
-        if (!active) return;
+        if (!ghost) return;
+        cancelAnimationFrame(scrolling);
+        ghost.el.remove();
+        source?.classList.remove('is-drag-source');
+        document.body.classList.remove('is-dragging');
         swallowClick.current = true;
         setTimeout(() => (swallowClick.current = false), 400);
-        if (ev.type === 'pointerup' && target) drop.current(item, target);
-        end();
+        if (ev.type === 'pointerup' && target) drop.current(item, target, targetSlot);
+        setDragging(null);
+        setOver(null);
+        setSlot(null);
       };
-      window.addEventListener('pointermove', move);
+      window.addEventListener('pointermove', move, { passive: false });
       window.addEventListener('pointerup', stop);
       window.addEventListener('pointercancel', stop);
     },
   });
 
-  const box = (boxId: string) => ({
-    'data-box': boxId,
-    onDragOver: (e: DragEvent<HTMLElement>) => {
-      if (!dragging) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (over !== boxId) setOver(boxId);
-    },
-    onDrop: (e: DragEvent<HTMLElement>) => {
-      e.preventDefault();
-      if (dragging) drop.current(dragging, boxId);
-      end();
-    },
-  });
+  const box = (boxId: string) => ({ 'data-box': boxId });
 
   /** True once, right after a finger drag, so the handle's click does not open its menu. */
   const tookClick = () => {
@@ -217,7 +283,7 @@ export function useBoxDrag(onDrop: (item: DragItem, boxId: string) => void) {
     return true;
   };
 
-  return { dragging, over, handle, box, tookClick };
+  return { dragging, over, slot, handle, box, tookClick };
 }
 
 export interface MenuItem {
