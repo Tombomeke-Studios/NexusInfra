@@ -35,10 +35,11 @@ const MEMBER_FIELDS = [
 /**
  * Where a machine is and how it is reached — `nodes.network`: its address, its
  * agent's URL, whether the control plane dials it or it dials in (and whether
- * that link is up), and its part in the reverse proxy with the address the
+ * that link is up), whether it has an agent token of its own (#582, never the
+ * token), and its part in the reverse proxy with the address the
  * other proxies use.
  */
-const NETWORK_FIELDS = ['ipAddress', 'agentUrl', 'connection', 'linked', 'proxyRole', 'proxyAddress', 'proxyLanRanges'] as const;
+const NETWORK_FIELDS = ['ipAddress', 'agentUrl', 'connection', 'linked', 'agentToken', 'proxyRole', 'proxyAddress', 'proxyLanRanges'] as const;
 
 function pick(node: Record<string, unknown>, fields: readonly string[], into: Record<string, unknown> = {}): Record<string, unknown> {
   for (const field of fields) if (field in node) into[field] = node[field];

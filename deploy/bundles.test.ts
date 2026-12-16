@@ -149,6 +149,14 @@ describe('the release bundles', () => {
     expect(readFileSync(join(ROOT, 'allinone', 'root', 'usr', 'local', 'bin', 'nexusinfra-init'), 'utf8')).toContain('echo "SECRETS_KEY=$SECRETS_KEY"');
   });
 
+  // #582: a node's own agent token is sealed with SECRETS_KEY in both editions,
+  // so every compose file passes it to the orchestrator.
+  it.each(COMPOSE_FILES)('passes SECRETS_KEY to the orchestrator for node agent tokens: %s', (file) => {
+    const compose = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const block = compose.match(/^ {2}orchestrator:\n((?: {4}.*\n|\n)+)/m)?.[1] ?? '';
+    expect(block).toContain('- SECRETS_KEY=${SECRETS_KEY:-}');
+  });
+
   // #409: a node agent on another machine has to reach the broker, and neither
   // bundle published it, so "Adding a machine" (docs/images.md) needed an edited
   // compose file. The broker is published through two variables, on loopback

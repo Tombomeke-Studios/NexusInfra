@@ -2,7 +2,7 @@ import { createServer } from 'http';
 import express from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
-import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, getInternalToken, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive } from 'shared';
+import { assertEditionIsRunnable, buildEnvelope, buildInfo, consumeRabbitQueue, isHosted, INTERNAL_TOKEN_HEADER, publishRabbitEvent, readPayload, startHeartbeat, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive } from 'shared';
 import { PrismaRepository, assertDatabaseMigrated, useWriteAheadLog } from './db.js';
 import { agentFetch, createApiRouter, defaultHostPortsInUse } from './api.js';
 import { catchAsync, errorHandler, installProcessGuards } from './errorBoundary.js';
@@ -10,6 +10,7 @@ import { resolveAgentUrl } from './agentUrl.js';
 import { authorizeTerminal } from './terminalAuth.js';
 import { pipeSockets, toWsUrl, type DuplexSocket } from './wsProxy.js';
 import { agentLinks, authorizeLink, linkConnection, linkNodeOf } from './agentLink.js';
+import { agentTokens, configureAgentTokens, currentAgentToken, loadAgentTokens } from './agentToken.js';
 import { createBillingProxyRouter } from './billingProxy.js';
 import { createBillingPlansRouter } from './billingPlans.js';
 import { createMonitoringRouter } from './monitoring.js';
@@ -143,6 +144,21 @@ if (secretBox?.rotating) {
     },
     (err: unknown) => console.error('[Orchestrator] could not move registry logins to the new SECRETS_KEY:', err instanceof Error ? err.message : err)
   );
+}
+
+// Nodes' own agent tokens (#582), both editions: sealed with SECRETS_KEY, opened
+// here into memory once, and sent by agentFetch and the terminal. A token that
+// does not open is kept as "has one" — such a node is sent nothing, never the
+// shared token — until an administrator mints a new one.
+const agentTokenBox = secrets.state === 'ok' ? secrets.box : null;
+configureAgentTokens(() => repo.listNodes(), NODE_AGENT_URL);
+try {
+  const opened = loadAgentTokens(agentTokens, agentTokenBox, await repo.listNodeAgentTokens());
+  for (const { id, sealed } of opened.rewrap) await repo.setNodeAgentToken(id, sealed);
+  if (opened.loaded) console.log(`[Orchestrator] ${opened.loaded} node(s) use an agent token of their own`);
+  if (opened.unreadable.length) console.warn(`[Orchestrator] The agent token of ${opened.unreadable.join(', ')} does not open with SECRETS_KEY; mint a new one (POST /nodes/:id/agent-token)`);
+} catch (err) {
+  console.error('[Orchestrator] could not read the nodes\' agent tokens:', err instanceof Error ? err.message : err);
 }
 
 const users = createUserService({ repo });
@@ -307,7 +323,7 @@ app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
 app.use(catchAsync(createRoleRouter({ repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
-app.use(catchAsync(createApiRouter({ repo, scheduleActions, onGroupScheduleAction: (run) => (groupScheduleAction = run), publish: countedPublish, onServerDeleted: syncProxy, ensureImage, ...(registriesOn ? { registryBox: secretBox } : {}) })));
+app.use(catchAsync(createApiRouter({ repo, scheduleActions, onGroupScheduleAction: (run) => (groupScheduleAction = run), publish: countedPublish, onServerDeleted: syncProxy, ensureImage, agentTokenBox, ...(registriesOn ? { registryBox: secretBox } : {}) })));
 // After the deployment router: its access guard answers for /deployments/:id first.
 if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync, hostPortsInUse: async (nodeId) => defaultHostPortsInUse(await agentUrlFor(nodeId)) })));
 // Private registry logins (registryRoutes.ts), community only.
@@ -421,8 +437,15 @@ server.on('upgrade', async (req, socket, head) => {
   const agentUrl = await agentUrlFor(detail.nodeId);
   const cols = url.searchParams.get('cols') ?? '80';
   const rows = url.searchParams.get('rows') ?? '24';
+  // The node's own agent token when it has one (#582), else the shared token.
+  let agentToken: string;
+  try {
+    agentToken = await currentAgentToken(agentUrl);
+  } catch {
+    return socket.destroy();
+  }
   wss.handleUpgrade(req, socket, head, (clientWs) => {
-    // The agent authorizes this upgrade with the shared internal token (#169) —
+    // The agent authorizes this upgrade with the internal token (#169, #582) —
     // this hop is server-to-server, so a header is available (unlike the browser's
     // handshake, which carries its JWT as a query param).
     // An outbound node's terminal rides its agent link (#416): same handshake,
@@ -431,7 +454,7 @@ server.on('upgrade', async (req, socket, head) => {
     const createConnection = linkedNode !== null ? linkConnection(agentLinks, linkedNode) : undefined;
     if (createConnection === null) return clientWs.close(1011, 'node has no agent link');
     const upstream = new WebSocket(`${toWsUrl(agentUrl)}/terminal/${containerId}?cols=${cols}&rows=${rows}`, {
-      headers: { [INTERNAL_TOKEN_HEADER]: getInternalToken() },
+      headers: { [INTERNAL_TOKEN_HEADER]: agentToken },
       ...(createConnection ? { createConnection: createConnection as unknown as typeof import('net').createConnection } : {}),
     });
     upstream.on('open', () => pipeSockets(toDuplex(clientWs), toDuplex(upstream)));

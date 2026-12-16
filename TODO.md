@@ -429,7 +429,7 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 
 ### `feature/fleet-agent-security` — agents behind TLS, a token per node, per-node broker users (fleet-support; Tom approved on 2026-12-14, K34/K35 in NexusFleet)
 - [x] Let an administrator give the orchestrator an extra CA for agent URLs: `NODE_EXTRA_CA_CERTS` + a read-only `certs/` folder in the compose files (#581)
-- [ ] Give each node its own agent token instead of the shared `INTERNAL_API_TOKEN` (#582)
+- [x] Give each node its own agent token instead of the shared `INTERNAL_API_TOKEN` (#582) — `orchestrator/src/agentToken.ts`, `POST`/`DELETE /nodes/:id/agent-token`, agent `AGENT_TOKEN`
 - [ ] Document the broker facts a per-node RabbitMQ user relies on (#583)
 
 ### Final Work — the MVP for the March showcase

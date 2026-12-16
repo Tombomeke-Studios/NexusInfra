@@ -148,6 +148,17 @@ export function featureChecklist(env: Env, hosted: boolean): FeatureReport[] {
         : 'Off: New node only registers a record; the machine is set up by hand. Start the fleet profile and set FLEET_RUNNER_URL to turn it on.',
       variables: ['FLEET_RUNNER_URL'],
     },
+    {
+      // #582: a token per node needs somewhere to keep it that the orchestrator can open again.
+      id: 'agent-tokens',
+      label: 'Agent tokens per node',
+      state: secretsKeyState(env).state === 'ok' ? 'on' : 'off',
+      summary:
+        secretsKeyState(env).state === 'ok'
+          ? 'A node can get an agent token of its own (POST /nodes/:id/agent-token); its agent then accepts no other.'
+          : 'Off: every agent accepts the shared service-to-service token. Set SECRETS_KEY to give nodes tokens of their own.',
+      variables: [SECRETS_KEY_VAR],
+    },
   ];
   if (!hosted) {
     items.push(registriesItem(env));

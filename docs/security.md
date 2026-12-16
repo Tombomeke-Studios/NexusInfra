@@ -542,6 +542,52 @@ An empty `INTERNAL_API_TOKEN_PREVIOUS` — what the shipped `.env.example` files
 nothing extra, and a previous token equal to the current one is ignored. Agents on a link (#416)
 authenticate with their own per-node link token and are rotated by minting a new one.
 
+### An agent token per node (#582)
+
+**The problem.** Every agent accepted the one shared `INTERNAL_API_TOKEN`. Whoever took over one node read
+it from that agent's environment and could call every other node's agent — files, exec, root shells.
+
+**Where the shared token is used** (looked up before the change):
+
+| Direction | What carries it | Checked by |
+|---|---|---|
+| Orchestrator → agent, HTTP | `agentFetch` (`x-internal-token`) — files, exec, backups, databases, pulls, proxy sync, SFTP, disk, migrations | the agent's `requireInternalToken` |
+| Orchestrator → agent, WebSocket | the terminal dial in `index.ts` | the agent's `upgradeAuthorized` |
+| Orchestrator → agent over an agent link | the same two, inside the link's streams | the agent, as above; the link itself has its own per-node link token (#416) |
+| Agent → orchestrator | **nothing**: an agent only talks to the broker (heartbeats, reports) and opens its link with the link token | — |
+| Orchestrator → Billing Bridge | `bridgeFetch` | the bridge (#372) |
+| Orchestrator → NexusFleet's runner | `fleetRunner.ts`, as a bearer token | the runner (#522) |
+
+So the token only ever flows from the control plane to an agent, and the other services keep using the shared
+token unchanged.
+
+**The change.** A node can have a token of its own:
+
+- `POST /nodes/:id/agent-token` (`nodes.manage`) mints 256 random bits (`nxa_…`), answers it once and stores it
+  sealed with `SECRETS_KEY` (`secretBox.ts`, associated data = the node id, so a sealed token copied to another
+  node's row does not open). It cannot be a digest: the orchestrator has to send it. Without `SECRETS_KEY` the
+  route answers `503` and every node keeps the shared token.
+- The agent gets it as `AGENT_TOKEN` and then accepts **that token only**. The shared token, and a previous
+  shared token mid-rotation, no longer open it.
+- `agentFetch` and the terminal choose the token per call (`agentToken.ts`): an outbound node by its link host,
+  a direct node by the origin of its agent URL. A node without its own token gets the shared token, so existing
+  nodes and NexusFleet 1.0 work as before. A node **with** one is never sent the shared token: an address that
+  such a node answers on but that two nodes share is refused rather than guessed, and a stored token this
+  installation cannot open (another `SECRETS_KEY`) makes calls to that node fail until a new one is minted.
+- Minting again rotates; `DELETE /nodes/:id/agent-token` goes back to the shared token; deleting the node
+  forgets its token, so a node registered again under the same id starts without one.
+- The open tokens live in the orchestrator's memory, loaded at start; a `SECRETS_KEY_PREVIOUS` rotation seals
+  them again with the new key, as registry logins.
+
+**What it does not change.**
+- A rotation has a short gap: from the mint on, the orchestrator sends the new token, and the agent refuses it
+  until it has been restarted with it. NexusFleet mints and reinstalls in one step.
+- Whoever holds the orchestrator's `SECRETS_KEY` and database holds every node's token — as for registry logins.
+- The broker is still shared: a node can still publish lifecycle reports about servers on other nodes and reads
+  every node's commands (they are routed by event type, not by node).
+- The agent URL a node advertises on its heartbeat decides where its token is sent, as it decided where the shared
+  token went before.
+
 ### Agent links (#416)
 
 A node behind NAT cannot be called, so its agent dials the control plane over one WebSocket and the

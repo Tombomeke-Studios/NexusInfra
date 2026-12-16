@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'http';
 import express from 'express';
 import request from 'supertest';
 import { INTERNAL_TOKEN_HEADER } from 'shared';
-import { requireInternalToken, upgradeAuthorized } from './internalAuth.js';
+import { agentAcceptedTokens, agentTokenProblem, requireInternalToken, upgradeAuthorized } from './internalAuth.js';
 
 const TOKEN = 'a-real-secret';
 
@@ -79,5 +79,33 @@ describe('during a token rotation', () => {
     const req = (token: string) => ({ headers: { [INTERNAL_TOKEN_HEADER]: token } }) as unknown as IncomingMessage;
     expect(upgradeAuthorized(req('old-secret'), ['new-secret', 'old-secret'])).toBe(true);
     expect(upgradeAuthorized(req('older-secret'), ['new-secret', 'old-secret'])).toBe(false);
+  });
+});
+
+describe('agentAcceptedTokens (#582)', () => {
+  const env = (vars: Record<string, string>) => ({ INTERNAL_API_TOKEN: 'shared-token', ...vars });
+
+  it('accepts the shared token (and a previous one mid-rotation) when the node has no token of its own', () => {
+    expect(agentAcceptedTokens(env({}))).toEqual(['shared-token']);
+    expect(agentAcceptedTokens(env({ INTERNAL_API_TOKEN_PREVIOUS: 'old-shared' }))).toEqual(['shared-token', 'old-shared']);
+  });
+
+  it('accepts only its own token once AGENT_TOKEN is set — the shared one no longer opens this agent', () => {
+    const own = `nxa_${'x'.repeat(43)}`;
+    expect(agentAcceptedTokens(env({ AGENT_TOKEN: own, INTERNAL_API_TOKEN_PREVIOUS: 'old-shared' }))).toEqual([own]);
+    const a = express();
+    a.use(requireInternalToken(agentAcceptedTokens(env({ AGENT_TOKEN: own }))));
+    a.get('/disk', (_req, res) => res.json({ ok: true }));
+    return Promise.all([
+      request(a).get('/disk').set(INTERNAL_TOKEN_HEADER, 'shared-token').expect(401),
+      request(a).get('/disk').set(INTERNAL_TOKEN_HEADER, own).expect(200),
+    ]);
+  });
+
+  it('refuses a short AGENT_TOKEN, and says nothing about an unset or well-formed one', () => {
+    expect(agentTokenProblem(env({ AGENT_TOKEN: 'zq9' }))).toMatch(/AGENT_TOKEN/);
+    expect(agentTokenProblem(env({ AGENT_TOKEN: 'zq9' }))).not.toContain('zq9');
+    expect(agentTokenProblem(env({}))).toBeNull();
+    expect(agentTokenProblem(env({ AGENT_TOKEN: `nxa_${'x'.repeat(43)}` }))).toBeNull();
   });
 });

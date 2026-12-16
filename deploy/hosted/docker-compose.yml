@@ -159,6 +159,9 @@ services:
       # NexusFleet's runner (#522): http://nexusfleet-runner:9500 with the fleet
       # profile on. Unset, New node only registers a record.
       - FLEET_RUNNER_URL=${FLEET_RUNNER_URL:-}
+      # Seals the nodes' own agent tokens (#582). Unset: every agent keeps the shared token.
+      - SECRETS_KEY=${SECRETS_KEY:-}
+      - SECRETS_KEY_PREVIOUS=${SECRETS_KEY_PREVIOUS:-}
       # An extra CA the orchestrator trusts (#581), e.g. NexusFleet's CA for agents
       # behind a TLS proxy (https:// agent URLs). Put the PEM file in the certs
       # folder and set NODE_EXTRA_CA_CERTS=/certs/<file>.pem in .env. Unset = Node's

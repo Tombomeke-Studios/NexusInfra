@@ -4,7 +4,7 @@ import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive, SSE_KEEP_ALIVE } from 'shared';
 import { startServerSampler } from './serverSamples.js';
-import { requireInternalToken, upgradeAuthorized } from './internalAuth.js';
+import { agentAcceptedTokens, agentTokenProblem, requireInternalToken, upgradeAuthorized } from './internalAuth.js';
 import { DockerodeRuntime } from './runtime.js';
 import { createAgent } from './agent.js';
 import { createFileRouter } from './fileRoutes.js';
@@ -131,10 +131,20 @@ app.get('/health', (_req, res) => {
 // shell), so they require the shared internal token (#169). /health above stays
 // open for probes. Without this guard, anyone able to reach this port would have
 // unauthenticated command execution in every container.
-if (isDefaultInternalToken()) {
+// A token of this node's own (AGENT_TOKEN, #582) replaces the shared one: then
+// only that token opens this agent. A malformed one stops the agent at once.
+const tokenProblem = agentTokenProblem();
+if (tokenProblem) {
+  console.error(`[Node Agent ${NODE_ID}] ${tokenProblem}`);
+  process.exit(1);
+}
+const acceptedTokens = agentAcceptedTokens();
+if (process.env.AGENT_TOKEN?.trim()) {
+  console.log(`[Node Agent ${NODE_ID}] Accepting this node's own agent token only (AGENT_TOKEN)`);
+} else if (isDefaultInternalToken()) {
   console.warn(`[Node Agent ${NODE_ID}] INTERNAL_API_TOKEN is unset — using the insecure dev default. Set it in any real deployment.`);
 }
-app.use(requireInternalToken());
+app.use(requireInternalToken(acceptedTokens));
 
 // ── HTTP: container log stream (SSE) ──────────────────────────────────────────
 // Internal endpoint (reached only via the Orchestrator's proxy on the private
@@ -264,7 +274,7 @@ server.on('upgrade', (req, socket, head) => {
   }
   // A terminal is a root shell in the container — the upgrade must be authorized
   // too, since Express middleware doesn't run on a WS handshake (#169).
-  if (!upgradeAuthorized(req)) {
+  if (!upgradeAuthorized(req, acceptedTokens)) {
     socket.destroy();
     return;
   }

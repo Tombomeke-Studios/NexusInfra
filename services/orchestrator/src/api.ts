@@ -1,5 +1,5 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, hasHealthcheck, isHosted, keepAlive, parseRunOptions, parseStopTimeout, publishRabbitEvent, STOP_TIMEOUT_MAX_SEC, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
+import { buildEnvelope, INTERNAL_TOKEN_HEADER, hasHealthcheck, isHosted, keepAlive, parseRunOptions, parseStopTimeout, publishRabbitEvent, STOP_TIMEOUT_MAX_SEC, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
 import { canExposeDatabases, generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
@@ -47,6 +47,7 @@ import { createGroupRouter, createGroupScheduleAction, mayOnGroup, type GroupNet
 import { createGroupRunner } from './groupRun.js';
 import { parseServiceName, parseStartAfter, startAfterProblem } from './groups.js';
 import { ServiceNameTakenError, type StartAfterEntry } from './types.js';
+import { agentTokenAad, agentTokens as processAgentTokens, currentAgentToken, mintAgentToken, type AgentTokens } from './agentToken.js';
 
 const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
 
@@ -70,10 +71,11 @@ const NODE_AGENT_URL = process.env.NODE_AGENT_URL || 'http://node-agent:9100';
  * Every orchestrator → agent request must go through this; a bare `fetch` would be
  * rejected with 401.
  */
-export function agentFetch(url: string, init: RequestInit = {}): Promise<globalThis.Response> {
+export async function agentFetch(url: string, init: RequestInit = {}): Promise<globalThis.Response> {
+  // The node's own agent token when it has one (#582), else the shared token.
   const withToken: RequestInit = {
     ...init,
-    headers: { ...(init.headers ?? {}), [INTERNAL_TOKEN_HEADER]: getInternalToken() },
+    headers: { ...(init.headers ?? {}), [INTERNAL_TOKEN_HEADER]: await currentAgentToken(url) },
   };
   // An outbound node's agent is reached over its agent link (#416); the request
   // and its internal token are the same, only the connection under them differs.
@@ -287,6 +289,10 @@ export interface ApiDeps {
    * Left out (hosted), a server cannot have a login attached.
    */
   registryBox?: SecretBox | null;
+  /** Seals the nodes' own agent tokens (#582); null/absent: SECRETS_KEY missing, minting answers 503. */
+  agentTokenBox?: SecretBox | null;
+  /** The open agent tokens; the process's own registry by default. */
+  agentTokens?: AgentTokens;
   /** Pulls a server's image with its login before a start (registryPull.ts); injected in tests. */
   ensureImage?: EnsureImage;
   /** The agents' group network routes (container groups); injected so tests reach no agent. */
@@ -526,6 +532,8 @@ export function createApiRouter(deps: ApiDeps): Router {
   const gameQueryCache = createQueryCache({ ttlMs: deps.gameQueryTtlMs });
   const migrationTransport = deps.migrationTransport ?? defaultMigrationTransport;
   const links = deps.links ?? agentLinks;
+  const nodeAgentTokens = deps.agentTokens ?? processAgentTokens;
+  const agentTokenBox = deps.agentTokenBox ?? null;
   const ensureImage = deps.ensureImage ?? createEnsureImage({ repo, box: deps.registryBox ?? null, fetch: agentFetch });
   const runMigration =
     deps.runMigration ??
@@ -1724,6 +1732,8 @@ export function createApiRouter(deps: ApiDeps): Router {
           // difference between "healthy" and "can be controlled" for a node
           // behind NAT. A direct node has no link to report.
           ...(n.connection === 'outbound' ? { linked: links.isLinked(n.id) } : {}),
+          // Whether the node has an agent token of its own (#582) — never the token.
+          agentToken: nodeAgentTokens.has(n.id),
           health: nodeHealth(n, now),
           capacity: {
             ...capacity,
@@ -1763,6 +1773,7 @@ export function createApiRouter(deps: ApiDeps): Router {
         {
           ...node,
           ...(node.connection === 'outbound' ? { linked: links.isLinked(node.id) } : {}),
+          agentToken: nodeAgentTokens.has(node.id),
           health: nodeHealth(node, Date.now()),
         },
         nodeSightOf(principalOf(req))
@@ -1781,6 +1792,31 @@ export function createApiRouter(deps: ApiDeps): Router {
     links.close(existing.id, 'link token rotated');
     res.setHeader('cache-control', 'no-store');
     return res.status(201).json({ token });
+  });
+
+  // Mint (or rotate) a node's own agent token (#582). Returned once; stored sealed
+  // with SECRETS_KEY, because the orchestrator sends it on every call to that
+  // node. From now on the node is sent this token and never the shared one, so
+  // its agent must be given it as AGENT_TOKEN (and restarted) right after.
+  router.post('/nodes/:id/agent-token', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
+    const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'node not found' });
+    if (!agentTokenBox) return res.status(503).json({ error: 'SECRETS_KEY is not set, so the panel cannot keep a node agent token; set it and restart the orchestrator' });
+    const token = mintAgentToken();
+    await repo.setNodeAgentToken(existing.id, agentTokenBox.seal(token, agentTokenAad(existing.id)));
+    nodeAgentTokens.set(existing.id, token);
+    res.setHeader('cache-control', 'no-store');
+    return res.status(201).json({ token });
+  });
+
+  // Forget a node's own agent token (#582): the node is sent the shared token
+  // again, which its agent accepts only once AGENT_TOKEN is removed there.
+  router.delete('/nodes/:id/agent-token', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
+    const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'node not found' });
+    await repo.setNodeAgentToken(existing.id, null);
+    nodeAgentTokens.delete(existing.id);
+    return res.status(204).end();
   });
 
   // A node's host-port pool (#233). Existing allocations outside a new range
@@ -1866,6 +1902,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     const running = (await repo.listDeployments()).some((d) => d.nodeId === req.params.id && (d.status === 'running' || d.status === 'pending'));
     if (running) return res.status(409).json({ error: 'node still hosts a running deployment' });
     await repo.deleteNode(req.params.id);
+    // Its agent token goes with it (#582): a node registered again under this id starts without one.
+    nodeAgentTokens.delete(req.params.id);
     return res.status(204).end();
   });
 

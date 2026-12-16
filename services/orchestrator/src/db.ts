@@ -1145,6 +1145,15 @@ export class PrismaRepository implements Repository {
     return node?.linkTokenHash ?? null;
   }
 
+  async setNodeAgentToken(id: string, sealed: string | null): Promise<void> {
+    await this.client.node.updateMany({ where: { id }, data: { agentTokenSealed: sealed } });
+  }
+
+  async listNodeAgentTokens(): Promise<{ id: string; sealed: string }[]> {
+    const rows = await this.client.node.findMany({ where: { agentTokenSealed: { not: null } }, select: { id: true, agentTokenSealed: true } });
+    return rows.map((r) => ({ id: r.id, sealed: r.agentTokenSealed as string }));
+  }
+
   async createServerConfig(input: CreateServerConfigInput): Promise<ServerConfigRecord> {
     const config = await this.client.serverConfig.create({
       data: {

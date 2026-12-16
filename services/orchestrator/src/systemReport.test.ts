@@ -55,6 +55,13 @@ describe('featureChecklist (#447)', () => {
     expect(on.variables).toEqual(['FLEET_RUNNER_URL']);
   });
 
+  it('says whether nodes can be given agent tokens of their own, in both editions (#582)', () => {
+    const key = 'ab'.repeat(32);
+    expect(byId(featureChecklist({}, false))['agent-tokens']).toMatchObject({ state: 'off', variables: ['SECRETS_KEY'] });
+    expect(byId(featureChecklist({ SECRETS_KEY: key }, false))['agent-tokens'].state).toBe('on');
+    expect(byId(featureChecklist({ SECRETS_KEY: key }, true))['agent-tokens'].state).toBe('on');
+  });
+
   it('says whether registry logins can be stored, in community only', () => {
     const key = 'ab'.repeat(32);
     expect(byId(featureChecklist({}, false)).registries).toMatchObject({ state: 'warning', variables: ['SECRETS_KEY', 'SECRETS_KEY_PREVIOUS'] });
