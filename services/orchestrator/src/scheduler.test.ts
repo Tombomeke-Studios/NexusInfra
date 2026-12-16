@@ -80,6 +80,20 @@ describe('tickSchedules', () => {
   });
 });
 
+describe('group schedules (group extras)', () => {
+  it('runs a due group schedule through the group action, once per minute', async () => {
+    const repo = new InMemoryRepository();
+    const group = await repo.createGroup({ name: 'stack', userId: 'u', nodeId: 'n' });
+    await repo.createGroupSchedule({ groupId: group.id, name: 'Nightly', cron: '0 4 * * *', action: 'restart' });
+    await repo.createGroupSchedule({ groupId: group.id, name: 'Off', cron: '0 4 * * *', action: 'stop', enabled: false });
+    const ran: string[] = [];
+    const actions: ScheduleActions = { restart: async () => {}, backup: async () => {}, update: async () => {}, group: async (id, action) => void ran.push(`${action}:${id}`) };
+    await tickSchedules(repo, at4am, actions);
+    await tickSchedules(repo, at4am, actions);
+    expect(ran).toEqual([`restart:${group.id}`]);
+  });
+});
+
 // Schedules used to run on UTC only, so "04:00" in the panel was 05:00 or 06:00
 // in Brussels depending on the season.
 describe('selectDue in a time zone', () => {

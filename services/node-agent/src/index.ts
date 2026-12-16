@@ -11,6 +11,7 @@ import { createFileRouter } from './fileRoutes.js';
 import { createDatabaseRouter } from './dbRoutes.js';
 import { createHostPortsRouter } from './hostPorts.js';
 import { createProxyRouter } from './proxyRoutes.js';
+import { createGroupRouter } from './groups.js';
 import { createHostAddressWatcher } from './hostAddress.js';
 import Docker from 'dockerode';
 import { proxyPortsFromEnv } from './proxy.js';
@@ -195,6 +196,9 @@ const proxyPorts = proxyPortsFromEnv(process.env);
 if ('problem' in proxyPorts) console.warn(`[Node Agent ${NODE_ID}] ${proxyPorts.problem} — the reverse proxy cannot be switched on`);
 // The machine's own address, worked out when asked (hostAddress.ts): the entry nodes send to it.
 app.use(createProxyRouter(runtime, { ports: proxyPorts, hostAddress: createHostAddressWatcher(new Docker()) }));
+
+// ── HTTP: container groups — join a running member, take one out, drop the network ──
+app.use(createGroupRouter(runtime));
 
 // ── HTTP: host ports other containers on this machine already publish ─────────
 app.use(createHostPortsRouter(() => runtime.hostPortsInUse()));

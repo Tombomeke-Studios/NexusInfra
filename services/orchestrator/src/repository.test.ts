@@ -250,6 +250,30 @@ describe('InMemoryRepository', () => {
     expect(await repo.listDatabases('dep-1')).toEqual([]);
   });
 
+  it('holds a group, its members\' hostnames and start order, and ungroups them with it (container groups)', async () => {
+    const group = await repo.createGroup({ name: 'stack', userId: 'u1', nodeId: 'n1' });
+    const make = async (name: string, extra = {}) => (await repo.createDeployment((await repo.createServerConfig({ userId: 'u1', name, dockerImage: 'img', ...extra })).id, 'n1')).id;
+    const web = await make('web', { groupId: group.id, serviceName: 'web', startAfter: [{ service: 'db', condition: 'started' }] });
+    const db = await make('db', { groupId: group.id, serviceName: 'db' });
+    // A service name without a group is no hostname.
+    const loose = await make('loose', { serviceName: 'db' });
+
+    expect(await repo.getDeployment(web)).toMatchObject({ groupId: group.id, serviceName: 'web', startAfter: [{ service: 'db', condition: 'started' }], run: {}, health: null });
+    expect((await repo.getDeployment(loose))?.serviceName).toBeNull();
+    await expect(repo.updateDeploymentConfig(web, { serviceName: 'db' })).rejects.toThrow('db is already');
+
+    expect(await repo.renameGroup(group.id, 'renamed')).toMatchObject({ name: 'renamed' });
+    expect(await repo.renameGroup('nope', 'x')).toBeNull();
+
+    // Leaving clears the hostname and the start order.
+    await repo.updateDeploymentConfig(db, { groupId: null });
+    expect(await repo.getDeployment(db)).toMatchObject({ groupId: null, serviceName: null, startAfter: [] });
+
+    await repo.deleteGroup(group.id);
+    expect(await repo.listGroups()).toEqual([]);
+    expect(await repo.getDeployment(web)).toMatchObject({ groupId: null, serviceName: null, startAfter: [] });
+  });
+
   it('creates, lists and deletes backups per deployment', async () => {
     const b = await repo.createBackup({ deploymentId: 'dep-1', name: 'backup-1', path: '/data', ref: 'bk_1', sizeBytes: 2048 });
     expect(b.status).toBe('ready');

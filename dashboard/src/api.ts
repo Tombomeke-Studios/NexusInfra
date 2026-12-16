@@ -105,6 +105,37 @@ export interface DeploymentView {
   /** When billing stopped it for lack of credit, and why (#380); cleared when it next starts. */
   suspendedAt?: string | null;
   suspendedReason?: string | null;
+  /** The container group it is in, and its hostname there; absent on older responses. */
+  groupId?: string | null;
+  serviceName?: string | null;
+  /** What its healthcheck says while it runs; null without one. */
+  health?: HealthStatus | null;
+}
+
+export type HealthStatus = 'starting' | 'healthy' | 'unhealthy';
+
+/** A container healthcheck, as Docker runs it: `['CMD', ...]` or `['CMD-SHELL', '...']`. */
+export interface Healthcheck {
+  test: string[];
+  intervalSec?: number;
+  timeoutSec?: number;
+  retries?: number;
+  startPeriodSec?: number;
+}
+
+/** What the container runs and as whom, beyond the image's own defaults. */
+export interface RunOptions {
+  command?: string[];
+  entrypoint?: string[];
+  user?: string;
+  workingDir?: string;
+  healthcheck?: Healthcheck;
+}
+
+/** One member a group member starts after: once it runs, or once it is healthy. */
+export interface StartAfterEntry {
+  service: string;
+  condition: 'started' | 'healthy';
 }
 
 export interface DeploymentEvent {
@@ -147,6 +178,10 @@ export interface DeploymentDetail extends DeploymentView {
   migrating?: boolean;
   /** The host ports this server holds on its node, and which is primary (#233). */
   portAllocations?: Array<{ port: number; primary: boolean }>;
+  /** Command, entrypoint, user, working directory and healthcheck; absent on older responses. */
+  run?: RunOptions;
+  /** In a group: the members it starts after. */
+  startAfter?: StartAfterEntry[];
 }
 
 export interface ResourceLimits {
@@ -324,6 +359,11 @@ interface CreateDeploymentBase {
   nodeId?: string;
   /** Container directories to keep across restarts, beyond the egg's own (#324). */
   persistPaths?: string[];
+  run?: RunOptions;
+  /** Create it in this container group, on the group's node, under this hostname. */
+  groupId?: string;
+  serviceName?: string;
+  startAfter?: Array<string | StartAfterEntry>;
 }
 
 /** Thrown when the API responds with a non-2xx status; carries the HTTP status. */
@@ -424,6 +464,8 @@ export interface CurrentUser {
   creatableRoles?: PlatformRole[];
   /** The role every new account gets — what the new-account form starts on (`GET /me`, account managers only). */
   defaultRole?: PlatformRole;
+  /** The order of the boxes on the Servers page: group ids and `unassigned` (`GET /me` only). */
+  groupOrder?: string[];
 }
 
 /** What the caller may do to one account — the orchestrator's rank rules, answered per row. */
@@ -502,6 +544,11 @@ export function register(email: string, password: string, displayName?: string):
 
 export function getCurrentUser(): Promise<CurrentUser> {
   return request('/me');
+}
+
+/** Save the order of the boxes on the Servers page on the account. */
+export function setGroupOrder(order: string[]): Promise<{ groupOrder: string[] }> {
+  return request('/me/group-order', { method: 'PUT', body: JSON.stringify({ order }) });
 }
 
 // ── Sessions (#227) — where you are signed in, and ending it ─────────────────
@@ -795,6 +842,14 @@ export function getNodeHistory(nodeId: string, range: History<unknown>['range'])
 /** A server's resource history (anyone who may see the server). */
 export function getServerHistory(deploymentId: string, range: History<unknown>['range']): Promise<History<ServerHistoryPoint>> {
   return request(`/deployments/${encodeURIComponent(deploymentId)}/history?range=${range}`);
+}
+
+/** A group's history: the members' summed as `points` (from the API's `total`), and each member's own. */
+export type GroupHistory = History<ServerHistoryPoint> & { members: Array<{ deploymentId: string; name: string; points: ServerHistoryPoint[] }> };
+
+export async function getGroupHistory(groupId: string, range: History<unknown>['range']): Promise<GroupHistory> {
+  const h = await request<Omit<GroupHistory, 'points'> & { total: ServerHistoryPoint[] }>(`/groups/${encodeURIComponent(groupId)}/history?range=${range}`);
+  return { ...h, points: h.total };
 }
 
 /** Ask for a reset link (#344). The answer is the same whether or not the account exists. */
@@ -1253,6 +1308,8 @@ export interface DeploymentQuery {
   status?: string;
   /** A node id, or `unassigned` for servers not placed anywhere. */
   nodeId?: string;
+  /** false leaves out members of container groups, true keeps only them. */
+  grouped?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -1336,6 +1393,8 @@ export interface UpdateDeploymentInput {
   persistPaths?: string[];
   /** Attach, change (`registries.use`) or drop (`null`) the registry login the image is pulled with. */
   registryCredentialId?: string | null;
+  /** Replaces the run options whole; `{}` goes back to the image's defaults. */
+  run?: RunOptions;
 }
 
 /**
@@ -1361,6 +1420,178 @@ export function restartDeployment(id: string): Promise<{ status: string; deploym
 
 export function startDeployment(id: string): Promise<{ status: string; deploymentId: string }> {
   return request(`/deployments/${id}/start`, { method: 'POST' });
+}
+
+/** Servers that run together on one node, reach each other by service name, and start in order. */
+export interface ServerGroup {
+  id: string;
+  name: string;
+  userId: string;
+  nodeId: string;
+  createdAt: string;
+  /** running, partial, stopped — or empty with no members. */
+  status: 'empty' | 'running' | 'partial' | 'stopped';
+  /** What the caller may do to it: every member has to allow it. */
+  allowed: GroupAllowed;
+  /** Variables every member starts with: the names for everyone, values only with `edit`. */
+  envKeys?: string[];
+  env?: Record<string, string>;
+  secretEnvKeys?: string[];
+  /** Its current or last start/stop, since the orchestrator started. */
+  run: GroupRunState | null;
+  members: GroupMember[];
+}
+
+/** What the caller may do to a group; each needs that permission on every member (older orchestrators send only the first five). */
+export interface GroupAllowed {
+  start: boolean;
+  stop: boolean;
+  restart: boolean;
+  edit: boolean;
+  delete: boolean;
+  stats?: boolean;
+  logs?: boolean;
+  backups?: boolean;
+  schedules?: boolean;
+}
+
+export interface GroupRunState {
+  /** A control, or restoring a group backup. */
+  action: GroupAction | 'restore';
+  state: 'running' | 'done' | 'failed';
+  step: string | null;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface GroupMember {
+  id: string;
+  name: string;
+  serviceName: string | null;
+  startAfter: StartAfterEntry[];
+  status: DeploymentStatus;
+  health: HealthStatus | null;
+  hasHealthcheck: boolean;
+  ports: Record<string, string>;
+  nodeId: string | null;
+}
+
+export type GroupAction = 'start' | 'stop' | 'restart';
+
+/** A group change that worked, with a note when a running member joins its network only on its next start. */
+export type GroupChange = ServerGroup & { note?: string };
+
+export function listGroups(): Promise<ServerGroup[]> {
+  return request('/groups');
+}
+
+export function getGroup(id: string): Promise<ServerGroup> {
+  return request(`/groups/${encodeURIComponent(id)}`);
+}
+
+export function createGroup(input: { name: string; nodeId: string }): Promise<ServerGroup> {
+  return request('/groups', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function renameGroup(id: string, name: string): Promise<ServerGroup> {
+  return request(`/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+}
+
+/** An existing server of the group's owner, on its node, joins under `serviceName`. */
+export function addGroupMember(id: string, input: { deploymentId: string; serviceName: string; startAfter?: StartAfterEntry[] }): Promise<GroupChange> {
+  return request(`/groups/${encodeURIComponent(id)}/members`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function updateGroupMember(id: string, deploymentId: string, patch: { serviceName?: string; startAfter?: StartAfterEntry[] }): Promise<GroupChange> {
+  return request(`/groups/${encodeURIComponent(id)}/members/${encodeURIComponent(deploymentId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** The member leaves and is a standalone server; its group hostname stops working. */
+export function removeGroupMember(id: string, deploymentId: string): Promise<ServerGroup> {
+  return request(`/groups/${encodeURIComponent(id)}/members/${encodeURIComponent(deploymentId)}`, { method: 'DELETE' });
+}
+
+/** Start in order, stop in reverse, or both; answers once the run is under way. */
+export function groupAction(id: string, action: GroupAction): Promise<{ status: string; groupId: string }> {
+  return request(`/groups/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
+}
+
+/** One backup of a whole group: a server backup per member, taken together. */
+export interface GroupBackup {
+  id: string;
+  groupId: string;
+  status: 'running' | 'ready' | 'failed';
+  /** A user id, or `schedule`. */
+  createdBy: string;
+  /** Which members failed, and why. */
+  note: string | null;
+  createdAt: string;
+  sizeBytes: number;
+  parts: Array<{ id: string; deploymentId: string; sizeBytes: number; offsite: string | null }>;
+}
+
+export function listGroupBackups(id: string): Promise<GroupBackup[]> {
+  return request(`/groups/${encodeURIComponent(id)}/backups`);
+}
+
+/** Back up every member now; answers once every member's backup is taken or has failed. */
+export function createGroupBackup(id: string): Promise<GroupBackup> {
+  return request(`/groups/${encodeURIComponent(id)}/backups`, { method: 'POST' });
+}
+
+/** Restore every member from it, then restart the group (a group run). */
+export function restoreGroupBackup(id: string, backupId: string): Promise<{ status: string }> {
+  return request(`/groups/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}/restore`, { method: 'POST' });
+}
+
+export function deleteGroupBackup(id: string, backupId: string): Promise<void> {
+  return request(`/groups/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}`, { method: 'DELETE' });
+}
+
+/** Variables every member starts with; a member's own of the same name wins. Used from each member's next start. */
+export function setGroupEnv(id: string, input: { env: Record<string, string>; secretEnvKeys: string[] }): Promise<ServerGroup> {
+  return request(`/groups/${encodeURIComponent(id)}/env`, { method: 'PUT', body: JSON.stringify(input) });
+}
+
+export type GroupScheduleAction = 'start' | 'stop' | 'restart' | 'backup';
+
+/** A recurring task for a whole group, ticked with the servers' own schedules. */
+export interface GroupSchedule {
+  id: string;
+  groupId: string;
+  name: string;
+  cron: string;
+  timezone: string;
+  action: GroupScheduleAction;
+  enabled: boolean;
+  lastRunAt: string | null;
+  createdAt: string;
+}
+
+export function listGroupSchedules(id: string): Promise<GroupSchedule[]> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules`);
+}
+
+export function createGroupSchedule(id: string, input: { name: string; cron: string; timezone: string; action: GroupScheduleAction }): Promise<GroupSchedule> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function updateGroupSchedule(id: string, scheduleId: string, patch: { enabled?: boolean }): Promise<GroupSchedule> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules/${encodeURIComponent(scheduleId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export function runGroupSchedule(id: string, scheduleId: string): Promise<{ status: string }> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules/${encodeURIComponent(scheduleId)}/run`, { method: 'POST' });
+}
+
+export function deleteGroupSchedule(id: string, scheduleId: string): Promise<void> {
+  return request(`/groups/${encodeURIComponent(id)}/schedules/${encodeURIComponent(scheduleId)}`, { method: 'DELETE' });
+}
+
+/** Delete the group with its servers, or ungroup them and keep them as standalone servers. */
+export function deleteGroup(id: string, servers: 'delete' | 'ungroup'): Promise<void> {
+  return request(`/groups/${encodeURIComponent(id)}?servers=${servers}`, { method: 'DELETE' });
 }
 
 /** The lifecycle commands that can be sent to several servers at once (#238). */

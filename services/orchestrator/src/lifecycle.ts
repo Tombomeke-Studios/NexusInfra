@@ -39,6 +39,8 @@ export function createLifecycle(repo: Repository, hooks: LifecycleHooks = {}): L
           // Running again, however it got there: no longer suspended by billing (#380).
           suspendedAt: null,
           suspendedReason: null,
+          // A new container has said nothing about its health yet.
+          health: null,
         });
         if (updated) await repo.appendDeploymentEvent(deploymentId, 'started', `container ${containerId} started`);
         return;
@@ -60,6 +62,7 @@ export function createLifecycle(repo: Repository, hooks: LifecycleHooks = {}): L
           status: 'stopped',
           containerId: null,
           stoppedAt: new Date().toISOString(),
+          health: null,
         });
         if (updated) await repo.appendDeploymentEvent(deploymentId, 'stopped', 'container stopped');
         return;
@@ -75,12 +78,28 @@ export function createLifecycle(repo: Repository, hooks: LifecycleHooks = {}): L
         const updated = await repo.updateDeploymentStatus(deploymentId, {
           status: 'crashed',
           stoppedAt: new Date().toISOString(),
+          health: null,
         });
         if (updated) {
           await repo.appendDeploymentEvent(deploymentId, 'crashed', reason);
           // A notification failing must not fail the report that caused it.
           await (async () => hooks.onCrashed?.(deploymentId, reason))().catch(() => undefined);
         }
+        return;
+      }
+
+      // What the container's healthcheck says (container groups): a group's
+      // ordered start waits for it. Only about the container the server runs now.
+      case 'server.health': {
+        const reported = String(payload.containerId ?? '');
+        const health = payload.health;
+        if (health !== 'starting' && health !== 'healthy' && health !== 'unhealthy') return;
+        const current = await repo.getDeployment(deploymentId);
+        if (!current || current.status !== 'running' || (reported && current.containerId !== reported)) return;
+        if (current.health === health) return;
+        await repo.updateDeploymentStatus(deploymentId, { health });
+        // Becoming unhealthy is news; becoming healthy again after it is too.
+        if (health === 'unhealthy' || current.health === 'unhealthy') await repo.appendDeploymentEvent(deploymentId, 'health', `healthcheck: ${health}`);
         return;
       }
 

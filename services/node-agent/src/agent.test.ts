@@ -170,6 +170,47 @@ describe('Node Agent command handling', () => {
     expect(runtime.lastStartSpec?.stopTimeoutSec).toBeUndefined();
   });
 
+  it('carries checked run options and the group onto the start spec (container groups)', async () => {
+    const { runtime, agent } = makeAgent();
+    await agent.handleCommand(
+      cmd({
+        type: 'server.start',
+        payload: {
+          deploymentId: 'd-1',
+          nodeId: NODE_ID,
+          dockerImage: 'img',
+          run: { command: ['npm', 'start'], user: '1000', healthcheck: { test: ['CMD', 'true'], intervalSec: 5 } },
+          group: { id: 'g-1', alias: 'web' },
+        },
+      })
+    );
+    expect(runtime.lastStartSpec?.run).toEqual({ command: ['npm', 'start'], user: '1000', healthcheck: { test: ['CMD', 'true'], intervalSec: 5 } });
+    expect(runtime.lastStartSpec?.group).toEqual({ id: 'g-1', alias: 'web' });
+  });
+
+  it('refuses run options or a group the orchestrator should never have sent, as a failed start', async () => {
+    const { runtime, published, agent } = makeAgent();
+    await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'img', run: { user: 'root; rm -rf /' } } }));
+    await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'img', group: { id: 'g-1', alias: 'Not A Label' } } }));
+    expect(runtime.calls).toEqual([]);
+    expect(published.map((p) => p.key)).toEqual(['infra.server.crashed', 'infra.server.crashed']);
+  });
+
+  it('runs the image as it is when an older orchestrator sends no run options or group', async () => {
+    const { runtime, agent } = makeAgent();
+    await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'img' } }));
+    expect(runtime.lastStartSpec?.run).toBeUndefined();
+    expect(runtime.lastStartSpec?.group).toBeUndefined();
+  });
+
+  it('passes on what the healthcheck says as server.health', async () => {
+    const { published, agent } = makeAgent();
+    await agent.handleContainerEvent({ action: 'health', containerId: 'c1', deploymentId: 'd-1', health: 'healthy' });
+    expect(published).toHaveLength(1);
+    expect(published[0].key).toBe('infra.server.health');
+    expect(published[0].envelope.event.payload).toEqual({ deploymentId: 'd-1', containerId: 'c1', health: 'healthy' });
+  });
+
   it('starts with no extra directories when an older orchestrator sends none', async () => {
     const { runtime, agent } = makeAgent();
     await agent.handleCommand(cmd({ type: 'server.start', payload: { deploymentId: 'd-1', nodeId: NODE_ID, dockerImage: 'nginx' } }));

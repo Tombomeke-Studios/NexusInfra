@@ -10,11 +10,18 @@ interface Toast {
   heading: string;
   message: string;
   variant: ToastVariant;
+  action?: ToastAction;
   leaving?: boolean;
 }
 
+/** One button on a toast, such as Undo; the toast stays a little longer to give time to press it. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 interface ToastApi {
-  toast: (message: string, variant?: ToastVariant, title?: string) => void;
+  toast: (message: string, variant?: ToastVariant, title?: string, action?: ToastAction) => void;
 }
 
 const DEFAULT_HEADING: Record<ToastVariant, string> = { success: 'Success', error: 'Stopped', info: 'Working' };
@@ -26,6 +33,7 @@ export function useToast(): ToastApi {
 }
 
 const AUTO_DISMISS_MS = 4000;
+const ACTION_DISMISS_MS = 8000;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -37,10 +45,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toast = useCallback(
-    (message: string, variant: ToastVariant = 'info', title?: string) => {
+    (message: string, variant: ToastVariant = 'info', title?: string, action?: ToastAction) => {
       const id = Date.now() + Math.random();
-      setToasts((ts) => [...ts, { id, message, variant, heading: title || DEFAULT_HEADING[variant] }]);
-      setTimeout(() => remove(id), AUTO_DISMISS_MS);
+      setToasts((ts) => [...ts, { id, message, variant, action, heading: title || DEFAULT_HEADING[variant] }]);
+      setTimeout(() => remove(id), action ? ACTION_DISMISS_MS : AUTO_DISMISS_MS);
     },
     [remove]
   );
@@ -60,7 +68,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <span className="toast__heading">{t.heading}</span>
               <span className="toast__text">{t.message}</span>
             </span>
-            <span className="toast__bar" />
+            {t.action && (
+              <button
+                className="btn btn--secondary btn--sm toast__action"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  t.action?.run();
+                  remove(t.id);
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
+            <span className="toast__bar" style={t.action ? { animationDuration: `${ACTION_DISMISS_MS}ms` } : undefined} />
           </div>
         ))}
       </div>

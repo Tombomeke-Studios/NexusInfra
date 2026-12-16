@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
 import { PrismaRepository, useWriteAheadLog } from './db.js';
 import { PortConflictError } from './portPool.js';
-import { ProxyDomainTakenError } from './types.js';
+import { ProxyDomainTakenError, ServiceNameTakenError } from './types.js';
 
 // The Prisma repository against a real database (#242). The in-memory repository
 // backs every unit test; these are the behaviours only the database can prove —
@@ -200,6 +200,54 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect(await repo.createProxyRoute({ ...base, deploymentId: b, entryPort: 7777, protocol: 'udp' })).toMatchObject({ protocol: 'udp' });
   });
 
+  it('keeps a hostname to one member per group, and ungroups the members when the group goes (container groups)', async () => {
+    const group = await repo.createGroup({ name: 'stack', userId: 'u1', nodeId: 'node-a' });
+    const web = await server('web', { groupId: group.id, serviceName: 'web', startAfter: [{ service: 'db', condition: 'healthy' }], run: { command: ['serve'], healthcheck: { test: ['CMD', 'true'] } } });
+    const db = await server('db', { groupId: group.id, serviceName: 'db' });
+    const other = await repo.createGroup({ name: 'other', userId: 'u1', nodeId: 'node-a' });
+    // The same name in another group is another hostname.
+    await server('db-elsewhere', { groupId: other.id, serviceName: 'db' });
+
+    expect(await repo.getDeployment(web)).toMatchObject({ groupId: group.id, serviceName: 'web', startAfter: [{ service: 'db', condition: 'healthy' }], run: { command: ['serve'], healthcheck: { test: ['CMD', 'true'] } } });
+    await expect(repo.updateDeploymentConfig(web, { serviceName: 'db' })).rejects.toBeInstanceOf(ServiceNameTakenError);
+    await expect(server('db-again', { groupId: group.id, serviceName: 'db' })).rejects.toBeInstanceOf(ServiceNameTakenError);
+
+    await repo.updateDeploymentStatus(db, { health: 'healthy' });
+    expect((await repo.getDeployment(db))?.health).toBe('healthy');
+    expect((await repo.listDeployments()).find((d) => d.id === db)).toMatchObject({ groupId: group.id, serviceName: 'db', health: 'healthy' });
+
+    await repo.deleteGroup(group.id);
+    expect(await repo.getGroup(group.id)).toBeNull();
+    expect(await repo.getDeployment(web)).toMatchObject({ groupId: null, serviceName: null, startAfter: [] });
+    expect(await repo.getDeployment(db)).toMatchObject({ groupId: null, serviceName: null });
+    expect((await repo.listGroups()).map((g) => g.id)).toContain(other.id);
+  });
+
+  it("keeps a group's shared variables, backups and schedules, and hands its backups to the servers when it goes (group extras)", async () => {
+    const group = await repo.createGroup({ name: 'extras', userId: 'u1', nodeId: 'node-a' });
+    const web = await server('extras-web', { groupId: group.id, serviceName: 'web', env: { PORT: '8080' } });
+    expect(await repo.setGroupEnv(group.id, { PORT: '80', TZ: 'UTC' }, ['TZ'])).toMatchObject({ env: { PORT: '80', TZ: 'UTC' }, secretEnvKeys: ['TZ'] });
+    expect((await repo.getDeploymentConfig(web))?.groupEnv).toEqual({ PORT: '80', TZ: 'UTC' });
+
+    const gb = await repo.createGroupBackup({ groupId: group.id, createdBy: 'u1' });
+    expect(gb).toMatchObject({ status: 'running', note: null });
+    const part = await repo.createBackup({ deploymentId: web, name: 'p', path: '/data', ref: 'bk_g', sizeBytes: 1, groupBackupId: gb.id });
+    expect(part.groupBackupId).toBe(gb.id);
+    expect(await repo.updateGroupBackup(gb.id, { status: 'failed', note: 'db: not running' })).toMatchObject({ status: 'failed', note: 'db: not running' });
+    expect((await repo.listGroupBackupParts(gb.id)).map((b) => b.id)).toEqual([part.id]);
+    expect((await repo.listGroupBackups(group.id)).map((b) => b.id)).toEqual([gb.id]);
+
+    const sched = await repo.createGroupSchedule({ groupId: group.id, name: 'nightly', cron: '0 4 * * *', action: 'restart' });
+    expect(await repo.updateGroupSchedule(sched.id, { enabled: false, lastRunAt: new Date(0).toISOString() })).toMatchObject({ enabled: false, lastRunAt: new Date(0).toISOString() });
+    expect((await repo.listAllGroupSchedules()).map((s) => s.id)).toContain(sched.id);
+
+    await repo.deleteGroup(group.id);
+    expect(await repo.getGroupBackup(gb.id)).toBeNull();
+    expect(await repo.getGroupSchedule(sched.id)).toBeNull();
+    expect(await repo.getBackup(part.id)).toMatchObject({ groupBackupId: null, deploymentId: web });
+    expect((await repo.getDeploymentConfig(web))?.groupEnv).toBeUndefined();
+  });
+
   it('deletes a server and every child row in one go', async () => {
     const id = await server('doomed');
     await repo.appendDeploymentEvent(id, 'created', 'x');
@@ -280,6 +328,13 @@ describe.each(targets)('PrismaRepository against $name (#242, #241)', (target) =
     expect((await repo.updateUser('u-off', { disabledAt: at }))?.disabledAt).toBe(at);
     expect((await repo.getUser('u-off'))?.disabledAt).toBe(at);
     expect((await repo.updateUser('u-off', { disabledAt: null }))?.disabledAt).toBeNull();
+  });
+
+  it('stores the Servers page box order on the account', async () => {
+    await repo.createUser({ id: 'u-ord', email: 'ord@example.com', displayName: 'o', passwordHash: '!', platformRole: 'user' });
+    expect((await repo.getUser('u-ord'))?.groupOrder).toBeNull();
+    await repo.updateUser('u-ord', { groupOrder: ['g1', 'unassigned'] });
+    expect((await repo.getUser('u-ord'))?.groupOrder).toEqual(['g1', 'unassigned']);
   });
 
   it('deletes an account in one go, handing its servers and teams to an heir', async () => {

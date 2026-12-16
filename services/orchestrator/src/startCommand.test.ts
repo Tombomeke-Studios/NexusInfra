@@ -16,6 +16,10 @@ const base: ServerConfigRecord = {
   persistPaths: [],
   type: 'app',
   createdAt: '',
+  run: {},
+  groupId: null,
+  serviceName: null,
+  startAfter: [],
 };
 
 describe('persistPathsFor (#324)', () => {
@@ -37,6 +41,25 @@ describe('persistPathsFor (#324)', () => {
 });
 
 describe('startCommandFor', () => {
+  it('runs the image as it is, outside any group, unless the server says otherwise (container groups)', () => {
+    const plain = startCommandFor(base, 'dep-1', 'node-1');
+    expect(plain.run).toBeUndefined();
+    expect(plain.group).toBeUndefined();
+    const member = startCommandFor(
+      { ...base, run: { command: ['serve'], healthcheck: { test: ['CMD', 'true'] } }, groupId: 'g-1', serviceName: 'web', startAfter: [{ service: 'db', condition: 'healthy' }] },
+      'dep-1',
+      'node-1'
+    );
+    expect(member.run).toEqual({ command: ['serve'], healthcheck: { test: ['CMD', 'true'] } });
+    expect(member.group).toEqual({ id: 'g-1', alias: 'web' });
+  });
+
+  it("starts a member with its group's shared variables, its own winning a clash (group extras)", () => {
+    const cmd = startCommandFor({ ...base, env: { A: '1', PORT: '8080' }, groupEnv: { PORT: '80', TZ: 'Europe/Brussels' } }, 'dep-1', 'node-1');
+    expect(cmd.env).toEqual({ PORT: '8080', TZ: 'Europe/Brussels', A: '1' });
+    expect(startCommandFor(base, 'dep-1', 'node-1').env).toEqual({ A: '1' });
+  });
+
   it('carries everything the agent needs, including what to persist', () => {
     const cmd = startCommandFor({ ...base, type: 'valheim' }, 'dep-1', 'node-a');
     expect(cmd).toEqual({

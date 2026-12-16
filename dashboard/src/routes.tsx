@@ -7,6 +7,7 @@ import { Overview } from './pages/Overview';
 import { NewDeployment } from './pages/NewDeployment';
 import { Servers } from './pages/Servers';
 import { ServerDetail } from './pages/ServerDetail';
+import { GroupDetail } from './pages/GroupDetail';
 import { NodeDetail } from './pages/NodeDetail';
 import { NodeGuide } from './pages/NodeGuide';
 import { Teams } from './pages/Teams';
@@ -40,6 +41,8 @@ export function AppRoutes() {
           <Route path="/new" element={<NewDeployment />} />
           <Route path="/servers" element={<Servers />} />
           <Route path="/servers/:id" element={<ServerDetail />} />
+          {/* A container group: its servers in start order, and its danger zone. */}
+          <Route path="/groups/:id" element={<GroupDetail />} />
           <Route path="/nodes/:id" element={<NodeDetail />} />
           {/* Not under /nodes: a node called "guide" keeps its page (#579). */}
           <Route path="/guide/nodes" element={<NodeGuide />} />

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { NodeMinuteAverager, nodeHistory, parseRange, rangeStart, serverHistory, serverSampleRows } from './resourceHistory.js';
+import { groupHistory } from './resourceHistory.js';
 import type { NodeSampleRecord, ServerSampleRecord } from './types.js';
 
 const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
@@ -162,5 +163,21 @@ describe('serverHistory', () => {
     const start = rangeStart('24h', now);
     const h = serverHistory([sample(start, { rxKb: 600 }), sample(start + MIN, { rxKb: 1200 })], '24h', now);
     expect(h.points[0].rxKbps).toBe(15);
+  });
+});
+
+describe('groupHistory (group extras)', () => {
+  const point = (at: string, cpu: number) => ({ at, cpuPercent: cpu, cpuCores: 1, memUsedMb: 100, memLimitMb: 512, rxKbps: 1, txKbps: 2 });
+  const of = (points: ReturnType<typeof point>[]) => ({ range: '1h' as const, bucketMinutes: 1, from: '', to: '', points });
+  it('adds the members up per bucket, leaving a bucket nobody reported in a gap', () => {
+    const now = Date.parse('2026-12-08T12:00:00Z');
+    const h = groupHistory('1h', now, [
+      { deploymentId: 'a', name: 'db', history: of([point('2026-12-08T11:58:00.000Z', 10), point('2026-12-08T11:59:00.000Z', 20)]) },
+      { deploymentId: 'b', name: 'web', history: of([point('2026-12-08T11:59:00.000Z', 5)]) },
+    ]);
+    expect(h.total.map((p) => [p.at.slice(11, 16), p.cpuPercent, p.memUsedMb])).toEqual([['11:58', 10, 100], ['11:59', 25, 200]]);
+    expect(h.members.map((m) => m.points.length)).toEqual([2, 1]);
+    expect(h).toMatchObject({ range: '1h', bucketMinutes: 1 });
+    expect(h).not.toHaveProperty('points');
   });
 });

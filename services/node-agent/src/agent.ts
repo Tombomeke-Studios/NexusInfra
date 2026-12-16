@@ -1,5 +1,8 @@
 import {
   buildEnvelope,
+  isGroupId,
+  isServiceName,
+  parseRunOptions,
   parseStopTimeout,
   readPayload,
   publishRabbitEvent,
@@ -19,6 +22,7 @@ const KEY_CRASHED = 'infra.server.crashed';
 const KEY_IMAGE_UPDATED = 'infra.server.image-updated';
 const KEY_UPDATE_FAILED = 'infra.server.update-failed';
 const KEY_INVENTORY = 'infra.node.inventory';
+const KEY_HEALTH = 'infra.server.health';
 
 export type PublishFn = (routingKey: string, envelope: EventEnvelope) => Promise<boolean>;
 
@@ -43,11 +47,13 @@ export interface AgentDeps {
 
 /** A Docker event for a container this agent manages (#332). */
 export interface ContainerEvent {
-  action: 'die' | 'start';
+  /** `health`: Docker's healthcheck said something new (`health`). */
+  action: 'die' | 'start' | 'health';
   containerId: string;
   /** From the container's label; null for containers created before #324. */
   deploymentId: string | null;
   exitCode?: number;
+  health?: 'starting' | 'healthy' | 'unhealthy';
 }
 
 export interface NodeAgent {
@@ -136,6 +142,18 @@ export function createAgent(deps: AgentDeps): NodeAgent {
     // Checked here too: a number from the broker is not trusted to be in range.
     const stopTimeout = parseStopTimeout(payload.stopTimeoutSec);
     if (stopTimeout) spec.stopTimeoutSec = stopTimeout;
+    // Checked again here, as the stop timeout: these go straight into Docker's create.
+    // An orchestrator from before them sends neither, and the image runs as it is.
+    if (payload.run !== undefined) {
+      const run = parseRunOptions(payload.run);
+      if (!run.ok) throw new Error(`refused run options: ${run.error}`);
+      if (Object.keys(run.value).length) spec.run = run.value;
+    }
+    if (payload.group !== undefined) {
+      const group = payload.group as { id?: unknown; alias?: unknown } | null;
+      if (!group || !isGroupId(group.id) || !isServiceName(group.alias)) throw new Error('refused group: not a group id and service name');
+      spec.group = { id: group.id, alias: group.alias };
+    }
     const mount = payload.dataMount as { hostPath: string; containerPath: string } | undefined;
     if (mount) {
       spec.dataMount = { hostPath: await resolveMount(String(mount.hostPath)), containerPath: String(mount.containerPath) };
@@ -284,6 +302,12 @@ export function createAgent(deps: AgentDeps): NodeAgent {
   async function handleContainerEvent(event: ContainerEvent): Promise<void> {
     const { containerId } = event;
     const deploymentId = event.deploymentId ?? '';
+
+    // What the healthcheck says, passed on as it is: a group's ordered start waits on it.
+    if (event.action === 'health') {
+      if (event.health) await emit(KEY_HEALTH, { type: 'server.health', payload: { deploymentId, containerId, health: event.health } });
+      return;
+    }
 
     if (event.action === 'start') {
       // Only news when we said it was down: every start the agent makes itself

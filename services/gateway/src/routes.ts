@@ -42,6 +42,8 @@ export function defaultRoutes(orchestrator: string): RouteRule[] {
     { prefix: '/proxy', target: orchestrator },
     // Private registry logins (administrators; the orchestrator decides).
     { prefix: '/registries', target: orchestrator },
+    // Container groups (members, start order, run); the orchestrator decides who may.
+    { prefix: '/groups', target: orchestrator },
     { prefix: '/monitoring', target: orchestrator },
     { prefix: '/billing', target: orchestrator },
   ];

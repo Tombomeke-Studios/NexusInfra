@@ -260,6 +260,35 @@ describe('ServerDetail Settings tab', () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => vi.unstubAllGlobals());
 
+  it('says which container group a server is in, and its health', async () => {
+    renderDetail('owner', { groupId: 'g1', serviceName: 'db', health: 'healthy' });
+    expect(await screen.findByText(/Member of/)).toHaveTextContent('Member of a group as db');
+    expect(screen.getByRole('link', { name: 'a group' })).toHaveAttribute('href', '/groups/g1');
+    expect(screen.getByText('healthy')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'settings' }));
+    // A group's servers move together; one alone cannot.
+    await screen.findByText('Run options and healthcheck');
+    expect(screen.queryByText(/Currently on/)).not.toBeInTheDocument();
+  });
+
+  it('saves run options and a healthcheck, whole', async () => {
+    renderDetail('owner', { run: { user: '1000' } });
+    await userEvent.click(await screen.findByRole('button', { name: 'settings' }));
+    await userEvent.click(screen.getByText('Run options and healthcheck'));
+    expect(screen.getByRole('textbox', { name: 'User' })).toHaveValue('1000');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Command' }), 'serve --port 80');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Healthcheck' }), 'pg_isready');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Healthcheck Retries' }), '5');
+    const card = screen.getByText('Run options and healthcheck').closest('details') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: 'Save' }));
+    const patch = (globalThis.fetch as unknown as { mock: { calls: [string, { method?: string; body?: string }][] } }).mock.calls.find(
+      ([u, o]) => String(u).includes('/deployments/dep-1') && o?.method === 'PATCH'
+    );
+    expect(JSON.parse(patch![1].body as string)).toEqual({
+      run: { command: ['serve', '--port', '80'], user: '1000', healthcheck: { test: ['CMD-SHELL', 'pg_isready'], retries: 5 } },
+    });
+  });
+
   // The Reinstall button only ever fired a "Not wired yet" toast, and could not
   // mean anything: Start already recreates the container from the saved config
   // (#219). Offering no button beats offering one that does nothing.

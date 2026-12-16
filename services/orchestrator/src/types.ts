@@ -2,14 +2,66 @@
 // Prisma so the logic modules (node selection, registry, lifecycle, API) depend on
 // an interface, not a concrete database — enabling an in-memory fake in tests.
 
-import type { NodeGpu, ResourceLimits } from 'shared';
+import type { HealthStatus, NodeGpu, ResourceLimits, RunOptions } from 'shared';
 import type { BackupRetention } from './retention.js';
 
 // Re-exported so the rest of the Orchestrator imports it from one place; the
 // canonical definition lives in shared (it also rides on the server.start event).
-export type { ResourceLimits };
+export type { HealthStatus, ResourceLimits, RunOptions };
 
 export type DeploymentStatus = 'pending' | 'running' | 'stopped' | 'crashed' | 'failed';
+
+/**
+ * One member a group member starts after (container groups): once that member
+ * runs (`started`), or once its healthcheck says healthy (`healthy`).
+ */
+export interface StartAfterEntry {
+  service: string;
+  condition: 'started' | 'healthy';
+}
+
+/** Servers on one node that run together (container groups). No permissions of its own. */
+export interface ServerGroupRecord {
+  id: string;
+  name: string;
+  /** The owner: every member has this owner. */
+  userId: string;
+  /** Every member runs here. */
+  nodeId: string;
+  createdAt: string;
+  /** Variables every member starts with; a member's own variable of the same name wins. */
+  env: Record<string, string>;
+  /** Which of them the panel masks. */
+  secretEnvKeys: string[];
+}
+
+/** One backup of a whole group: a server backup per member, taken together. */
+export interface GroupBackupRecord {
+  id: string;
+  groupId: string;
+  /** running while it is taken, then ready, or failed when a member's backup failed. */
+  status: 'running' | 'ready' | 'failed';
+  /** A user id, or `schedule`. */
+  createdBy: string;
+  /** Why it failed. */
+  note: string | null;
+  createdAt: string;
+}
+
+export type GroupScheduleAction = 'start' | 'stop' | 'restart' | 'backup';
+
+/** A recurring task for a whole group, ticked with the servers' schedules. */
+export interface GroupScheduleRecord {
+  id: string;
+  groupId: string;
+  name: string;
+  cron: string;
+  timezone: string;
+  action: string;
+  enabled: boolean;
+  lastRunAt: string | null;
+  createdAt: string;
+}
 
 /** A panel account (#174). `passwordHash` never leaves the service — see `toPublicUser`. */
 export interface UserRecord {
@@ -27,6 +79,8 @@ export interface UserRecord {
   emailVerifiedAt?: string | null;
   /** Set while an administrator has locked the account out; null or absent otherwise. */
   disabledAt?: string | null;
+  /** The order of the boxes on their Servers page: group ids and `unassigned`; null until they drag one. */
+  groupOrder?: string[] | null;
 }
 
 /** A platform role as stored: built-in or made by an administrator. `platform.ts` turns these into the role table. */
@@ -58,6 +112,8 @@ export interface UpdateUserInput {
   email?: string;
   /** Lock the account out (a time) or let it back in (null). */
   disabledAt?: string | null;
+  /** The Servers page's box order, already checked by the caller. */
+  groupOrder?: string[] | null;
 }
 
 export type NodeHealth = 'healthy' | 'degraded' | 'offline';
@@ -184,6 +240,18 @@ export interface ServerConfigRecord {
   registryCredentialId: string | null;
   type: string;
   createdAt: string;
+  /** Command, entrypoint, user, working directory, healthcheck; `{}` runs the image as it is. */
+  run: RunOptions;
+  /** The container group it belongs to, and its hostname there; both null outside a group. */
+  groupId: string | null;
+  serviceName: string | null;
+  /** Which members of its group start before it. */
+  startAfter: StartAfterEntry[];
+  /**
+   * Its group's shared variables, read with the config for a start
+   * (`getDeploymentConfig`); startCommand.ts lays its own over them.
+   */
+  groupEnv?: Record<string, string>;
 }
 
 /** One node's resources over one minute (resource history). */
@@ -235,6 +303,8 @@ export interface DeploymentRecord {
    */
   suspendedAt: string | null;
   suspendedReason: string | null;
+  /** What Docker's healthcheck last said; null with none, or nothing said since it started. */
+  health: HealthStatus | null;
 }
 
 /** A deployment joined with its config — what the API/dashboard render in a list. */
@@ -256,6 +326,9 @@ export interface DeploymentView extends DeploymentRecord {
    * asked for.
    */
   autoRestart: boolean;
+  /** Its container group and its hostname there (container groups); null outside one. */
+  groupId: string | null;
+  serviceName: string | null;
 }
 
 export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgres';
@@ -328,6 +401,8 @@ export interface ServerBackupRecord {
   createdAt: string;
   /** Whether a copy left the node (#232): null when it has no off-site target. */
   offsite: string | null;
+  /** The group backup it is part of; such a backup is kept by the group, not by retention. */
+  groupBackupId: string | null;
 }
 
 export interface CreateServerBackupInput {
@@ -337,6 +412,7 @@ export interface CreateServerBackupInput {
   ref: string;
   sizeBytes: number;
   offsite?: string | null;
+  groupBackupId?: string | null;
 }
 
 export type SubuserRole = 'admin' | 'viewer';
@@ -462,6 +538,8 @@ export interface DeploymentDetail extends DeploymentView {
   backupRetention: BackupRetention;
   /** The registry login the image is pulled with (registry logins); null for none. */
   registryCredentialId: string | null;
+  run: RunOptions;
+  startAfter: StartAfterEntry[];
 }
 
 export interface UpsertNodeInput {
@@ -497,6 +575,10 @@ export interface CreateServerConfigInput {
   stopTimeoutSec?: number | null;
   registryCredentialId?: string | null;
   type?: string;
+  run?: RunOptions;
+  groupId?: string | null;
+  serviceName?: string | null;
+  startAfter?: StartAfterEntry[];
 }
 
 export interface DeploymentStatusPatch {
@@ -507,6 +589,7 @@ export interface DeploymentStatusPatch {
   stoppedAt?: string | null;
   suspendedAt?: string | null;
   suspendedReason?: string | null;
+  health?: HealthStatus | null;
 }
 
 /**
@@ -548,6 +631,11 @@ export interface UpdateServerConfigInput {
   backupRetention?: BackupRetention;
   /** Attach a registry login, or with null detach it. */
   registryCredentialId?: string | null;
+  run?: RunOptions;
+  /** Joining, moving within, or leaving (null) a group; leaving clears the service name and start order too. */
+  groupId?: string | null;
+  serviceName?: string | null;
+  startAfter?: StartAfterEntry[];
 }
 
 /** One signed-in session (#227). A token names one; deleting it ends that login. */
@@ -949,6 +1037,40 @@ export interface Repository {
   claimSubuserInvites(userId: string, email: string): Promise<number>;
   updateSubuserRole(id: string, role: string): Promise<ServerSubuserRecord | null>;
   deleteSubuser(id: string): Promise<void>;
+  // ── Container groups ─────────────────────────────────────────────────────────
+  createGroup(input: { name: string; userId: string; nodeId: string }): Promise<ServerGroupRecord>;
+  getGroup(id: string): Promise<ServerGroupRecord | null>;
+  listGroups(): Promise<ServerGroupRecord[]>;
+  renameGroup(id: string, name: string): Promise<ServerGroupRecord | null>;
+  setGroupEnv(id: string, env: Record<string, string>, secretEnvKeys: string[]): Promise<ServerGroupRecord | null>;
+  createGroupBackup(input: { groupId: string; createdBy: string }): Promise<GroupBackupRecord>;
+  updateGroupBackup(id: string, patch: { status: GroupBackupRecord['status']; note?: string | null }): Promise<GroupBackupRecord | null>;
+  /** Newest first. */
+  listGroupBackups(groupId: string): Promise<GroupBackupRecord[]>;
+  getGroupBackup(id: string): Promise<GroupBackupRecord | null>;
+  /** The server backups a group backup is made of. */
+  listGroupBackupParts(groupBackupId: string): Promise<ServerBackupRecord[]>;
+  /** The row only; its parts (if any are left) become the servers' own backups. */
+  deleteGroupBackup(id: string): Promise<void>;
+  createGroupSchedule(input: Omit<GroupScheduleRecord, 'id' | 'createdAt' | 'lastRunAt' | 'timezone' | 'enabled'> & { timezone?: string; enabled?: boolean }): Promise<GroupScheduleRecord>;
+  listGroupSchedules(groupId: string): Promise<GroupScheduleRecord[]>;
+  listAllGroupSchedules(): Promise<GroupScheduleRecord[]>;
+  getGroupSchedule(id: string): Promise<GroupScheduleRecord | null>;
+  updateGroupSchedule(id: string, patch: UpdateServerScheduleInput): Promise<GroupScheduleRecord | null>;
+  deleteGroupSchedule(id: string): Promise<void>;
+  /**
+   * Delete a group; its remaining members become standalone servers (no group,
+   * service name or start order), its schedules go, and what is left of its
+   * backups becomes those servers' own.
+   */
+  deleteGroup(id: string): Promise<void>;
+}
+
+/** A service name is already used in that group: a hostname means one member. */
+export class ServiceNameTakenError extends Error {
+  constructor(serviceName: string) {
+    super(`${serviceName} is already a member's name in this group`);
+  }
 }
 
 /** A route's domain is already routed on that entry port somewhere on this platform. */

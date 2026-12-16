@@ -1,12 +1,13 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { useOutsideRangeOverride } from '../components/PortRangeOverride';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   addServerRoute,
   getProxyOverview,
   createDeployment,
   listApps,
   listNodes,
+  listGroups,
   listEggs,
   getPlacement,
   imageTags,
@@ -15,6 +16,8 @@ import {
   type CreateDeploymentInput,
   type DatabaseEngine,
   type NodeView,
+  type ServerGroup,
+  type StartAfterEntry,
   type Egg,
   type EggVariable,
 } from '../api';
@@ -27,6 +30,8 @@ import { useToast } from '../components/Toast';
 import { InfoHint } from '../components/InfoHint';
 import { LimitField } from '../components/LimitField';
 import { parsePathList } from '../format';
+import { SERVICE_NAME, suggestServiceName } from '../groupView';
+import { StartAfterPicker } from '../components/StartAfterPicker';
 import { VersionSelect } from '../components/VersionSelect';
 import { getDeploymentDefaults } from '../prefs';
 import { parseMemoryMb, jvmOverheadMb, derivedHeapMb, formatHeapMb } from '../memory';
@@ -170,6 +175,13 @@ export function NewDeployment() {
   const [nodes, setNodes] = useState<NodeView[]>([]);
   const [placement, setPlacement] = useState('auto');
   const [choosingNode, setChoosingNode] = useState(false);
+  // Add to a container group (`/new?group=<id>` from a group's page): the
+  // group's node is the server's node, and it gets a hostname in the group.
+  const [params] = useSearchParams();
+  const [groups, setGroups] = useState<ServerGroup[]>([]);
+  const [groupId, setGroupId] = useState(params.get('group') ?? '');
+  const [serviceName, setServiceName] = useState<string | null>(null);
+  const [startAfter, setStartAfter] = useState<StartAfterEntry[]>([]);
   // A size preset sets the limits in cores and MB; Custom shows the controls.
   const [size, setSize] = useState<SizeId | 'custom'>(defaults.size);
   const preset = defaults.size !== 'custom' ? defaults.sizes[defaults.size] : null;
@@ -209,9 +221,16 @@ export function NewDeployment() {
     listApps()
       .then((list) => setApps(Array.isArray(list) ? list : []))
       .catch(() => {});
+    // Only groups this account may add to; an orchestrator without groups answers 404.
+    listGroups()
+      .then((list) => setGroups(Array.isArray(list) ? list.filter((g) => g.allowed?.edit) : []))
+      .catch(() => {});
   }, []);
 
   const egg = eggs.find((e) => e.id === eggId) ?? null;
+  const group = groups.find((g) => g.id === groupId) ?? null;
+  // Suggested from the name until one is typed.
+  const hostname = serviceName ?? suggestServiceName(name);
   const setEggValue = (key: string, value: string) => setEggValues((prev) => ({ ...prev, [key]: value }));
   /** Which egg variable is the JVM heap, when this egg has one (#308). */
   const heapVariable = egg?.memoryVariable;
@@ -287,7 +306,9 @@ export function NewDeployment() {
       const created = await createDeployment({
         ...source,
         // 'auto' means "you pick"; anything else is a deliberate pin the API honours (#254).
-        nodeId: placement === 'auto' ? undefined : placement,
+        // A group member goes on the group's node.
+        nodeId: group ? group.nodeId : placement === 'auto' ? undefined : placement,
+        ...(group ? { groupId: group.id, serviceName: hostname, startAfter: startAfter.filter((e) => group.members.some((m) => m.serviceName === e.service)) } : {}),
         ...(allowPortsOutsideRange ? { allowPortsOutsideRange } : {}),
         autoRestart: restart !== 'no',
         resourceLimits: {
@@ -331,7 +352,7 @@ export function NewDeployment() {
         navigate(`/servers/${created.id}`);
         return;
       }
-      navigate('/servers');
+      navigate(group ? `/groups/${group.id}` : '/servers');
     } catch (err) {
       // A port outside the node's range: an administrator may continue anyway (#520).
       const answer = await outsideRange(err);
@@ -352,6 +373,7 @@ export function NewDeployment() {
     }
     if (s === 2) {
       if (!name.trim()) return 'Give it a name.';
+      if (group && !SERVICE_NAME.test(hostname)) return 'Its hostname in the group: lower-case letters, digits and dashes.';
       if (customImageChosen && Object.keys(envRowProblems(envRows)).length > 0) return 'Fix the environment variables marked in red.';
       if (byDomain) {
         const wanted = normalizeDomain(domain);
@@ -386,7 +408,7 @@ export function NewDeployment() {
   // Which node this will land on. Asked of the orchestrator rather than worked
   // out here (#309): with two or more nodes a figure worked out here could be
   // about a machine the server was never going to land on.
-  const target = placement === 'auto' ? nodes.find((n) => n.id === autoNodeId) : nodes.find((n) => n.id === placement);
+  const target = group ? nodes.find((n) => n.id === group.nodeId) : placement === 'auto' ? nodes.find((n) => n.id === autoNodeId) : nodes.find((n) => n.id === placement);
   // `null` is a node with no range; `undefined` is a node whose range this
   // account is not shown, which the create will judge.
   const noPortRange = target != null && target.portRangeStart === null;
@@ -678,6 +700,35 @@ export function NewDeployment() {
         <span className="field__label">Name <span className="field__req">*</span></span>
         <input className="input" aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === 'website' ? 'my-website' : 'my-server'} />
       </label>
+      {groups.length > 0 && (
+        <div className="field">
+          <span className="field__label">
+            Add to group
+            <InfoHint text="Servers in a group run on the group's node, reach each other by hostname and start in order." />
+          </span>
+          <div className="inline-form">
+            <select className="select" aria-label="Group" value={group?.id ?? ''} onChange={(e) => setGroupId(e.target.value)}>
+              <option value="">No group</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            {group && (
+              <>
+                <input className="input mono" aria-label="Hostname in the group" value={hostname} onChange={(e) => setServiceName(e.target.value)} placeholder="hostname" spellCheck={false} />
+                <StartAfterPicker members={group.members} self={hostname} value={startAfter.filter((e) => group.members.some((m) => m.serviceName === e.service))} onChange={setStartAfter} />
+              </>
+            )}
+          </div>
+          {group && (
+            <span className="field__hint">
+              Others in {group.name} reach it as <span className="mono">{hostname || '…'}</span>.
+            </span>
+          )}
+        </div>
+      )}
       {domainOffered && (
         <div className="field">
           <span className="field__label">Reached by</span>
@@ -797,12 +848,18 @@ export function NewDeployment() {
       {capacity?.overCommitted && <div style={{ marginTop: 10, fontSize: '.8rem', color: 'var(--color-warning)' }}>This node has already been promised more than it has.</div>}
 
       <span className="field__hint" style={{ marginTop: 8 }}>
-        {placement === 'auto' ? (target ? `On ${target.name}, the emptiest healthy node. ` : 'On the emptiest healthy node. ') : `Pinned to ${target?.name ?? placement}. `}
-        <button type="button" className="link-button" aria-expanded={choosingNode} onClick={() => setChoosingNode((v) => !v)}>
-          {choosingNode ? 'Done' : 'Choose a node'}
-        </button>
+        {group ? (
+          `On ${target?.name ?? group.nodeId}, the node of ${group.name}.`
+        ) : (
+          <>
+            {placement === 'auto' ? (target ? `On ${target.name}, the emptiest healthy node. ` : 'On the emptiest healthy node. ') : `Pinned to ${target?.name ?? placement}. `}
+            <button type="button" className="link-button" aria-expanded={choosingNode} onClick={() => setChoosingNode((v) => !v)}>
+              {choosingNode ? 'Done' : 'Choose a node'}
+            </button>
+          </>
+        )}
       </span>
-      {choosingNode && (
+      {choosingNode && !group && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }} role="group" aria-label="Placement">
           {[{ id: 'auto', name: 'Auto', sub: 'emptiest node' }, ...nodes.map((n) => ({ id: n.id, name: n.name, sub: n.health }))].map((o) => (
             <button key={o.id} type="button" data-ripple onClick={() => setPlacement(o.id)} className={`opt opt--card${placement === o.id ? ' is-active' : ''}`} style={{ minWidth: 112 }}>
@@ -973,6 +1030,15 @@ export function NewDeployment() {
         <span className="k">Name</span>
         <span>{name || '—'}</span>
         <button type="button" className="link-button" onClick={() => edit(2)} aria-label="Edit name">Edit</button>
+        {group && (
+          <>
+            <span className="k">Group</span>
+            <span>
+              {group.name} as <span className="mono">{hostname}</span>
+            </span>
+            <button type="button" className="link-button" onClick={() => edit(2)} aria-label="Edit group">Edit</button>
+          </>
+        )}
         <span className="k">{byDomain ? 'Domain' : 'Port'}</span>
         <span className="mono">{portSummary}</span>
         <button type="button" className="link-button" onClick={() => edit(2)} aria-label={byDomain ? 'Edit domain' : 'Edit port'}>Edit</button>

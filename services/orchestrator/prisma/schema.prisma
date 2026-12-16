@@ -24,21 +24,24 @@ datasource db {
 // migration seeds rows whose ids are the legacy `ServerConfig.userId` strings
 // ("admin", "dev-user") so existing deployments keep a valid owner.
 model User {
-  id           String   @id
-  email        String   @unique
-  displayName  String
-  passwordHash String
-  platformRole String   @default("user")
-  createdAt    DateTime @default(now())
+  id              String    @id
+  email           String    @unique
+  displayName     String
+  passwordHash    String
+  platformRole    String    @default("user")
+  createdAt       DateTime  @default(now())
   // Two-factor (#229). The secret is present from the moment enrolment starts;
   // enabledAt is what says the person proved they can produce a code from it.
-  totpSecret    String?
-  totpEnabledAt DateTime?
+  totpSecret      String?
+  totpEnabledAt   DateTime?
   // When the address was shown to reach its owner (#367); null until then.
   emailVerifiedAt DateTime?
   // Set while an administrator has locked the account out: no sign-in, API
   // token or SFTP. Its servers keep running; clearing it restores everything.
-  disabledAt DateTime?
+  disabledAt      DateTime?
+  // The order of the boxes on the Servers page: a JSON list of group ids and
+  // "unassigned". Null until the person first drags one.
+  groupOrder      String?
 }
 
 // A platform role: what an account's `platformRole` points at. The four
@@ -66,9 +69,9 @@ model PlatformRoleDefault {
 // One unused recovery code (#229) — the answer to a lost phone. Stored as a
 // digest, deleted as it is used, so a code works exactly once.
 model RecoveryCode {
-  id       String   @id
-  userId   String
-  codeHash String   @unique
+  id        String   @id
+  userId    String
+  codeHash  String   @unique
   createdAt DateTime @default(now())
 
   @@index([userId])
@@ -100,10 +103,10 @@ model Session {
 // re-inviting each person to each one. A server is still owned by an individual
 // and is optionally shared to one team, so ownership never becomes ambiguous.
 model Team {
-  id        String       @id
+  id        String         @id
   name      String
   ownerId   String
-  createdAt DateTime     @default(now())
+  createdAt DateTime       @default(now())
   members   TeamMember[]
   servers   ServerConfig[]
 }
@@ -128,19 +131,19 @@ model TeamMember {
 // administrator draining the host, and a liveness beat that reset it would put
 // the node back in the placement pool a second later (#258).
 model Node {
-  id            String       @id
-  name          String
-  location      String?
-  ipAddress     String?
-  agentUrl      String?
-  lastHeartbeat DateTime
-  cpuPercent    Float?
-  cpuCores      Int?
-  ramUsedMb     Float?
-  ramTotalMb    Float?
-  diskUsedGb    Float?
-  diskTotalGb   Float?
-  maintenance   Boolean      @default(false)
+  id             String       @id
+  name           String
+  location       String?
+  ipAddress      String?
+  agentUrl       String?
+  lastHeartbeat  DateTime
+  cpuPercent     Float?
+  cpuCores       Int?
+  ramUsedMb      Float?
+  ramTotalMb     Float?
+  diskUsedGb     Float?
+  diskTotalGb    Float?
+  maintenance    Boolean      @default(false)
   // The host ports servers here may be given (#233). Both null means no pool:
   // any free port may be named, and "auto" has nothing to choose from.
   portRangeStart Int?
@@ -148,84 +151,154 @@ model Node {
   // How the control plane reaches this node's agent (#416): "direct" calls it on
   // agentUrl; "outbound" means the agent dials in over an agent link, because
   // the node (behind NAT) has no address anybody can call.
-  connection    String       @default("direct")
+  connection     String       @default("direct")
   // The digest of this node's agent link token — never the token. Null until an
   // administrator mints one.
-  linkTokenHash String?
+  linkTokenHash  String?
   // The built-in reverse proxy: this node's role in it ("off", "entry": takes
   // the cluster's web traffic, "internal": only serves its own servers to the
   // entry nodes), the LAN address other proxies reach it on, and what counts
   // as the LAN for routes marked LAN only (a JSON list of address ranges; null
   // means the private ranges). Administrator settings: a heartbeat never touches them.
-  proxyRole      String      @default("off")
+  proxyRole      String       @default("off")
   proxyAddress   String?
   proxyLanRanges String?
-  createdAt     DateTime     @default(now())
-  deployments   Deployment[]
+  createdAt      DateTime     @default(now())
+  deployments    Deployment[]
 }
 
 // A user's desired server (image + runtime config). One config can be deployed
 // many times over its lifetime.
 model ServerConfig {
-  id              String       @id
-  userId          String
+  id                   String       @id
+  userId               String
   // Detaching rather than cascading: deleting a team must never delete servers.
-  team            Team?        @relation(fields: [teamId], references: [id], onDelete: SetNull)
-  teamId          String?
-  name            String
-  dockerImage     String
-  ports           String       @default("{}")
-  environmentVars String       @default("{}")
-  resourceLimits  String       @default("{}")
-  autoRestart     Boolean      @default(false)
+  team                 Team?        @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  teamId               String?
+  name                 String
+  dockerImage          String
+  ports                String       @default("{}")
+  environmentVars      String       @default("{}")
+  resourceLimits       String       @default("{}")
+  autoRestart          Boolean      @default(false)
   // An existing host directory on the node, mounted as this server's data
   // directory (#268). Null for the normal case of a server that starts empty.
-  dataPath        String?
+  dataPath             String?
   // Extra container directories kept in named volumes across restarts (#324),
   // as a JSON list. The egg's own data directory is not stored here — it
   // follows the catalogue, like dataPath's mount point does.
-  persistPaths    String       @default("[]")
+  persistPaths         String       @default("[]")
   // Which environment variables the panel masks, as a JSON list of names. A
   // display hint, not protection: who may see values at all is the API's call.
-  secretEnvKeys   String       @default("[]")
+  secretEnvKeys        String       @default("[]")
   // Seconds the server gets to shut down when stopped (the container's
   // StopTimeout). Null: Docker's default of 10.
-  stopTimeoutSec  Int?
+  stopTimeoutSec       Int?
   // How many backups to keep, and for how long (#232), as JSON. Empty keeps
   // everything, which is what every server did before this existed.
-  backupRetention String       @default("{}")
+  backupRetention      String       @default("{}")
   // The panel's registry login (Credential) its image is pulled with, if any.
   // No foreign key, so adding it is a plain new column: removing the login
   // clears it in the same transaction. The server keeps running.
   registryCredentialId String?
-  type            String       @default("generic")
-  createdAt       DateTime     @default(now())
-  deployments     Deployment[]
+  type                 String       @default("generic")
+  createdAt            DateTime     @default(now())
+  deployments          Deployment[]
+  // Command, entrypoint, user, working directory and healthcheck, as JSON
+  // (shared runOptions.ts). Empty runs the image as it is.
+  runOptions           String       @default("{}")
+  // The container group it belongs to: it shares the group's network, under
+  // `serviceName`. Ungrouping, never deleting, when the group goes.
+  group                ServerGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  groupId              String?
+  serviceName          String?
+  // Which members start before it, and whether it waits for them to run or to
+  // be healthy, as a JSON list.
+  startAfter           String       @default("[]")
+
+  // A hostname means one member in its group.
+  @@unique([groupId, serviceName])
+}
+
+// Servers that run together on one node: they reach each other by service
+// name, start in order and are stopped together. No permissions of its own —
+// acting on a group needs that permission on every member.
+model ServerGroup {
+  id            String          @id
+  name          String
+  userId        String
+  nodeId        String
+  createdAt     DateTime        @default(now())
+  members       ServerConfig[]
+  // Variables every member starts with, as JSON; a member's own variable of
+  // the same name wins. Which of them the panel masks, as a JSON list.
+  env           String          @default("{}")
+  secretEnvKeys String          @default("[]")
+  backups       GroupBackup[]
+  schedules     GroupSchedule[]
+}
+
+// One backup of a whole group: a ServerBackup per member taken together.
+// Status: running, ready, or failed (a member's backup failed; the parts taken
+// stay listed). Its parts are kept by the group, not by member retention.
+model GroupBackup {
+  id        String         @id
+  group     ServerGroup    @relation(fields: [groupId], references: [id])
+  groupId   String
+  status    String         @default("running")
+  // Who took it: a user id, or "schedule".
+  createdBy String
+  // Why it failed, when it did.
+  note      String?
+  createdAt DateTime       @default(now())
+  parts     ServerBackup[]
+
+  @@index([groupId])
+}
+
+// A recurring task for a whole group, ticked by the same scheduler as a
+// server's. Actions: start, stop, restart (in start order) or backup.
+model GroupSchedule {
+  id        String      @id
+  group     ServerGroup @relation(fields: [groupId], references: [id])
+  groupId   String
+  name      String
+  cron      String
+  timezone  String      @default("UTC")
+  action    String
+  enabled   Boolean     @default(true)
+  lastRunAt DateTime?
+  createdAt DateTime    @default(now())
+
+  @@index([groupId])
 }
 
 // A single placement of a ServerConfig onto a Node. Status transitions:
 // pending -> running -> stopped, or -> crashed / failed.
 model Deployment {
-  id             String            @id
-  serverConfig   ServerConfig      @relation(fields: [serverConfigId], references: [id])
-  serverConfigId String
-  node           Node?             @relation(fields: [nodeId], references: [id])
-  nodeId         String?
-  containerId    String?
-  status         String            @default("pending")
-  startedAt      DateTime?
-  stoppedAt      DateTime?
-  createdAt      DateTime          @default(now())
+  id              String            @id
+  serverConfig    ServerConfig      @relation(fields: [serverConfigId], references: [id])
+  serverConfigId  String
+  node            Node?             @relation(fields: [nodeId], references: [id])
+  nodeId          String?
+  containerId     String?
+  status          String            @default("pending")
+  startedAt       DateTime?
+  stoppedAt       DateTime?
+  createdAt       DateTime          @default(now())
   // When billing stopped it for lack of credit, and why (#380). Cleared when it
   // next starts; kept with the server so it does not look like any other stop.
   suspendedAt     DateTime?
   suspendedReason String?
-  events         DeploymentEvent[]
-  databases      ServerDatabase[]
-  backups        ServerBackup[]
-  schedules      ServerSchedule[]
-  subusers       ServerSubuser[]
-  proxyRoutes    ProxyRoute[]
+  // What Docker's healthcheck last said ('starting', 'healthy', 'unhealthy');
+  // null with none, or nothing said since it started.
+  health          String?
+  events          DeploymentEvent[]
+  databases       ServerDatabase[]
+  backups         ServerBackup[]
+  schedules       ServerSchedule[]
+  subusers        ServerSubuser[]
+  proxyRoutes     ProxyRoute[]
 }
 
 // A domain the node's reverse proxy sends to one of a server's container ports.
@@ -290,18 +363,21 @@ model ServerSchedule {
 // A point-in-time snapshot of a server's data directory, stored as a tar on the
 // owning node and restorable back into the container (#110).
 model ServerBackup {
-  id           String     @id
-  deployment   Deployment @relation(fields: [deploymentId], references: [id])
-  deploymentId String
-  name         String
-  path         String
-  ref          String
-  sizeBytes    Int        @default(0)
-  status       String     @default("ready")
+  id            String       @id
+  deployment    Deployment   @relation(fields: [deploymentId], references: [id])
+  deploymentId  String
+  name          String
+  path          String
+  ref           String
+  sizeBytes     Int          @default(0)
+  status        String       @default("ready")
   // Whether a copy left the node (#232): null when the node has no off-site
   // target, "stored" or "failed" otherwise.
-  offsite      String?
-  createdAt    DateTime   @default(now())
+  offsite       String?
+  createdAt     DateTime     @default(now())
+  // The group backup it is part of; exempt from the server's own retention.
+  groupBackup   GroupBackup? @relation(fields: [groupBackupId], references: [id], onDelete: SetNull)
+  groupBackupId String?
 }
 
 // A managed database provisioned for a server: its own engine container with

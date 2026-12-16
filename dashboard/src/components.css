@@ -1262,6 +1262,9 @@ a.appbar__brand:focus-visible {
   flex: 1;
   min-width: 0;
 }
+.toast__action {
+  flex: none;
+}
 .toast__heading {
   display: block;
   font-weight: 650;
@@ -3054,3 +3057,270 @@ summary.domain-group__head::before {
     padding-right: 16px;
   }
 }
+
+/* ── The Servers page as boxes: one per group and Unassigned ─────────────── */
+.server-groups {
+  margin-bottom: var(--space-4);
+  padding: 2px 14px;
+}
+.server-boxes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.server-box {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  transition: box-shadow 120ms ease, opacity 120ms ease;
+}
+.server-box--over {
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+.server-box--lifted,
+.is-drag-source {
+  opacity: 0.35;
+}
+/* A row's entrance animation holds its opacity; the faded original must win over it. */
+tr.is-drag-source {
+  animation: none !important;
+}
+/* The see-through copy that follows the pointer while dragging a row or box. */
+.drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1000;
+  pointer-events: none;
+  opacity: 0.8;
+  max-height: 180px;
+  /* A wide row is cut to a card's width rather than spanning the screen. */
+  max-width: min(560px, 90vw);
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.35), 0 0 0 1px var(--color-primary);
+  rotate: 1deg;
+}
+.drag-ghost .table {
+  margin: 0;
+  width: 100%;
+}
+/* No text selection or scroll-snatching while something is being dragged. */
+body.is-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+/* Where a dragged server would go: a dashed line at the top of the box under it. */
+.server-box__drop-preview {
+  margin: 8px 12px;
+  padding: 8px 12px;
+  border: 1.5px dashed var(--color-primary);
+  border-radius: var(--radius);
+  color: var(--color-primary);
+  font-size: 0.88rem;
+}
+.server-box__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 44px;
+  padding: 4px 12px;
+}
+.server-box__name {
+  font-weight: 600;
+}
+.server-box__run {
+  font-size: 0.82rem;
+}
+/* A group's Start / Stop keep to the end of its head line, together. */
+.server-box__head .actions {
+  width: auto;
+  margin-left: auto;
+}
+/* The table inside a box: the box is the card, the table scrolls inside it. */
+.server-box .table-wrap {
+  border: none;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.server-box__sub {
+  font-size: 0.9rem;
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__empty {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 0.86rem;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__pages {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__join {
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-border);
+}
+.server-box__note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.84rem;
+}
+.server-box__join-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+/* On a phone a box's table is tighter, and a hostname goes under its server's name. */
+@media (max-width: 560px) {
+  .server-box .table thead th,
+  .server-box .table tbody td {
+    padding-inline: 8px;
+  }
+  .server-box .server-name {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+}
+/* A row's checkbox and its ⠿ stay together. */
+.row-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* A group member's hostname, beside its name. */
+.server-host {
+  flex: none;
+  font-size: 0.78rem;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm, 4px);
+  background: var(--color-surface-2);
+}
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  border-radius: var(--radius-sm, 4px);
+  color: var(--color-text-subtle);
+  cursor: grab;
+  user-select: none;
+  /* A finger on the handle drags rather than scrolls the page. */
+  touch-action: none;
+}
+.drag-handle:hover,
+.drag-handle:focus-visible,
+.drag-handle[aria-expanded='true'] {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.move-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 180px;
+  max-width: 240px;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+}
+.move-menu__title,
+.move-menu__none {
+  padding: 4px 8px;
+  font-size: 0.76rem;
+  color: var(--color-text-muted);
+}
+.move-menu__item {
+  display: block;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+.move-menu__item:hover:not(:disabled),
+.move-menu__item:focus-visible {
+  background: var(--color-surface-2);
+}
+.move-menu__item:disabled {
+  cursor: default;
+  color: var(--color-text-muted);
+}
+.move-menu__why {
+  display: block;
+  font-size: 0.76rem;
+}
+.server-group__members {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0 0 0 1.6em;
+}
+.server-group__member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+.server-group__host {
+  min-width: 8ch;
+  font-weight: 600;
+}
+.server-group__ports {
+  font-size: 0.82rem;
+}
+.server-group__empty {
+  margin: 0 0 10px 1.6em;
+  font-size: 0.86rem;
+}
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.inline-form .input,
+.inline-form .select {
+  width: auto;
+  flex: 0 1 220px;
+  min-width: 0;
+}
+/* A group member's start order: dropdowns that wrap together, "+ and after…" beside them. */
+.start-after { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.start-after__row { display: inline-flex; gap: 4px; align-items: center; }
+/* A member line's own buttons stay together and keep to the right, even when the line wraps on a phone. */
+.server-group__actions { display: inline-flex; gap: 6px; margin-left: auto; }
+/* A group's own page: one row per server, set apart, so a row that wraps on a phone still reads as one. */
+.server-group__members--page { padding: 0; margin: 0; }
+.server-group__members--page > .server-group__member { padding: 6px 0; }
+.server-group__members--page > .server-group__member + .server-group__member { border-top: 1px solid var(--color-border); }
+/* A group page's Start / Restart / Stop: one row, together, at the end of the title line. */
+.group-page__actions { display: inline-flex; gap: var(--space-2); margin-left: auto; }
+/* A group's extra tabs: one scannable line per item (a server's live figures, a backup, a schedule, a log line). */
+.group-rows { list-style: none; margin: 0 0 18px; padding: 0; }
+.group-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 36px; padding: 6px 0; font-size: 0.88rem; }
+.group-row + .group-row { border-top: 1px solid var(--color-border); }
+.group-row__main { min-width: 0; overflow-wrap: anywhere; }
+.group-history__member { border-top: 1px solid var(--color-border); padding: 8px 0; }
+.group-history__member > summary { cursor: pointer; font-size: 0.88rem; }
+.group-history__member[open] > summary { margin-bottom: 10px; }
+.group-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.group-stat { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 12px 14px; }
+.group-stat__label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-subtle); }
+.group-stat__value { font-size: 1.2rem; font-weight: 700; }
+.group-stat__note { font-size: 0.72rem; color: var(--color-text-subtle); }

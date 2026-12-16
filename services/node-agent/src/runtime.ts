@@ -2,7 +2,7 @@ import os from 'os';
 import { access, statfs } from 'fs/promises';
 import Docker from 'dockerode';
 import { Writable } from 'stream';
-import type { NodeResources, ResourceLimits } from 'shared';
+import { groupNetworkFor, type NodeResources, type ResourceLimits, type RunOptions } from 'shared';
 import { lineSplitter } from './logs.js';
 import { limitsOf, parseDockerStats, type ContainerLimits, type ContainerStats } from './stats.js';
 import { resourceLimitsToHostConfig } from './limits.js';
@@ -48,6 +48,7 @@ import {
   gameRouterContainerSpec,
 } from './gameRouter.js';
 import { ownImage } from './hostAddress.js';
+import { GROUP_LABEL, dockerRunConfig, healthFromAction, type GroupRuntime } from './groups.js';
 import type { TerminalSession } from './terminal.js';
 import type { ContainerEvent } from './agent.js';
 import { createCpuSampler } from './cpuLoad.js';
@@ -86,6 +87,10 @@ export interface StartSpec {
    * `StopTimeout` (shared `stopTimeout.ts`); absent = Docker's 10 s.
    */
   stopTimeoutSec?: number;
+  /** Command, entrypoint, user, working directory, healthcheck — already checked (shared `runOptions.ts`). */
+  run?: RunOptions;
+  /** The container group it joins, under its service name (groups.ts). */
+  group?: { id: string; alias: string };
 }
 
 /** A registry login for one pull, as Docker takes it (`X-Registry-Auth`). */
@@ -242,7 +247,7 @@ function publishedPorts(role: ProxyRole, ports: Omit<ProxyPorts, 'game'>, extra:
  * Real Docker runtime via dockerode. On Windows this talks to Docker Desktop's
  * named pipe; on Linux/macOS the default unix socket — dockerode auto-detects.
  */
-export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
+export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime, GroupRuntime {
   private docker: Docker;
   /** The routes file this process last wrote, so an unchanged sync writes nothing. */
   private proxyConfigWritten: { content: string; routes: number } | null = null;
@@ -351,6 +356,8 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
       // Every `docker stop` / restart of this container waits this long before
       // the kill — the stop button, an update's recreate and a move alike.
       ...(spec.stopTimeoutSec ? { StopTimeout: spec.stopTimeoutSec } : {}),
+      // Command, entrypoint, user, working directory, healthcheck: only what was asked.
+      ...dockerRunConfig(spec.run),
       HostConfig: {
         PortBindings: portBindings,
         ...limits,
@@ -369,9 +376,52 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     // A routed server is reached by the node's proxy over a network of its own;
     // a new container joins it the same way.
     if (spec.deploymentId) await this.joinNetworkIfPresent(container.id, proxyNetworkFor(spec.deploymentId, this.proxy.instance), [proxyAliasFor(spec.deploymentId)], 'proxy');
+    // A group member reaches the others by their service names (groups.ts).
+    // Joined before it starts, like the database network.
+    if (spec.group) {
+      await this.ensureGroupNetwork(spec.group.id);
+      await this.joinNetworkIfPresent(container.id, groupNetworkFor(spec.group.id), [spec.group.alias], 'group');
+    }
 
     await container.start();
     return container.id;
+  }
+
+  // ── Container groups (groups.ts) ────────────────────────────────────────────
+
+  /** A group's network, made on first use; a member starting at the same time making it too is fine. */
+  private async ensureGroupNetwork(groupId: string): Promise<void> {
+    const name = groupNetworkFor(groupId);
+    if (await this.docker.getNetwork(name).inspect().catch(() => null)) return;
+    try {
+      await this.docker.createNetwork({ Name: name, Driver: 'bridge', Labels: { [GROUP_LABEL]: groupId } });
+    } catch (err) {
+      if ((err as { statusCode?: number }).statusCode !== 409) throw err;
+    }
+  }
+
+  async joinGroup(groupId: string, containerId: string, alias: string): Promise<'joined' | 'no-container'> {
+    const info = await this.docker.getContainer(containerId).inspect().catch(() => null);
+    if (!info) return 'no-container';
+    await this.ensureGroupNetwork(groupId);
+    const network = this.docker.getNetwork(groupNetworkFor(groupId));
+    // Connected already, perhaps under an old name: connect again under this one.
+    if (info.NetworkSettings?.Networks?.[groupNetworkFor(groupId)]) await network.disconnect({ Container: containerId, Force: true }).catch(() => undefined);
+    await network.connect({ Container: containerId, EndpointConfig: { Aliases: [alias] } });
+    return 'joined';
+  }
+
+  async leaveGroup(groupId: string, containerId: string): Promise<void> {
+    await this.docker.getNetwork(groupNetworkFor(groupId)).disconnect({ Container: containerId, Force: true }).catch(() => undefined);
+  }
+
+  async removeGroup(groupId: string): Promise<void> {
+    const network = this.docker.getNetwork(groupNetworkFor(groupId));
+    const info = await network.inspect().catch(() => null);
+    // Only a network labelled as this group's: a name is not proof.
+    if (!info || info.Labels?.[GROUP_LABEL] !== groupId) return;
+    for (const id of Object.keys(info.Containers ?? {})) await network.disconnect({ Container: id, Force: true }).catch(() => undefined);
+    await network.remove().catch(() => undefined);
   }
 
   /** Connect a server's container to its database network, when it has one. */
@@ -713,7 +763,7 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
     const connect = async () => {
       try {
         stream = (await this.docker.getEvents({
-          filters: { type: ['container'], event: ['die', 'start'], label: [`${MANAGED_LABEL}=true`] },
+          filters: { type: ['container'], event: ['die', 'start', 'health_status'], label: [`${MANAGED_LABEL}=true`] },
         })) as NodeJS.ReadableStream;
       } catch {
         return reconnect();
@@ -729,12 +779,17 @@ export class DockerodeRuntime implements ContainerRuntime, ProxyRuntime {
             const e = JSON.parse(line) as { Action?: string; status?: string; id?: string; Actor?: { ID?: string; Attributes?: Record<string, string> } };
             const action = e.Action ?? e.status;
             const containerId = e.Actor?.ID ?? e.id;
-            if ((action !== 'die' && action !== 'start') || !containerId) continue;
+            const health = healthFromAction(action);
+            if ((action !== 'die' && action !== 'start' && !health) || !containerId) continue;
             const attrs = e.Actor?.Attributes ?? {};
             // A database is not a server: its stopping is not the server crashing.
             if (attrs[DATABASE_LABEL]) continue;
+            if (health) {
+              onEvent({ action: 'health', containerId, deploymentId: attrs[DEPLOYMENT_LABEL] ?? null, health });
+              continue;
+            }
             onEvent({
-              action,
+              action: action as 'die' | 'start',
               containerId,
               deploymentId: attrs[DEPLOYMENT_LABEL] ?? null,
               ...(attrs.exitCode !== undefined ? { exitCode: Number(attrs.exitCode) } : {}),

@@ -196,6 +196,13 @@ the panel shows only what they allow — and `platformRoleName`, the name of its
 the current password: `{ "currentPassword": "…", "newPassword": "…" }` → `204`, `401` if the current
 password is wrong.
 
+### `PUT /me/group-order`
+
+The order of the boxes on the Servers page, saved on the account so it follows you to any browser:
+`{ "order": ["<group id>", "unassigned", …] }` → `200 { groupOrder }`. Repeats are dropped; at most 500
+entries of up to 64 characters, otherwise `400`. Ids are not checked — a deleted group's is simply never
+shown. `GET /me` returns it as `groupOrder` (empty until you first drag a box).
+
 ### `GET /users` · `POST /users`  *(`accounts.view` · `accounts.manage`)*
 
 Every account, each with `allowed` — what the caller may do to it (`password`, `edit`, `role`, `disable`,
@@ -670,6 +677,7 @@ it replaced — which is why this is an envelope rather than a truncated array.
 | `status` | Exact status |
 | `nodeId` | Exact node id, or `unassigned` for servers that landed nowhere |
 | `ownerId` | Exact owner account id |
+| `grouped` | `false` leaves out members of container groups, `true` keeps only them; the Servers page shows each group as its own box |
 | `limit` | Page size — default `25`, capped at `200`, applied whether or not it is given |
 | `offset` | Where the page starts |
 
@@ -751,6 +759,17 @@ the container's `StopTimeout`, so it holds for every stop of that container (the
 image update's recreate, a move) and applies from the server's **next start**, like the rest of the
 configuration. A server that writes data on the way out (a database, a game world, Fluxer at 130 s)
 can be killed mid-write by the default. `400` for anything else.
+
+`run` (create and edit): how the container runs beyond its image — `{ command?, entrypoint?, user?,
+workingDir?, healthcheck? }`. `command` and `entrypoint` are argument lists (at most 64, no NUL);
+`user` is a name or id, optionally with a group (`app`, `1000:1000`); `workingDir` an absolute
+directory; `healthcheck` is Docker's — `{ test: ["CMD", …] | ["CMD-SHELL", "<line>"] | ["NONE"],
+intervalSec?, timeoutSec?, retries?, startPeriodSec? }`. An empty or absent field leaves the image's
+own; an edit replaces `run` whole and applies from the next start. The agent checks it again before
+Docker sees it. A group member others wait on to be healthy keeps a healthcheck (`409`). The detail
+answers `run`, `health` (`starting`/`healthy`/`unhealthy`, or `null` with no healthcheck or nothing
+said since it started), `groupId`, `serviceName` and `startAfter`; the list carries `health`,
+`groupId` and `serviceName`.
 
 For a server built from an egg with a heap (#308), the heap is **re-derived from the memory limit on
 every write unless the request names one**. So raising the memory limit raises the heap with it,
@@ -868,7 +887,8 @@ server untouched on its node (`migration-failed`). The target refuses to import 
 backup it already has, so two agents sharing one Docker daemon cannot lose the source.
 
 `400` unknown / same node or no `nodeId`; `409` running, already moving, target unhealthy or in
-maintenance, source node offline, or an imported directory (#268), which exists only on its node.
+maintenance, source node offline, an imported directory (#268), which exists only on its node, or a
+member of a container group — a group lives on one node; moving a whole group comes later.
 
 ### `GET /deployments/:id/logs`
 
@@ -1234,6 +1254,54 @@ so an unreachable node does not strand the record. Each of its **backup archives
 node and the off-site store the same way (#390). An imported host directory (#268) is never removed.
 `204` on success, `404` if unknown.
 
+### Container groups
+
+Servers on one node that belong together: each member is reachable by the others under its
+**service name** (a DNS label, unique in the group) on the group's own network, the group starts in
+order and stops in reverse. A group has **no permissions of its own**: acting on it needs that server
+permission on **every** member (resolved per member, as `POST /deployments/bulk`); seeing it needs
+`server.view` on every member — otherwise it answers `404`, like a missing one. An empty group is seen
+and acted on by its owner and server administrators only. Every member has the group's owner as its
+owner and runs on the group's node. Sharing a group is not there yet.
+
+| Route | What | Needs |
+|---|---|---|
+| `GET /groups` · `GET /groups/:id` | `{ id, name, userId, nodeId, createdAt, envKeys, secretEnvKeys, env? (values only with server.edit on every member), allowed: { start, stop, restart, edit, delete, backups, schedules, stats, logs } (what the caller may do — each needs that permission on every member), status: 'empty'\|'running'\|'partial'\|'stopped', run, members: [{ id, name, serviceName, startAfter, status, health, hasHealthcheck, ports, nodeId }] }` — `run` is the group's current or last start/stop (`{ action, state: 'running'\|'done'\|'failed', step, error, startedAt, finishedAt }`, `null` since the orchestrator started) | `server.view` on every member |
+| `POST /groups` | `{ name, nodeId }` → `201`; the caller owns it | `servers.create` |
+| `PATCH /groups/:id` | `{ name }` | `server.edit` on every member |
+| `PUT /groups/:id/env` | `{ env, secretEnvKeys? }` — variables every member starts with, same rules as a server's own; a member's own variable of the same name wins. Used from each member's next start; every member's trail names the variables changed (never a value) | `server.edit` on every member |
+| `GET /groups/:id/history?range=` | `{ range, bucketMinutes, from, to, total: [point], members: [{ deploymentId, name, points: [point] }] }` — each member's history as `GET /deployments/:id/history`, and `total`, those added up per bucket (only the members with a point in it; a bucket none has stays a gap, never 0). Live figures: the panel adds up the members' own `/stats` streams | `server.stats` on every member |
+| `GET /groups/:id/backups` | The group's backups, newest first: `[{ id, status: 'running'\|'ready'\|'failed', createdBy, note, createdAt, sizeBytes, parts: [{ id, deploymentId, sizeBytes, offsite }] }]` | `backup.manage` on every member |
+| `POST /groups/:id/backups` | Back up every member now, each as `POST /deployments/:id/backups` → `201` with the backup. One member failing marks it `failed` (`note` says which and why); the parts taken stay. Parts are kept by the group — its newest **5** — not by each server's retention | `backup.manage` on every member |
+| `POST /groups/:id/backups/:backupId/restore` | `202`; a group run (below, `run.action: 'restore'`): starts what is not running, restores each member's part in reverse start order (a member with no part is left as it is), then restarts the group | `backup.manage`, `control.start` and `control.stop` on every member |
+| `DELETE /groups/:id/backups/:backupId` | `204`; with every part and its file | `backup.manage` on every member |
+| `GET /groups/:id/schedules` | The group's schedules: `[{ id, groupId, name, cron, timezone, action, enabled, lastRunAt, createdAt }]` | `server.view` on every member |
+| `POST /groups/:id/schedules` · `PATCH`/`DELETE …/:scheduleId` | `{ name, cron, action: 'start'\|'stop'\|'restart'\|'backup', timezone?, enabled? }` (`PATCH` any of them). Ticked once a minute with the servers' schedules: start/stop/restart as a group run, backup as `POST /groups/:id/backups` | `schedule.manage` on every member |
+| `POST /groups/:id/schedules/:scheduleId/run` | Run it now (`409` with why when the group refuses — a run already going) | `schedule.manage` on every member |
+| `POST /groups/:id/members` | An existing server joins: `{ deploymentId, serviceName, startAfter? }` → `201`. Same owner and same node, or `409`; a running server joins the network at once (`note` says when its node could not be told — it joins on its next start) | `server.edit` on every member and on the server |
+| `PATCH /groups/:id/members/:deploymentId` | `{ serviceName?, startAfter? }` — a running member is renamed on the network at once; renaming one others wait for by name is `409` | `server.edit` on that member |
+| `DELETE /groups/:id/members/:deploymentId` | The member leaves and is a standalone server; its group hostname stops working | `server.edit` on that member |
+| `POST /groups/:id/start` · `/stop` · `/restart` | `202`; runs in the background (below) | `control.start` · `control.stop` · `control.restart` on every member |
+| `DELETE /groups/:id?servers=delete` | Delete every member as `DELETE /deployments/:id` does, then the group and its network; a member that cannot be deleted stops it there (`409` and its reason; the group keeps the rest) | `server.delete` on every member |
+| `DELETE /groups/:id?servers=ungroup` | The members become standalone servers, still running; the group and its network go | `server.edit` on every member |
+
+A new server goes straight into a group with `POST /deployments` and `{ groupId, serviceName,
+startAfter? }`: only the group's owner adds one, and it is placed on the group's node (`400` for
+another `nodeId`). It starts at once, like any new server.
+
+`startAfter` lists the members it starts after, by service name: `"db"` waits until `db` runs,
+`{ "service": "db", "condition": "healthy" }` until its healthcheck says healthy (`400` when `db` has
+none). A name no member has, itself, or a cycle is `400`.
+
+**Start** goes member by member in that order through the member's own start — credit, ports and home
+node are checked exactly as for its own button — and waits for each to run, or to be healthy where a
+later member asks for that, up to **120 s per step**. A member that fails to start, crashes, or is not
+ready in time **ends the sequence**: what started keeps running, the group reads `partial`, `run`
+says where and why, and that member's audit trail says `group-stopped`. **Stop** goes in reverse,
+each member given its own stop timeout; **restart** is a stop, then a start. One run per group at a
+time (`409`; deleting the group or taking a member out waits for it too). A member's own controls are
+untouched, and nothing one member does is passed on to the others.
+
 ### `GET /nodes`
 
 Registered nodes with their latest resources and derived `health` (`healthy | degraded | offline`).
@@ -1511,7 +1579,8 @@ truth. Summary:
 |---|---|---|
 | `heartbeat.service` / `heartbeat.node` | any → control-room | 1s pulse; node variant carries a resources block every 5 s (CPU, RAM, disk, and `gpus` — each NVIDIA card's name, utilisation, VRAM and temperature — only when the node has any) |
 | `stats.servers` | node-agent → orchestrator | `{ nodeId, minute, servers: [{ deploymentId, cpuPercent, cpuCores, memUsedMb, memLimitMb, rxKb, txKb }] }` — one minute of every running server on the node, averaged from a reading every 10 s; non-persistent. Rows for servers not placed on that node are dropped |
-| `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle |
+| `server.start` / `server.stopped` / `server.started` / `server.crashed` | orchestrator ↔ node-agent | container lifecycle. `server.start` may carry `run` (command, entrypoint, user, workingDir, healthcheck) and `group` (`{ id, alias }`: the group network to join and the service name to join it under); an older agent ignores both |
+| `server.health` | node-agent → orchestrator | `{ deploymentId, containerId, health: 'starting'\|'healthy'\|'unhealthy' }` — Docker's healthcheck changed its mind (container groups) |
 | `deployment.created` / `deployment.failed` | orchestrator → bus | audit; `deployment.created` also carries `resourceLimits` for billing tracking |
 | `deployment.updated` | orchestrator → billing-bridge | a server was resized; carries the new `resourceLimits`, which later runtime is charged at (#364) |
 | `payment.request` | billing-bridge → FinVault | credit top-up charge; FinVault's `payment.request` shape plus `customerEmail`, which names the payer (#351) — absent for a scan-only top-up (#445) |

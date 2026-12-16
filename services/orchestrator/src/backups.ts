@@ -38,7 +38,11 @@ export function defaultBackupPath(config: ServerConfigRecord): string {
 
 export type BackupOutcome = { ok: true; backup: ServerBackupRecord; expired: number } | { ok: false; status: number; error: string };
 
-export async function takeBackup(deps: BackupDeps, deploymentId: string, opts: { path?: string; by: 'user' | 'schedule' }): Promise<BackupOutcome> {
+export async function takeBackup(
+  deps: BackupDeps,
+  deploymentId: string,
+  opts: { path?: string; by: 'user' | 'schedule'; groupBackupId?: string }
+): Promise<BackupOutcome> {
   const { repo } = deps;
   const detail = await repo.getDeployment(deploymentId);
   if (!detail) return { ok: false, status: 404, error: 'deployment not found' };
@@ -65,6 +69,7 @@ export async function takeBackup(deps: BackupDeps, deploymentId: string, opts: {
     ref: snap.ref,
     sizeBytes: snap.sizeBytes,
     offsite: snap.offsite ?? null,
+    ...(opts.groupBackupId ? { groupBackupId: opts.groupBackupId } : {}),
   });
   await repo.appendDeploymentEvent(
     deploymentId,
@@ -75,8 +80,9 @@ export async function takeBackup(deps: BackupDeps, deploymentId: string, opts: {
   );
 
   // Retention runs after a new backup lands, never before: a snapshot that
-  // failed must not have cost the server one of its old ones.
-  const expired = await enforceRetention(deps, deploymentId, new Date());
+  // failed must not have cost the server one of its old ones. A group's part
+  // is the group's to keep (groupBackups.ts), so it costs the server nothing.
+  const expired = opts.groupBackupId ? 0 : await enforceRetention(deps, deploymentId, new Date());
   return { ok: true, backup, expired };
 }
 
@@ -88,7 +94,8 @@ export async function enforceRetention(deps: BackupDeps, deploymentId: string, n
   const ceiling = deps.backupCeiling ? await deps.backupCeiling(config.userId) : null;
   const own = config.backupRetention ?? {};
   const policy = withPlanCeiling(own, ceiling);
-  const expired = expiredBackups(await repo.listBackups(deploymentId), policy, now);
+  // A group backup's parts are kept by the group, never by the server's policy.
+  const expired = expiredBackups((await repo.listBackups(deploymentId)).filter((b) => !b.groupBackupId), policy, now);
   if (expired.length === 0) return 0;
 
   const detail = await repo.getDeployment(deploymentId);

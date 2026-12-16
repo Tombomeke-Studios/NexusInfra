@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { getNodeHistory, getServerHistory, type History, type NodeHistoryPoint, type ServerHistoryPoint } from '../api';
+import { getGroupHistory, getNodeHistory, getServerHistory, type GroupHistory, type History, type NodeHistoryPoint, type ServerHistoryPoint } from '../api';
 import { RANGE_OPTIONS, formatMb, formatRate, gridValues, nearest, niceMax, pathOf, percentOf, readoutLeft, segments, timeLabel, timeTicks, type HistoryRange, type SeriesPoint } from '../history';
 import { Loading } from './Loading';
 
@@ -313,56 +313,83 @@ export function NodeHistoryCard({ nodeId }: { nodeId: string }) {
   );
 }
 
+/** A server's charts — CPU and memory against its limits, and network — for its points; a group's total and members use them too. */
+function ServerCharts({ data, range, usageTitle, withTable = true }: { data: History<ServerHistoryPoint>; range: HistoryRange; usageTitle: string; withTable?: boolean }) {
+  const byTime = new Map(data.points.map((p) => [at(p), p]));
+  const get = (t: number): ServerHistoryPoint | undefined => byTime.get(t);
+  const usage: ChartSeries[] = [
+    {
+      label: 'CPU',
+      color: 'var(--chart-series-1)',
+      // cpuPercent is per core; its share of what the server may use is over all its cores.
+      points: data.points.map((p) => ({ t: at(p), v: percentOf(p.cpuPercent, p.cpuCores * 100) })),
+      describe: (t) => {
+        const p = get(t);
+        if (!p) return '—';
+        return `${pct(percentOf(p.cpuPercent, p.cpuCores * 100) ?? 0)} · ${(p.cpuPercent / 100).toFixed(2)} / ${p.cpuCores} cores`;
+      },
+    },
+    {
+      label: 'Memory',
+      color: 'var(--chart-series-2)',
+      points: data.points.map((p) => ({ t: at(p), v: percentOf(p.memUsedMb, p.memLimitMb) })),
+      describe: (t) => {
+        const p = get(t);
+        return p ? `${pct(percentOf(p.memUsedMb, p.memLimitMb) ?? 0)} · ${formatMb(p.memUsedMb)} / ${formatMb(p.memLimitMb)}` : '—';
+      },
+    },
+  ];
+  const network: ChartSeries[] = [
+    { label: 'In', color: 'var(--chart-series-1)', points: data.points.map((p) => ({ t: at(p), v: p.rxKbps })), describe: (t) => (get(t) ? formatRate(get(t)!.rxKbps) : '—') },
+    { label: 'Out', color: 'var(--chart-series-2)', points: data.points.map((p) => ({ t: at(p), v: p.txKbps })), describe: (t) => (get(t) ? formatRate(get(t)!.txKbps) : '—') },
+  ];
+  const netMax = niceMax(data.points.flatMap((p) => [p.rxKbps, p.txKbps]));
+  const props = { from: Date.parse(data.from), to: Date.parse(data.to), bucketMs: bucketMsOf(data), range };
+  return (
+    <>
+      <HistoryChart title={usageTitle} series={usage} yMax={100} axisLabel={pct} {...props} />
+      <HistoryChart title="Network" series={network} yMax={netMax} axisLabel={(v) => (v === 0 ? '0' : formatRate(v))} {...props} />
+      {withTable && <HistoryTable series={[...usage, ...network]} range={range} />}
+    </>
+  );
+}
+
 /** A server's CPU and memory against its own limits, and its network traffic. */
 export function ServerHistoryCard({ deploymentId }: { deploymentId: string }) {
   const [range, setRange] = useState<HistoryRange>('1h');
   const load = useCallback((r: HistoryRange) => getServerHistory(deploymentId, r), [deploymentId]);
   const { data, error } = useHistory(load, range);
-
-  let body: React.ReactNode = null;
-  if (data) {
-    const byTime = new Map(data.points.map((p) => [at(p), p]));
-    const get = (t: number): ServerHistoryPoint | undefined => byTime.get(t);
-    const usage: ChartSeries[] = [
-      {
-        label: 'CPU',
-        color: 'var(--chart-series-1)',
-        // cpuPercent is per core; its share of what the server may use is over all its cores.
-        points: data.points.map((p) => ({ t: at(p), v: percentOf(p.cpuPercent, p.cpuCores * 100) })),
-        describe: (t) => {
-          const p = get(t);
-          if (!p) return '—';
-          return `${pct(percentOf(p.cpuPercent, p.cpuCores * 100) ?? 0)} · ${(p.cpuPercent / 100).toFixed(2)} / ${p.cpuCores} cores`;
-        },
-      },
-      {
-        label: 'Memory',
-        color: 'var(--chart-series-2)',
-        points: data.points.map((p) => ({ t: at(p), v: percentOf(p.memUsedMb, p.memLimitMb) })),
-        describe: (t) => {
-          const p = get(t);
-          return p ? `${pct(percentOf(p.memUsedMb, p.memLimitMb) ?? 0)} · ${formatMb(p.memUsedMb)} / ${formatMb(p.memLimitMb)}` : '—';
-        },
-      },
-    ];
-    const network: ChartSeries[] = [
-      { label: 'In', color: 'var(--chart-series-1)', points: data.points.map((p) => ({ t: at(p), v: p.rxKbps })), describe: (t) => (get(t) ? formatRate(get(t)!.rxKbps) : '—') },
-      { label: 'Out', color: 'var(--chart-series-2)', points: data.points.map((p) => ({ t: at(p), v: p.txKbps })), describe: (t) => (get(t) ? formatRate(get(t)!.txKbps) : '—') },
-    ];
-    const netMax = niceMax(data.points.flatMap((p) => [p.rxKbps, p.txKbps]));
-    const props = { from: Date.parse(data.from), to: Date.parse(data.to), bucketMs: bucketMsOf(data), range };
-    body = (
-      <>
-        <HistoryChart title="CPU and memory (of this server's limits)" series={usage} yMax={100} axisLabel={pct} {...props} />
-        <HistoryChart title="Network" series={network} yMax={netMax} axisLabel={(v) => (v === 0 ? '0' : formatRate(v))} {...props} />
-        <HistoryTable series={[...usage, ...network]} range={range} />
-      </>
-    );
-  }
-
   return (
     <HistoryCard title="Resource history" hint="Averaged per minute while the server runs. Kept for 7 days." range={range} onRange={setRange} error={error} loading={!data}>
-      {body}
+      {data && <ServerCharts data={data} range={range} usageTitle="CPU and memory (of this server's limits)" />}
+    </HistoryCard>
+  );
+}
+
+/**
+ * A group's history: its members added up, then each member folded to one line
+ * that opens its own charts. Minutes in which no member ran stay gaps.
+ */
+export function GroupHistoryCard({ groupId }: { groupId: string }) {
+  const [range, setRange] = useState<HistoryRange>('1h');
+  const load = useCallback((r: HistoryRange) => getGroupHistory(groupId, r), [groupId]);
+  const { data, error } = useHistory<ServerHistoryPoint>(load, range);
+  const group = data as GroupHistory | null;
+  return (
+    <HistoryCard title="Resource history" hint="The whole group, added up per minute; each server below. Kept for 7 days." range={range} onRange={setRange} error={error} loading={!data}>
+      {group && (
+        <>
+          <ServerCharts data={group} range={range} usageTitle="CPU and memory (of the servers' limits)" />
+          {group.members.map((m) => (
+            <details key={m.deploymentId} className="group-history__member">
+              <summary>
+                <span className="mono">{m.name}</span> <span className="subtle">· {m.points.length ? `${m.points.length} points` : 'nothing measured'}</span>
+              </summary>
+              <ServerCharts data={{ ...group, points: m.points }} range={range} usageTitle={`CPU and memory (of ${m.name}'s limits)`} withTable={false} />
+            </details>
+          ))}
+        </>
+      )}
     </HistoryCard>
   );
 }

@@ -596,6 +596,17 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
   return router;
 }
 
+const MAX_GROUP_ORDER = 500;
+
+/** A box order as sent: distinct short strings, at most 500 of them. */
+export function parseGroupOrder(value: unknown): { order: string[] } | { error: string } {
+  if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 64)) {
+    return { error: 'order must be a list of group ids and "unassigned"' };
+  }
+  if (value.length > MAX_GROUP_ORDER) return { error: `order holds at most ${MAX_GROUP_ORDER} entries` };
+  return { order: [...new Set(value as string[])] };
+}
+
 /** Authenticated routes about the caller themselves. Mount after `requireAuth`. */
 export function createAccountRouter(deps: { users: UserService; repo: Repository }): Router {
   const { users, repo } = deps;
@@ -613,12 +624,27 @@ export function createAccountRouter(deps: { users: UserService; repo: Repository
       // The role's name, so the Account page can say it without the role list.
       platformRoleName: roles.get(user.platformRole)?.name ?? user.platformRole,
       permissions,
+      // The order of the boxes on the Servers page — the person's own, so only here.
+      groupOrder: user.groupOrder ?? [],
       // The roles this account may create others with, and the one new
       // accounts get (what the form starts on), for the Accounts page.
       ...(permissions.includes('accounts.manage')
         ? { creatableRoles: [...roles.keys()].filter((r) => !createAccountProblem(user, r, roles)), defaultRole: roles.defaultRole }
         : {}),
     });
+  });
+
+  /**
+   * The order of the boxes on the Servers page: group ids and `unassigned`,
+   * saved on the account so it follows the person to any browser. Ids are not
+   * checked against the groups — a deleted group's id is simply never shown.
+   */
+  router.put('/me/group-order', async (req: Request, res: Response) => {
+    const order = parseGroupOrder(req.body?.order);
+    if ('error' in order) return res.status(400).json({ error: order.error });
+    const user = await repo.updateUser(principalOf(req).id, { groupOrder: order.order });
+    if (!user) return res.status(404).json({ error: 'user not found' });
+    return res.json({ groupOrder: user.groupOrder ?? [] });
   });
 
   router.post('/me/password', async (req: Request, res: Response) => {

@@ -7,7 +7,7 @@
 
 import { getEgg } from './eggs.js';
 import { containerNameFor } from './containerName.js';
-import type { ResourceLimits, ServerConfigRecord } from './types.js';
+import type { ResourceLimits, RunOptions, ServerConfigRecord } from './types.js';
 
 /** At most this many extra directories per server — each one is a volume on the node. */
 export const MAX_PERSIST_PATHS = 10;
@@ -25,6 +25,10 @@ export interface StartCommand {
   persistPaths: string[];
   /** Seconds to shut down before Docker kills it; absent = Docker's default. */
   stopTimeoutSec?: number;
+  /** Command, entrypoint, user, working directory, healthcheck; absent runs the image as it is. */
+  run?: RunOptions;
+  /** Its container group's network and its hostname there (container groups). */
+  group?: { id: string; alias: string };
 }
 
 /**
@@ -62,12 +66,15 @@ export function startCommandFor(config: ServerConfigRecord, deploymentId: string
     nodeId,
     dockerImage: config.dockerImage,
     containerName: containerNameFor(config.name, deploymentId),
-    env: config.env,
+    // The group's shared variables are the defaults; the server's own win.
+    env: { ...(config.groupEnv ?? {}), ...config.env },
     ports: config.ports,
     resourceLimits: config.resourceLimits,
     ...(dataMount ? { dataMount } : {}),
     persistPaths: persistPathsFor(config),
     ...(config.stopTimeoutSec ? { stopTimeoutSec: config.stopTimeoutSec } : {}),
+    ...(config.run && Object.keys(config.run).length ? { run: config.run } : {}),
+    ...(config.groupId && config.serviceName ? { group: { id: config.groupId, alias: config.serviceName } } : {}),
   };
 }
 

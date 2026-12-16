@@ -270,3 +270,47 @@ export function serverHistory(samples: ServerSampleRecord[], range: HistoryRange
   });
   return envelope(range, now, points);
 }
+
+/** A group's history (group extras): each member's own series, and the group's summed. */
+export interface GroupHistory {
+  range: HistoryRange;
+  bucketMinutes: number;
+  from: string;
+  to: string;
+  /** Per bucket, the members that reported in it added up; a bucket none reported in is a gap. */
+  total: ServerHistoryPoint[];
+  members: Array<{ deploymentId: string; name: string; points: ServerHistoryPoint[] }>;
+}
+
+/** Add the members' series bucket by bucket. Only the members that have a point count: never a 0 for one that does not. */
+export function groupHistory(range: HistoryRange, now: number, members: Array<{ deploymentId: string; name: string; history: History<ServerHistoryPoint> }>): GroupHistory {
+  const sums = new Map<string, ServerHistoryPoint>();
+  for (const m of members) {
+    for (const p of m.history.points) {
+      const s = sums.get(p.at);
+      sums.set(
+        p.at,
+        s
+          ? {
+              at: p.at,
+              cpuPercent: round1(s.cpuPercent + p.cpuPercent),
+              cpuCores: round1(s.cpuCores + p.cpuCores),
+              memUsedMb: round1(s.memUsedMb + p.memUsedMb),
+              memLimitMb: round1(s.memLimitMb + p.memLimitMb),
+              rxKbps: round1(s.rxKbps + p.rxKbps),
+              txKbps: round1(s.txKbps + p.txKbps),
+            }
+          : { ...p }
+      );
+    }
+  }
+  const frame = envelope<ServerHistoryPoint>(range, now, []);
+  return {
+    range: frame.range,
+    bucketMinutes: frame.bucketMinutes,
+    from: frame.from,
+    to: frame.to,
+    total: [...sums.values()].sort((a, b) => a.at.localeCompare(b.at)),
+    members: members.map((m) => ({ deploymentId: m.deploymentId, name: m.name, points: m.history.points })),
+  };
+}

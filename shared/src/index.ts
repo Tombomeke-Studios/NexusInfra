@@ -12,3 +12,4 @@ export * from './agentLink.js';
 export * from './migrations.js';
 export * from './keepAlive.js';
 export * from './stopTimeout.js';
+export * from './runOptions.js';

@@ -383,6 +383,86 @@ describe('NewDeployment — the wizard', () => {
   });
 });
 
+describe('NewDeployment — Add to group', () => {
+  const fetchMock = vi.fn();
+  const GROUP = { id: 'g1', name: 'Fluxer', userId: 'u1', nodeId: 'n2', createdAt: '', status: 'running', run: null, members: [{ id: 'm1', name: 'Cache', serviceName: 'cache', startAfter: [], status: 'running', health: 'healthy', hasHealthcheck: true, ports: {}, nodeId: 'n2' }], allowed: { start: true, stop: true, restart: true, edit: true, delete: true } };
+  const NODES = [
+    { id: 'n1', name: 'emptiest', health: 'healthy' },
+    { id: 'n2', name: 'group-box', health: 'healthy' },
+  ];
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    serve(fetchMock, { nodes: NODES, placement: 'n1' });
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      String(url).endsWith('/groups') && !init?.method ? Promise.resolve({ ok: true, status: 200, json: async () => [GROUP] } as Response) : base(url, init)
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const renderAt = (path: string) =>
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/new" element={<NewDeployment />} />
+          <Route path="/groups/:id" element={<div>Group page</div>} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+  it("puts the server on the group's node under a hostname, and opens the group after", async () => {
+    renderAt('/new?group=g1');
+    await next();
+    await pickOwnImage('postgres:17');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'Main DB');
+    expect(await screen.findByRole('combobox', { name: 'Group' })).toHaveValue('g1');
+    expect(screen.getByRole('textbox', { name: 'Hostname in the group' })).toHaveValue('main-db');
+    await userEvent.clear(screen.getByRole('textbox', { name: 'Hostname in the group' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Hostname in the group' }), 'db');
+    await next();
+    expect(screen.getByText(/On group-box, the node of Fluxer/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Choose a node' })).not.toBeInTheDocument();
+    await next();
+    await create();
+    expect(await screen.findByText('Group page')).toBeInTheDocument();
+    expect(sent(fetchMock)).toMatchObject({ name: 'Main DB', nodeId: 'n2', groupId: 'g1', serviceName: 'db', startAfter: [] });
+  });
+
+  it("picks when it starts from the group's servers", async () => {
+    renderAt('/new');
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'web');
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Group' }), 'g1');
+    const starts = screen.getByRole('combobox', { name: 'Starts' });
+    expect(starts).toHaveValue('');
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(expect.arrayContaining(['Right away', 'After cache starts', 'After cache is healthy']));
+    await userEvent.selectOptions(starts, 'After cache is healthy');
+    // Only one other server in the group: nothing more to wait for.
+    expect(screen.queryByRole('button', { name: '+ and after…' })).not.toBeInTheDocument();
+    await next();
+    await next();
+    await create();
+    expect(sent(fetchMock)).toMatchObject({ groupId: 'g1', serviceName: 'web', startAfter: [{ service: 'cache', condition: 'healthy' }] });
+  });
+
+  it('sends no group when none is chosen', async () => {
+    renderAt('/new');
+    await next();
+    await pickOwnImage('nginx');
+    await next();
+    await userEvent.type(screen.getByLabelText('Name'), 'web');
+    await screen.findByRole('combobox', { name: 'Group' });
+    await next();
+    await next();
+    await create();
+    expect(sent(fetchMock)).not.toHaveProperty('groupId');
+  });
+});
+
 describe('NewDeployment — websites and apps from the catalogue', () => {
   const fetchMock = vi.fn();
   beforeEach(() => {

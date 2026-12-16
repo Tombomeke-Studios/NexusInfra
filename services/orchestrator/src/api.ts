@@ -1,5 +1,5 @@
 import { Router, raw, type Request, type Response } from 'express';
-import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, isHosted, keepAlive, parseStopTimeout, publishRabbitEvent, STOP_TIMEOUT_MAX_SEC, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
+import { buildEnvelope, getInternalToken, INTERNAL_TOKEN_HEADER, hasHealthcheck, isHosted, keepAlive, parseRunOptions, parseStopTimeout, publishRabbitEvent, STOP_TIMEOUT_MAX_SEC, SSE_KEEP_ALIVE, type EventEnvelope, type NexusInfraEvent } from 'shared';
 import { nodeHealth } from './nodeRegistry.js';
 import { selectNode as defaultSelectNode } from './nodeSelection.js';
 import { canExposeDatabases, generateDatabaseCredentials, isDatabaseEngine } from './dbProvision.js';
@@ -43,6 +43,10 @@ import { credentialFits } from './credentials.js';
 import { openCredentialSecret } from './registryRoutes.js';
 import { createEnsureImage, RegistryPullError, type EnsureImage } from './registryPull.js';
 import type { SecretBox } from './secretBox.js';
+import { createGroupRouter, createGroupScheduleAction, mayOnGroup, type GroupNetwork } from './groupRoutes.js';
+import { createGroupRunner } from './groupRun.js';
+import { parseServiceName, parseStartAfter, startAfterProblem } from './groups.js';
+import { ServiceNameTakenError, type StartAfterEntry } from './types.js';
 
 const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
 
@@ -285,7 +289,38 @@ export interface ApiDeps {
   registryBox?: SecretBox | null;
   /** Pulls a server's image with its login before a start (registryPull.ts); injected in tests. */
   ensureImage?: EnsureImage;
+  /** The agents' group network routes (container groups); injected so tests reach no agent. */
+  groupNetwork?: GroupNetwork;
+  /** Runs a group's planned start or stop; tests await it, production lets it run in the background. */
+  runGroupJob?: (run: () => Promise<void>) => void;
+  /**
+   * Handed the group schedule action once the router is built, for the
+   * scheduler in index.ts (the group runner lives here, with the controls).
+   */
+  onGroupScheduleAction?: (run: (groupId: string, action: string) => Promise<void>) => void;
+  /** How long one step of a group's start waits (default 120 s) and how often it looks. */
+  groupStepTimeoutMs?: number;
+  groupPollMs?: number;
 }
+
+const defaultGroupNetwork: GroupNetwork = {
+  async join(agentUrl, groupId, containerId, alias) {
+    const r = await agentFetch(`${agentUrl}/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(containerId)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ alias }),
+    });
+    if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `its node answered ${r.status}`);
+  },
+  async leave(agentUrl, groupId, containerId) {
+    const r = await agentFetch(`${agentUrl}/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(containerId)}`, { method: 'DELETE' });
+    if (!r.ok) throw new Error(`its node answered ${r.status}`);
+  },
+  async remove(agentUrl, groupId) {
+    const r = await agentFetch(`${agentUrl}/groups/${encodeURIComponent(groupId)}`, { method: 'DELETE' });
+    if (!r.ok) throw new Error(`its node answered ${r.status}`);
+  },
+};
 
 // Default quota check: in the community edition everything is allowed (no
 // billing); in hosted it asks the Billing Bridge. If the bridge is unreachable
@@ -593,7 +628,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // Create a deployment: persist config, place it on the least-loaded node, and
   // command the agent to start it.
   router.post('/deployments', requirePlatformPermission('servers.create'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database, allowPortsOutsideRange, registryCredentialId } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, type, nodeId, eggId, eggValues, dataPath, persistPaths, appId, appVersion, hostPort, database, allowPortsOutsideRange, registryCredentialId, run, groupId, serviceName, startAfter } = req.body ?? {};
     const override = portRangeOverride(req, allowPortsOutsideRange);
     if ('error' in override) return res.status(override.status).json({ error: override.error });
     if (typeof name !== 'string' || !name) {
@@ -691,6 +726,32 @@ export function createApiRouter(deps: ApiDeps): Router {
       extraPersist = [...new Set([...appPersist, ...parsed.paths])];
     }
 
+    // Command, entrypoint, user, working directory, healthcheck (shared runOptions.ts).
+    const runOptions = parseRunOptions(run);
+    if (!runOptions.ok) return res.status(400).json({ error: runOptions.error });
+
+    // Straight into a container group (groupRoutes.ts): the group's owner adds a
+    // server on the group's node, under a service name of its own there.
+    let membership: { groupId: string; nodeId: string; serviceName: string; startAfter: StartAfterEntry[]; groupEnv: Record<string, string> } | null = null;
+    if (groupId !== undefined && groupId !== null && groupId !== '') {
+      const group = typeof groupId === 'string' ? await repo.getGroup(groupId) : null;
+      const memberIds = group ? (await repo.listDeployments()).filter((d) => d.groupId === group.id).map((d) => d.id) : [];
+      const principal = principalOf(req);
+      if (!group || !(await mayOnGroup(repo, principal, group, memberIds.map((id) => ({ id })), 'server.view'))) return res.status(404).json({ error: 'group not found' });
+      if (group.userId !== principal.id) return res.status(403).json({ error: "a group's servers all belong to its owner — only they add new ones" });
+      if (!(await mayOnGroup(repo, principal, group, memberIds.map((id) => ({ id })), 'server.edit'))) return res.status(403).json({ error: 'adding to a group needs server.edit on every server in it' });
+      if (typeof nodeId === 'string' && nodeId && nodeId !== group.nodeId) return res.status(400).json({ error: "a group's servers all run on its node" });
+      const service = parseServiceName(serviceName);
+      if ('error' in service) return res.status(400).json({ error: service.error });
+      const order = parseStartAfter(startAfter);
+      if ('error' in order) return res.status(400).json({ error: order.error });
+      const members = (await Promise.all(memberIds.map((id) => repo.getDeployment(id)))).filter((d): d is DeploymentDetail => d !== null);
+      if (members.some((m) => m.serviceName === service.serviceName)) return res.status(409).json({ error: new ServiceNameTakenError(service.serviceName).message });
+      const problem = startAfterProblem({ id: '', serviceName: service.serviceName }, order.startAfter, members);
+      if (problem) return res.status(400).json({ error: problem });
+      membership = { groupId: group.id, nodeId: group.nodeId, serviceName: service.serviceName, startAfter: order.startAfter, groupEnv: group.env };
+    }
+
     // Enforce the plan's server quota (hosted edition; no-op in community).
     const userId = userIdOf(req);
     const currentServers = (await repo.listDeployments()).filter((d) => d.userId === userId).length;
@@ -712,7 +773,9 @@ export function createApiRouter(deps: ApiDeps): Router {
     // rather than quietly reassigned, which is what made the picker a no-op.
     const nodes = await repo.listNodes();
     let node: NodeRecord | null;
-    if (typeof nodeId === 'string' && nodeId) {
+    const pinnedId = membership ? membership.nodeId : nodeId;
+    if (typeof pinnedId === 'string' && pinnedId) {
+      const nodeId = pinnedId;
       const pinned = nodes.find((n) => n.id === nodeId);
       if (!pinned) return res.status(400).json({ error: `unknown node ${nodeId}` });
       if (nodeHealth(pinned, Date.now()) !== 'healthy') {
@@ -802,21 +865,30 @@ export function createApiRouter(deps: ApiDeps): Router {
       if (problem) return res.status(problem.status).json({ error: problem.error });
     }
 
-    const config = await repo.createServerConfig({
-      userId,
-      name,
-      dataPath: importedPath,
-      persistPaths: extraPersist,
-      dockerImage: spec.dockerImage,
-      ports: spec.ports,
-      env: spec.env,
-      secretEnvKeys: secretKeys,
-      stopTimeoutSec: stopTimeout,
-      resourceLimits: limits,
-      autoRestart: Boolean(autoRestart),
-      type: spec.type,
-      registryCredentialId: loginId as string | null,
-    });
+    let config: ServerConfigRecord;
+    try {
+      config = await repo.createServerConfig({
+        userId,
+        name,
+        run: runOptions.value,
+        ...(membership ? { groupId: membership.groupId, serviceName: membership.serviceName, startAfter: membership.startAfter } : {}),
+        dataPath: importedPath,
+        persistPaths: extraPersist,
+        dockerImage: spec.dockerImage,
+        ports: spec.ports,
+        env: spec.env,
+        secretEnvKeys: secretKeys,
+        stopTimeoutSec: stopTimeout,
+        resourceLimits: limits,
+        autoRestart: Boolean(autoRestart),
+        type: spec.type,
+        registryCredentialId: loginId as string | null,
+      });
+    } catch (err) {
+      // Another server took the name between the check and the write.
+      if (err instanceof ServiceNameTakenError) return res.status(409).json({ error: err.message });
+      throw err;
+    }
     const deployment = await repo.createDeployment(config.id, node.id);
     const allocated = await allocatePorts(repo, deployment.id, node, config.ports, external, { allowOutsideRange: override.allow });
     if (!allocated.ok) {
@@ -828,7 +900,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     await logOutsideRange(req, deployment.id, node, allocated.outsideRange);
 
     await emit('infra.deployment.created', { type: 'deployment.created', payload: { deploymentId: deployment.id, userId: config.userId, resourceLimits: config.resourceLimits } });
-    const start = () => emit(KEY_START, { type: 'server.start', payload: startCommandFor(config, deployment.id, node.id) });
+    const start = () =>
+      emit(KEY_START, { type: 'server.start', payload: startCommandFor(membership ? { ...config, groupEnv: membership.groupEnv } : config, deployment.id, node.id) });
 
     if ((databaseEngine && databaseCreds) || config.registryCredentialId) {
       // The database first: the server joins its network when it starts (#490),
@@ -945,7 +1018,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   // silently restarted someone's server would be a worse surprise than one that
   // waits; the panel says the change lands on the next start.
   router.patch('/deployments/:id', requirePermission('server.edit'), async (req: Request, res: Response) => {
-    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths, allowPortsOutsideRange, registryCredentialId } = req.body ?? {};
+    const { name, dockerImage, ports, env, secretEnvKeys, stopTimeoutSec, resourceLimits, autoRestart, eggValues, persistPaths, allowPortsOutsideRange, registryCredentialId, run } = req.body ?? {};
     const patch: UpdateServerConfigInput = {};
     const override = portRangeOverride(req, allowPortsOutsideRange);
     if ('error' in override) return res.status(override.status).json({ error: override.error });
@@ -1007,6 +1080,22 @@ export function createApiRouter(deps: ApiDeps): Router {
       const parsed = parseStopTimeout(stopTimeoutSec);
       if (parsed === undefined) return res.status(400).json({ error: STOP_TIMEOUT_ERROR });
       patch.stopTimeoutSec = parsed;
+    }
+    // Replaced whole, like resourceLimits; applies on the next start.
+    if (run !== undefined) {
+      const parsed = parseRunOptions(run);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+      // A member others wait on to be healthy keeps a healthcheck, or their wait could never end.
+      if (existing.groupId && existing.serviceName && !hasHealthcheck(parsed.value)) {
+        const waiting = (await repo.listDeployments()).filter((d) => d.groupId === existing.groupId && d.id !== req.params.id);
+        for (const w of waiting) {
+          const detail = await repo.getDeployment(w.id);
+          if (detail?.startAfter.some((e) => e.service === existing.serviceName && e.condition === 'healthy')) {
+            return res.status(409).json({ error: `${detail.serviceName} waits for ${existing.serviceName} to be healthy — change its start order before removing the healthcheck` });
+          }
+        }
+      }
+      patch.run = parsed.value;
     }
     // Masked names follow the environment: one that is gone is no longer listed.
     if (secretEnvKeys !== undefined) {
@@ -1409,11 +1498,12 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // Permanently delete a deployment: stop its container if running, deprovision
   // any managed database containers, then drop the deployment and its records.
-  router.delete('/deployments/:id', requirePermission('server.delete'), async (req: Request, res: Response) => {
-    const detail = await repo.getDeployment(req.params.id);
-    if (!detail) return res.status(404).json({ error: 'deployment not found' });
+  //
+  // One function for the single route and a container group's delete, so
+  // deleting a group with its servers is exactly deleting each of them.
+  const deleteServer = async (detail: DeploymentDetail): Promise<ControlOutcome> => {
     // Its data is between two nodes right now; deleting would strand one half.
-    if (isMigrating(detail.id)) return res.status(409).json({ error: 'this server is being moved to another node' });
+    if (isMigrating(detail.id)) return { status: 409, body: { error: 'this server is being moved to another node' } };
 
     if (detail.containerId && detail.nodeId) {
       await emit(KEY_STOP, {
@@ -1455,8 +1545,57 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
     await repo.deleteDeployment(detail.id);
     deps.onServerDeleted?.(detail.nodeId);
-    return res.status(204).end();
+    return { status: 204, body: null };
+  };
+  router.delete('/deployments/:id', requirePermission('server.delete'), async (req: Request, res: Response) => {
+    const detail = await repo.getDeployment(req.params.id);
+    if (!detail) return res.status(404).json({ error: 'deployment not found' });
+    const outcome = await deleteServer(detail);
+    return outcome.status === 204 ? res.status(204).end() : res.status(outcome.status).json(outcome.body);
   });
+
+  // Container groups (groupRoutes.ts): start and stop through the members' own
+  // controls, delete through their own delete.
+  const groupRunner = createGroupRunner({
+    repo,
+    start: controls.start,
+    stop: controls.stop,
+    restore: async (detail, part) => {
+      if (!detail.containerId) throw new Error('it is not running');
+      await restoreBackup({ agentUrl: await agentUrlFor(detail.nodeId), containerId: detail.containerId, ref: part.ref, path: part.path });
+    },
+    stepTimeoutMs: deps.groupStepTimeoutMs,
+    pollMs: deps.groupPollMs,
+  });
+  const runGroupSchedule = createGroupScheduleAction({
+    repo,
+    runner: groupRunner,
+    backups: () => backupDeps(),
+    runInBackground:
+      deps.runGroupJob ??
+      ((run) => {
+        void run().catch((err) => console.error('[orchestrator] a scheduled group run crashed:', err));
+      }),
+  });
+  deps.onGroupScheduleAction?.(runGroupSchedule);
+  router.use(
+    createGroupRouter({
+      repo,
+      runner: groupRunner,
+      runSchedule: runGroupSchedule,
+      serverHistory: async (deploymentId, range) => {
+        const now = historyNow();
+        const samples = await repo.listServerSamples(deploymentId, new Date(rangeStart(range, now)).toISOString());
+        return { history: serverHistory(samples, range, now), now };
+      },
+      network: deps.groupNetwork ?? defaultGroupNetwork,
+      agentUrlFor,
+      deleteServer,
+      // Read when a request comes in: the backup routes below define it.
+      backups: () => backupDeps(),
+      runInBackground: deps.runGroupJob,
+    })
+  );
 
   // The egg catalogue (#231) — what a server can be created from. Readable to any
   // signed-in user: it is a menu, and the panel builds its form from it rather

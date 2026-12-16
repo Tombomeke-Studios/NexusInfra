@@ -496,6 +496,28 @@ Build in order: the scaffold and the client come first, everything else sits on 
 - [x] Node card: committed meters show active servers, a small grey *+6.5 GB stopped* beside them when stopped servers add any — `pages/Overview.tsx`, `statsView.ts` (#574)
 - [x] Wizard hardware preview: stopped servers hatched after the active ones and this one (not counted), red only when active + this one overflow, otherwise *Fits, unless its stopped servers start too* — `components/wizard/HardwarePreview.tsx`, `wizard.ts` (#575)
 
+### `feature/LS/container-groups` — container groups: servers that run together
+
+Shared group volumes and config files, and creating a group from a compose file (`feature/LS/compose-import`), are later branches. Sharing a group waits for teams v2.
+
+- [x] Run options per server — command, entrypoint, user, working directory, healthcheck — checked by the orchestrator and again by the agent; the agent passes Docker's health events on as `server.health` (#585)
+- [x] A group's members share one network on its node, each reachable by its service name; a running server joins it live (#586)
+- [x] Groups in the API: create (`servers.create`), rename, add a new or existing server (same node, same owner), change a member's service name and start order, take one out — every group action needs that permission on every member; migration `20261208110000_add_container_groups` (#587)
+- [x] A group lives on one node: moving one member is refused (#588)
+- [x] Start a group in order (after its dependencies run, or are healthy; a cycle refused), stop it in reverse, restart = stop then start; a failed step stops the sequence and the group shows *partial* (#589)
+- [x] Delete a group with its servers, or ungroup them (their group hostnames stop working) (#590)
+- [x] The System page warns when a node's group, database and proxy networks near Docker's default address pools (#591)
+- [x] Servers list: a group is one folded line with its running count and Start/Stop; open, one line per member (hostname, status, health, ports) (#592)
+- [x] Group page: members and start order, delete or ungroup in a danger zone; a member's page says which group it is in (#593)
+- [x] New Deployment: *Add to group*, which fixes the node; the server's Settings tab sets its run options and healthcheck (#594)
+- [x] Start order from dropdowns — *Right away*, *After db starts*, *After db is healthy* (only for a server with a healthcheck), *+ and after…* for more — in the wizard, a member's *Change* and *Add an existing server* (#595)
+- [x] Group page in tabs like a server's: Stats (live totals, history per member and summed), Logs (every member's tail, filter by server), Environment (shared variables; a server's own value wins) — migration `20261208120000_add_group_extras` (#596)
+- [x] Back up and restore a whole group (one server backup per member; restore starts what is stopped, restores each, then restarts the group in order) and schedule a group's start, stop, restart or backup (#597)
+- [x] Servers page as boxes: one per group and *Unassigned*, rows as the main table; drag a box to reorder (kept per account, `PUT /me/group-order`, migration `20261209100000_add_group_order`), drag a server into a group (hostname + start order asked; another node offers a move first) or to Unassigned (Undo); *Move to…* menu on every handle (#598)
+- [x] Dragging shows a see-through copy and where it lands: the boxes move aside while a box is dragged, a box a server is dragged over says *joins …*; one pointer-event drag for mouse, pen and finger (#599)
+- [x] Group page polish: Start / Restart / Stop in one row, *Ungroup* before *Delete* in the danger zone, the member rows set apart on a phone (#600)
+
+
 ## Done
 
 ### `feature/LS/custom-roles` — platform roles, part 2 of 2: custom roles — merged in #556

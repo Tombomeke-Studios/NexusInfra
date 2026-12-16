@@ -14,7 +14,7 @@ import { createBillingProxyRouter } from './billingProxy.js';
 import { createBillingPlansRouter } from './billingPlans.js';
 import { createMonitoringRouter } from './monitoring.js';
 import { createConfigRouter, finvaultFromEnv } from './config.js';
-import { createSystemRouter } from './systemReport.js';
+import { createSystemRouter, privateNetworkCounts } from './systemReport.js';
 import { bridgeFetch } from './bridge.js';
 import { createSftpServer, parseSftpPort } from './sftp.js';
 import { createAgentSftpFiles, createSftpAuthenticator, loadOrCreateHostKey } from './sftpBackend.js';
@@ -206,7 +206,12 @@ const backupDeps: BackupDeps = {
   },
 };
 
+/** A group schedule's action, handed over by the API router, which holds the group runner. */
+let groupScheduleAction: ((groupId: string, action: string) => Promise<void>) | null = null;
 const scheduleActions: ScheduleActions = {
+  async group(groupId, action) {
+    if (groupScheduleAction) await groupScheduleAction(groupId, action);
+  },
   async restart(deploymentId) {
     const detail = await repo.getDeployment(deploymentId);
     // Status too: a row stopped before #321 still names a removed container.
@@ -302,7 +307,7 @@ app.use(catchAsync(createNotificationRouter({ repo, notifier })));
 app.use(catchAsync(createUserAdminRouter({ users, repo })));
 app.use(catchAsync(createRoleRouter({ repo })));
 app.use(catchAsync(createTeamRouter({ repo })));
-app.use(catchAsync(createApiRouter({ repo, scheduleActions, publish: countedPublish, onServerDeleted: syncProxy, ensureImage, ...(registriesOn ? { registryBox: secretBox } : {}) })));
+app.use(catchAsync(createApiRouter({ repo, scheduleActions, onGroupScheduleAction: (run) => (groupScheduleAction = run), publish: countedPublish, onServerDeleted: syncProxy, ensureImage, ...(registriesOn ? { registryBox: secretBox } : {}) })));
 // After the deployment router: its access guard answers for /deployments/:id first.
 if (proxyOn) app.use(catchAsync(createProxyRouter({ repo, sync: proxySync, hostPortsInUse: async (nodeId) => defaultHostPortsInUse(await agentUrlFor(nodeId)) })));
 // Private registry logins (registryRoutes.ts), community only.
@@ -340,6 +345,7 @@ app.use(
       agentFetch,
       bridgeFetch,
       controlRoomUrl: process.env.CONTROL_ROOM_URL || 'http://control-room:9000',
+      networkCounts: () => privateNetworkCounts(repo),
     })
   )
 );
@@ -517,6 +523,7 @@ async function start() {
         'infra.server.started',
         'infra.server.stopped',
         'infra.server.crashed',
+        'infra.server.health',
         // Image updates (#239): what was pulled, or why it could not be.
         'infra.server.image-updated',
         'infra.server.update-failed',
