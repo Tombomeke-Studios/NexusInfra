@@ -108,6 +108,9 @@ enforces the plan's `maxServers`/`maxDatabases` at create-time by asking the Bil
 deploys. See the [CONCEPTS routing-key table](../../CONCEPTS/integration/rabbitmq-architecture.md)
 and [billing.md](billing.md).
 
+What one node agent declares, publishes and consumes — and the per-node broker permissions that follow — is in
+[security.md](security.md#what-an-agent-needs-from-the-broker-583).
+
 ## Metrics (#246)
 
 Every service answers `GET /metrics` in the Prometheus text format, from a small dependency-free

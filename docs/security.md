@@ -587,6 +587,56 @@ token unchanged.
   every node's commands (they are routed by event type, not by node).
 - The agent URL a node advertises on its heartbeat decides where its token is sent, as it decided where the shared
   token went before.
+### What an agent needs from the broker (#583)
+
+Every agent connects with the same broker user today (`RABBITMQ_USER`). NexusFleet can give each node a user of
+its own (its K35, option A) with `rabbitmqctl` inside the broker container. These are the facts it relies on;
+they come from `shared/src/rabbitmq.ts`, `shared/src/heartbeat.ts` and `services/node-agent/src`.
+
+**Where the broker is.** Container `nexusinfra-rabbitmq` in the development compose file and in both release
+bundles (image `rabbitmq:3-management-alpine`, vhost `/`). The all-in-one image runs RabbitMQ inside its own
+container (`rabbitmqctl` there, e.g. `docker exec <all-in-one container> rabbitmqctl …`), unless it was given
+an external broker. Every user is created on vhost `/`.
+
+**What an agent does on the broker** (node id `N`):
+
+| Action | Resource |
+|---|---|
+| Declares (at every connect) | exchanges `finvault.events` (topic) and `finvault.events.dlx` (fanout), queue `finvault.events.dlq`, bound to the DLX |
+| Declares and consumes | its own queue `nexusinfra.node-agent.N` (durable, dead-letters to `finvault.events.dlx`), bound to `finvault.events` with `infra.server.start`, `infra.server.stop`, `infra.server.kill`, `infra.server.restart`, `infra.server.update` |
+| Publishes to `finvault.events` | `monitoring.heartbeat.node.N`, `monitoring.stats.node.N`, `infra.server.started`, `infra.server.stopped`, `infra.server.crashed`, `infra.server.image-updated`, `infra.server.update-failed`, `infra.server.health`, `infra.node.inventory` |
+
+Only the queue name and two routing keys carry the node id. Commands are **not** per node: every agent's queue
+binds the same five keys and the agent drops commands for other nodes by `payload.nodeId` (#604 would change that).
+
+**The permissions that work** (`rabbitmqctl set_permissions -p / <user> <configure> <write> <read>`; escape
+every regex character of the node id, e.g. a `.`):
+
+| | Regex | Why |
+|---|---|---|
+| configure | `^(finvault\.events\|finvault\.events\.dlx\|finvault\.events\.dlq\|nexusinfra\.node-agent\.N)$` | declaring the shared topology and its own queue |
+| write | `^(finvault\.events\|finvault\.events\.dlx\|finvault\.events\.dlq\|nexusinfra\.node-agent\.N)$` | publishing to `finvault.events`; binding a queue needs write on the queue (the DLQ, its own); a queue with a dead-letter exchange needs write on `finvault.events.dlx` |
+| read | `^(finvault\.events\|finvault\.events\.dlx\|nexusinfra\.node-agent\.N)$` | binding reads the exchange; consuming reads its own queue |
+
+(In the table `\|` is a plain `|` in the regex.) Topic permissions narrow the routing keys on `finvault.events`
+(`rabbitmqctl set_topic_permissions -p / <user> finvault.events <write> <read>`):
+
+| | Regex |
+|---|---|
+| write (publish) | `^(monitoring\.heartbeat\.node\.N\|monitoring\.stats\.node\.N\|infra\.server\.(started\|stopped\|crashed\|image-updated\|update-failed\|health)\|infra\.node\.inventory)$` |
+| read (binding keys) | `^infra\.server\.(start\|stop\|kill\|restart\|update)$` |
+
+What that buys, and what not:
+
+- **Revocable per node.** `rabbitmqctl delete_user` ends that node's access and closes its connections; the others
+  keep theirs.
+- **Narrowed per node:** a node can no longer read the orchestrator's, the control room's or another agent's queue,
+  publish billing or payment events, or publish heartbeats as another node.
+- **Not narrowed:** it still reads every node's commands (#604), may publish lifecycle reports about servers on
+  other nodes (the orchestrator matches them by deployment id), and — because declaring needs configure —
+  could delete the shared exchanges and the dead-letter queue (#603).
+- Verify a new permission set in a lab before rolling it out: an agent that is refused a declaration loses its
+  channel and retries every 1–30 s, which shows up as a node that never turns healthy.
 
 ### Agent links (#416)
 
