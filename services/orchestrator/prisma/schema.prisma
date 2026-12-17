@@ -155,6 +155,9 @@ model Node {
   // The digest of this node's agent link token — never the token. Null until an
   // administrator mints one.
   linkTokenHash  String?
+  // This node's own agent token (#582), sealed with SECRETS_KEY — the orchestrator
+  // sends it, so it is kept openable, never as a digest. Null: the shared token.
+  agentTokenSealed String?
   // The built-in reverse proxy: this node's role in it ("off", "entry": takes
   // the cluster's web traffic, "internal": only serves its own servers to the
   // entry nodes), the LAN address other proxies reach it on, and what counts

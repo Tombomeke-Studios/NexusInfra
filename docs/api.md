@@ -1345,6 +1345,24 @@ A call that has to reach an outbound node's agent while it has no link answers `
 `{ "error": "node has no agent link" }` — including `GET /nodes/:id/disk`, which therefore answers only
 when the node can really be controlled.
 
+### `POST /nodes/:id/agent-token`  *(platform administrators · API token scope `write`)*
+
+Mint a token of the node's own for the orchestrator's calls to its agent (#582,
+[security.md](security.md#an-agent-token-per-node-582)). `201` with `{ "token": "nxa_…" }` — shown **once**,
+`cache-control: no-store`. It is stored sealed with `SECRETS_KEY` (the orchestrator sends it, so it cannot be a
+digest). From this answer on, every call to that node carries this token and **never** the shared
+`INTERNAL_API_TOKEN`: give the agent the token as `AGENT_TOKEN` and restart it straight away — until then the
+node's agent refuses the orchestrator (`401`). Calling it again rotates, with the same short gap. Deleting the
+node forgets the token. `404` for an unknown node; `503` without a usable `SECRETS_KEY`.
+
+### `DELETE /nodes/:id/agent-token`  *(platform administrators · API token scope `write`)*
+
+Forget the node's own token (#582): calls to it carry the shared token again, which its agent accepts only once
+`AGENT_TOKEN` is removed there. `204`; `404` for an unknown node.
+
+`GET /nodes` (and the node write routes) answer `agentToken: true|false` per node to callers with
+`nodes.network` — whether the node has a token of its own, never the token.
+
 ### Installing a node through NexusFleet  *(platform administrators · signed in, not with an API token)*
 
 Only when `FLEET_RUNNER_URL` is set (#522; `GET /config` then lists the feature `fleet-install`); otherwise

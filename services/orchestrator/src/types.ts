@@ -928,6 +928,13 @@ export interface Repository {
    */
   setNodeLinkTokenHash(id: string, hash: string): Promise<void>;
   getNodeLinkTokenHash(id: string): Promise<string | null>;
+  /**
+   * A node's own agent token, sealed with SECRETS_KEY (#582) — never the token,
+   * and never part of `NodeRecord`. `null` clears it. Deleting the node deletes it.
+   */
+  setNodeAgentToken(id: string, sealed: string | null): Promise<void>;
+  /** Every node that holds an agent token, with the sealed value. */
+  listNodeAgentTokens(): Promise<{ id: string; sealed: string }[]>;
 
   // Resource history — per-minute samples. Adding a row that exists replaces it.
   addNodeSamples(rows: NodeSampleRecord[]): Promise<void>;

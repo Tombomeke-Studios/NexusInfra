@@ -674,6 +674,7 @@ export class InMemoryRepository implements Repository {
     for (const [key, a] of this.portAllocations) if (a.nodeId === id) this.portAllocations.delete(key);
     this.nodes.delete(id);
     this.linkTokenHashes.delete(id);
+    this.agentTokensSealed.delete(id);
   }
 
   private linkTokenHashes = new Map<string, string>();
@@ -684,6 +685,17 @@ export class InMemoryRepository implements Repository {
 
   async getNodeLinkTokenHash(id: string): Promise<string | null> {
     return this.linkTokenHashes.get(id) ?? null;
+  }
+
+  private agentTokensSealed = new Map<string, string>();
+
+  async setNodeAgentToken(id: string, sealed: string | null): Promise<void> {
+    if (sealed === null) this.agentTokensSealed.delete(id);
+    else if (this.nodes.has(id)) this.agentTokensSealed.set(id, sealed);
+  }
+
+  async listNodeAgentTokens(): Promise<{ id: string; sealed: string }[]> {
+    return [...this.agentTokensSealed].map(([id, sealed]) => ({ id, sealed }));
   }
 
   async createServerConfig(input: CreateServerConfigInput): Promise<ServerConfigRecord> {
