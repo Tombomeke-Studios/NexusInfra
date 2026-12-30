@@ -39,7 +39,7 @@ const MEMBER_FIELDS = [
  * token), and its part in the reverse proxy with the address the
  * other proxies use.
  */
-const NETWORK_FIELDS = ['ipAddress', 'agentUrl', 'connection', 'linked', 'agentToken', 'proxyRole', 'proxyAddress', 'proxyLanRanges'] as const;
+const NETWORK_FIELDS = ['ipAddress', 'agentUrl', 'connection', 'linked', 'agentToken', 'agentCa', 'proxyRole', 'proxyAddress', 'proxyLanRanges'] as const;
 
 function pick(node: Record<string, unknown>, fields: readonly string[], into: Record<string, unknown> = {}): Record<string, unknown> {
   for (const field of fields) if (field in node) into[field] = node[field];

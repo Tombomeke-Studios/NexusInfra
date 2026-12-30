@@ -651,6 +651,23 @@ What that buys, and what not:
 - Verify a new permission set in a lab before rolling it out: an agent that is refused a declaration loses its
   channel and retries every 1–30 s, which shows up as a node that never turns healthy.
 
+### A CA per node (#608)
+
+An agent behind TLS usually has a certificate of a private CA: NexusFleet makes one. The orchestrator could only trust
+that through `NODE_EXTRA_CA_CERTS`: a file on the server, a restart, and from then on that CA counted for **every**
+address the orchestrator calls.
+
+A node can now carry the CA of its own agent (`PUT /nodes/:id/agent-ca`, `nodes.manage`):
+
+- Calls to that node (`agentFetch` and the terminal) accept a certificate of that CA **and of no other**, public CAs
+  included. The address in the certificate is checked as always.
+- No other call changes: the CA is worth nothing for another node or for any other address.
+- A CA certificate is public, so it is stored as it is. A body with a private key in it is refused.
+- An expired CA is not loaded at start; calls to that node then fail until a new one is sent.
+- A `http://` agent URL stays plain: the CA only says which certificate to believe.
+
+`NODE_EXTRA_CA_CERTS` keeps working for nodes without a CA of their own.
+
 ### Agent links (#416)
 
 A node behind NAT cannot be called, so its agent dials the control plane over one WebSocket and the

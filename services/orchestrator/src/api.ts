@@ -47,6 +47,7 @@ import { createGroupRouter, createGroupScheduleAction, mayOnGroup, type GroupNet
 import { createGroupRunner } from './groupRun.js';
 import { parseServiceName, parseStartAfter, startAfterProblem } from './groups.js';
 import { ServiceNameTakenError, type StartAfterEntry } from './types.js';
+import { agentCas as processAgentCas, AgentCaError, currentAgentCa, fetchWithCa, parseAgentCa, type AgentCas } from './agentCa.js';
 import { agentTokenAad, agentTokens as processAgentTokens, currentAgentToken, mintAgentToken, type AgentTokens } from './agentToken.js';
 
 const SCHEDULE_ACTIONS = ['restart', 'backup', 'update'];
@@ -81,6 +82,9 @@ export async function agentFetch(url: string, init: RequestInit = {}): Promise<g
   // and its internal token are the same, only the connection under them differs.
   const linkedNode = linkNodeOf(url);
   if (linkedNode !== null) return linkFetch(agentLinks, linkedNode, url, withToken);
+  // A node with a CA of its own (#608): only a certificate of that CA will do.
+  const ca = await currentAgentCa(url);
+  if (ca !== null) return fetchWithCa(processAgentCas, ca, url, withToken);
   return fetch(url, withToken);
 }
 
@@ -293,6 +297,8 @@ export interface ApiDeps {
   agentTokenBox?: SecretBox | null;
   /** The open agent tokens; the process's own registry by default. */
   agentTokens?: AgentTokens;
+  /** The CAs of the nodes' agents (#608); the process's own registry by default. */
+  agentCas?: AgentCas;
   /** Pulls a server's image with its login before a start (registryPull.ts); injected in tests. */
   ensureImage?: EnsureImage;
   /** The agents' group network routes (container groups); injected so tests reach no agent. */
@@ -534,6 +540,7 @@ export function createApiRouter(deps: ApiDeps): Router {
   const links = deps.links ?? agentLinks;
   const nodeAgentTokens = deps.agentTokens ?? processAgentTokens;
   const agentTokenBox = deps.agentTokenBox ?? null;
+  const nodeAgentCas = deps.agentCas ?? processAgentCas;
   const ensureImage = deps.ensureImage ?? createEnsureImage({ repo, box: deps.registryBox ?? null, fetch: agentFetch });
   const runMigration =
     deps.runMigration ??
@@ -1734,6 +1741,8 @@ export function createApiRouter(deps: ApiDeps): Router {
           ...(n.connection === 'outbound' ? { linked: links.isLinked(n.id) } : {}),
           // Whether the node has an agent token of its own (#582) — never the token.
           agentToken: nodeAgentTokens.has(n.id),
+          // The fingerprint of its agent's CA (#608), or null.
+          agentCa: nodeAgentCas.get(n.id)?.fingerprint ?? null,
           health: nodeHealth(n, now),
           capacity: {
             ...capacity,
@@ -1774,6 +1783,7 @@ export function createApiRouter(deps: ApiDeps): Router {
           ...node,
           ...(node.connection === 'outbound' ? { linked: links.isLinked(node.id) } : {}),
           agentToken: nodeAgentTokens.has(node.id),
+          agentCa: nodeAgentCas.get(node.id)?.fingerprint ?? null,
           health: nodeHealth(node, Date.now()),
         },
         nodeSightOf(principalOf(req))
@@ -1816,6 +1826,32 @@ export function createApiRouter(deps: ApiDeps): Router {
     if (!existing) return res.status(404).json({ error: 'node not found' });
     await repo.setNodeAgentToken(existing.id, null);
     nodeAgentTokens.delete(existing.id);
+    return res.status(204).end();
+  });
+
+  // The CA of a node's agent (#608): calls to this node accept certificates of
+  // that CA only. Answers the CA it replaces, so an installer can put it back.
+  router.put('/nodes/:id/agent-ca', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
+    const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'node not found' });
+    try {
+      const ca = parseAgentCa((req.body ?? {}).certificate);
+      const previous = nodeAgentCas.get(existing.id)?.pem ?? null;
+      await repo.setNodeAgentCa(existing.id, ca.pem);
+      nodeAgentCas.set(existing.id, ca);
+      return res.json({ agentCa: ca.fingerprint, previous });
+    } catch (err) {
+      if (err instanceof AgentCaError) return res.status(400).json({ error: err.message });
+      throw err;
+    }
+  });
+
+  // Back to the public CAs for this node (#608).
+  router.delete('/nodes/:id/agent-ca', requirePlatformPermission('nodes.manage'), async (req: Request, res: Response) => {
+    const existing = (await repo.listNodes()).find((n) => n.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'node not found' });
+    await repo.setNodeAgentCa(existing.id, null);
+    nodeAgentCas.delete(existing.id);
     return res.status(204).end();
   });
 
@@ -1904,6 +1940,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     await repo.deleteNode(req.params.id);
     // Its agent token goes with it (#582): a node registered again under this id starts without one.
     nodeAgentTokens.delete(req.params.id);
+    nodeAgentCas.delete(req.params.id);
     return res.status(204).end();
   });
 

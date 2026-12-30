@@ -7,7 +7,8 @@ import { getEdition, getVersion, type Edition } from 'shared';
 
 // `node-routing` (#604): commands and reports may carry the node id in their routing key, so a node's broker
 // user can be limited to its own.
-export const FEATURES = ['agent-link', 'node-routing'] as const;
+// `agent-ca` (#608): a node may carry the CA of its agent, so TLS to it needs no file here and no restart.
+export const FEATURES = ['agent-link', 'node-routing', 'agent-ca'] as const;
 
 /** Only with FLEET_RUNNER_URL set (#522): the New node form can install a machine through NexusFleet. */
 export const FLEET_INSTALL_FEATURE = 'fleet-install';

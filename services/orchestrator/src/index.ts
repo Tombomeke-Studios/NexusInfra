@@ -10,6 +10,7 @@ import { resolveAgentUrl } from './agentUrl.js';
 import { authorizeTerminal } from './terminalAuth.js';
 import { pipeSockets, toWsUrl, type DuplexSocket } from './wsProxy.js';
 import { agentLinks, authorizeLink, linkConnection, linkNodeOf } from './agentLink.js';
+import { agentCas, configureAgentCas, currentAgentCa, loadAgentCas } from './agentCa.js';
 import { agentTokens, configureAgentTokens, currentAgentToken, loadAgentTokens } from './agentToken.js';
 import { createBillingProxyRouter } from './billingProxy.js';
 import { createBillingPlansRouter } from './billingPlans.js';
@@ -161,6 +162,15 @@ try {
   if (opened.unreadable.length) console.warn(`[Orchestrator] The agent token of ${opened.unreadable.join(', ')} does not open with SECRETS_KEY; mint a new one (POST /nodes/:id/agent-token)`);
 } catch (err) {
   console.error('[Orchestrator] could not read the nodes\' agent tokens:', err instanceof Error ? err.message : err);
+}
+
+// The CAs of the nodes' agents (#608), kept in memory for agentFetch and the terminal.
+configureAgentCas(() => repo.listNodes(), NODE_AGENT_URL);
+try {
+  const { unusable } = loadAgentCas(agentCas, await repo.listNodeAgentCas());
+  if (unusable.length) console.warn(`[Orchestrator] The agent CA of ${unusable.join(', ')} is not usable (expired?); send a new one (PUT /nodes/:id/agent-ca)`);
+} catch (err) {
+  console.error('[Orchestrator] could not read the CAs of the nodes\' agents:', err instanceof Error ? err.message : err);
 }
 
 const users = createUserService({ repo });
@@ -441,8 +451,11 @@ server.on('upgrade', async (req, socket, head) => {
   const rows = url.searchParams.get('rows') ?? '24';
   // The node's own agent token when it has one (#582), else the shared token.
   let agentToken: string;
+  // The CA of the node's agent, when it has one (#608).
+  let ca: string[] | null;
   try {
     agentToken = await currentAgentToken(agentUrl);
+    ca = await currentAgentCa(agentUrl);
   } catch {
     return socket.destroy();
   }
@@ -457,6 +470,7 @@ server.on('upgrade', async (req, socket, head) => {
     if (createConnection === null) return clientWs.close(1011, 'node has no agent link');
     const upstream = new WebSocket(`${toWsUrl(agentUrl)}/terminal/${containerId}?cols=${cols}&rows=${rows}`, {
       headers: { [INTERNAL_TOKEN_HEADER]: agentToken },
+      ...(ca !== null ? { ca } : {}),
       ...(createConnection ? { createConnection: createConnection as unknown as typeof import('net').createConnection } : {}),
     });
     upstream.on('open', () => pipeSockets(toDuplex(clientWs), toDuplex(upstream)));

@@ -935,6 +935,10 @@ export interface Repository {
   setNodeAgentToken(id: string, sealed: string | null): Promise<void>;
   /** Every node that holds an agent token, with the sealed value. */
   listNodeAgentTokens(): Promise<{ id: string; sealed: string }[]>;
+  /** The CA of a node's agent (#608), in PEM; `null` clears it. Deleting the node deletes it. */
+  setNodeAgentCa(id: string, pem: string | null): Promise<void>;
+  /** Every node that has a CA of its own. */
+  listNodeAgentCas(): Promise<{ id: string; pem: string }[]>;
 
   // Resource history — per-minute samples. Adding a row that exists replaces it.
   addNodeSamples(rows: NodeSampleRecord[]): Promise<void>;
