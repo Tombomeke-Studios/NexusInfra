@@ -8,6 +8,9 @@ const EXCHANGE = 'finvault.events';
 const DLX = 'finvault.events.dlx';
 const DLQ = 'finvault.events.dlq';
 
+/** AMQP's reply code when the broker user lacks a permission. */
+const ACCESS_REFUSED = 403;
+
 const RABBITMQ_URL = process.env.RABBITMQ_URL;
 const RABBITMQ_URL_WITH_DEFAULT = RABBITMQ_URL || 'amqp://guest:guest@rabbitmq:5672';
 
@@ -155,16 +158,46 @@ export function createBroker(deps: BrokerDeps) {
     scheduleReconnect();
   }
 
-  async function openOnce(): Promise<{ connection: any; channel: any }> {
-    const conn = await deps.connect(deps.url!);
+  /**
+   * A channel on which the shared exchanges are known to exist.
+   *
+   * Every service declares them, so whichever starts first makes them. Declaring
+   * needs the configure permission, and that permission also allows deleting them
+   * (#603) — so a node agent may run with a broker user that has none. The broker
+   * then refuses with 403 and closes the channel; on a new one the exchanges are
+   * only looked up, which needs no permission. Missing ones are still an error:
+   * this process cannot make them, and the reconnect tries again.
+   */
+  async function topologyChannel(conn: any): Promise<any> {
+    const ch = await conn.createChannel();
+    // The refusal arrives as an 'error' event too; unheard, it would end the process.
+    const ignore = () => undefined;
+    ch.on?.('error', ignore);
     try {
-      const ch = await conn.createChannel();
       // Dead-letter exchange + queue (shared with FinVault)
       await ch.assertExchange(DLX, 'fanout', { durable: true });
       await ch.assertQueue(DLQ, { durable: true });
       await ch.bindQueue(DLQ, DLX, '');
       // Primary topic exchange (shared with FinVault)
       await ch.assertExchange(EXCHANGE, 'topic', { durable: true });
+      ch.off?.('error', ignore);
+      return ch;
+    } catch (err: any) {
+      if (err?.code !== ACCESS_REFUSED) throw err;
+    }
+    const plain = await conn.createChannel();
+    plain.on?.('error', ignore);
+    await plain.checkExchange(DLX);
+    await plain.checkExchange(EXCHANGE);
+    plain.off?.('error', ignore);
+    log('[RabbitMQ] This broker user may not declare the shared exchanges; they exist, so it goes on without.');
+    return plain;
+  }
+
+  async function openOnce(): Promise<{ connection: any; channel: any }> {
+    const conn = await deps.connect(deps.url!);
+    try {
+      const ch = await topologyChannel(conn);
       ready = new Set();
       for (const c of consumers) await setUpConsumer(ch, c);
 

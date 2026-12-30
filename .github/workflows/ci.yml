@@ -97,10 +97,16 @@ jobs:
               || { echo "::error::$svc: prisma/postgres/migrations do not produce prisma/postgres/schema.prisma — add a PostgreSQL migration"; exit 1; }
           done
 
+      # A broker user with only one node's permissions (#603, #604): what the broker
+      # refuses is the point, and only a real broker refuses anything.
+      - name: Broker user of one node
+        run: ./scripts/ci-node-broker-user.sh "docker exec ${{ job.services.rabbitmq.id }} rabbitmqctl"
+
       - name: Integration tests
         run: npm run test:integration
         env:
           RABBITMQ_URL: amqp://guest:guest@localhost:5672
+          RABBITMQ_NODE_URL: amqp://node-perm:node-perm-pass@localhost:5672
           # Fail rather than skip if the broker or the database is missing.
           REQUIRE_BROKER: '1'
           TEST_POSTGRES_URL: postgresql://nexus:nexus@localhost:5432/nexus
