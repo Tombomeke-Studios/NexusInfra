@@ -113,3 +113,59 @@ describe.skipIf(!URL)('RabbitMQ (#242)', () => {
     expect(found).toBe(true);
   });
 });
+
+// A broker user with the permissions of one node (scripts/ci-node-broker-user.sh).
+const NODE_URL = process.env.RABBITMQ_NODE_URL;
+if (process.env.REQUIRE_BROKER && !NODE_URL) throw new Error('REQUIRE_BROKER is set but RABBITMQ_NODE_URL is not');
+
+describe.skipIf(!URL || !NODE_URL)('a broker user with one node\'s permissions (#603)', () => {
+  const node = 'node-perm';
+  const queue = `nexusinfra.node-commands.${node}`;
+  let shared: typeof import('./index.js');
+  let admin: amqp.Connection;
+  let raw: amqp.Connection;
+
+  beforeAll(async () => {
+    shared = await import('./index.js');
+    await shared.connectRabbitMQ(1, 0); // the shared exchanges, made by a service that may
+    admin = await amqp.connect(URL!);
+    raw = await amqp.connect(NODE_URL!);
+  });
+
+  afterAll(async () => {
+    const ch = await admin?.createChannel();
+    await ch?.deleteQueue(queue).catch(() => undefined);
+    await admin?.close().catch(() => undefined);
+    await raw?.close().catch(() => undefined);
+  });
+
+  /** The broker's answer to one call by the node's user: 'ok', or its refusal code. */
+  async function attempt(call: (ch: amqp.Channel) => Promise<unknown>): Promise<'ok' | number> {
+    const ch = await raw.createChannel();
+    ch.on('error', () => undefined);
+    try {
+      await call(ch);
+      await ch.close();
+      return 'ok';
+    } catch (err) {
+      return (err as { code: number }).code;
+    }
+  }
+
+  it('connects, consumes its own queue and publishes, without declaring the shared exchanges', async () => {
+    const got: string[] = [];
+    const broker = shared.createBroker({ url: NODE_URL, connect: (url) => amqp.connect(url), log: () => undefined, warn: () => undefined });
+    await broker.consume(queue, [`infra.server.stop.${node}`], async (envelope) => void got.push(envelope.event.type));
+    expect(broker.state().connected).toBe(true);
+
+    await shared.publishRabbitEvent(`infra.server.stop.${node}`, shared.buildEnvelope('it', { type: 'server.stop', payload: { deploymentId: 'd', nodeId: node, containerId: 'c' } }));
+    for (let i = 0; i < 100 && got.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(got).toEqual(['server.stop']);
+  });
+
+  it('cannot delete or redeclare what everyone shares', async () => {
+    expect(await attempt((ch) => ch.deleteExchange('finvault.events'))).toBe(403);
+    expect(await attempt((ch) => ch.deleteExchange('finvault.events.dlx'))).toBe(403);
+    expect(await attempt((ch) => ch.deleteQueue('finvault.events.dlq'))).toBe(403);
+  });
+});

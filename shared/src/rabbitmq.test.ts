@@ -169,6 +169,52 @@ describe('reconnecting to the broker (#448)', () => {
   });
 });
 
+describe('a broker user that may not declare the shared exchanges (#603)', () => {
+  /** A connection whose first channel is refused, as RabbitMQ does: the call rejects and the channel is gone. */
+  function refusing(code: number, exists = true) {
+    const channels: ReturnType<typeof fakeConnection>['channel'][] = [];
+    const checked: string[] = [];
+    const connection = Object.assign(new EventEmitter(), {
+      createChannel: async () => {
+        const { channel } = fakeConnection();
+        const refuse = Object.assign(new Error('ACCESS_REFUSED'), { code });
+        const first = channels.length === 0;
+        Object.assign(channel, {
+          assertExchange: async () => {
+            if (!first) return;
+            channel.emit('error', refuse);
+            throw refuse;
+          },
+          checkExchange: async (name: string) => {
+            if (!exists) throw Object.assign(new Error('NOT_FOUND'), { code: 404 });
+            checked.push(name);
+          },
+        });
+        channels.push(channel);
+        return channel;
+      },
+      close: async () => undefined,
+    });
+    const broker = createBroker({ url: 'amqp://broker', connect: async () => connection, setTimer: () => undefined, log: () => undefined, warn: () => undefined });
+    return { broker, channels, checked };
+  }
+
+  it('looks the exchanges up instead and works on a new channel', async () => {
+    const { broker, channels, checked } = refusing(403);
+    await broker.connect(1, 0);
+    expect(checked).toEqual(['finvault.events.dlx', 'finvault.events']);
+    expect(broker.currentChannel()).toBe(channels[1]);
+  });
+
+  it('still fails when they do not exist', async () => {
+    await expect(refusing(403, false).broker.connect(1, 0)).rejects.toThrow('NOT_FOUND');
+  });
+
+  it('still fails on any other refusal', async () => {
+    await expect(refusing(406).broker.connect(1, 0)).rejects.toThrow('ACCESS_REFUSED');
+  });
+});
+
 describe('publish options (disk writes)', () => {
   // Persistent heartbeats were ~110 MB/hour of broker disk writes for messages
   // that are worthless a few seconds later.

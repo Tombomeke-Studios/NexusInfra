@@ -602,7 +602,7 @@ an external broker. Every user is created on vhost `/`.
 
 | Action | Resource |
 |---|---|
-| Declares (at every connect) | exchanges `finvault.events` (topic) and `finvault.events.dlx` (fanout), queue `finvault.events.dlq`, bound to the DLX |
+| Declares (at every connect); refused, it only looks the two exchanges up (#603) | exchanges `finvault.events` (topic) and `finvault.events.dlx` (fanout), queue `finvault.events.dlq`, bound to the DLX |
 | Declares and consumes | its own queue `nexusinfra.node-agent.N` (durable, dead-letters to `finvault.events.dlx`), bound to `finvault.events` with `infra.server.start`, `infra.server.stop`, `infra.server.kill`, `infra.server.restart`, `infra.server.update` |
 | Publishes to `finvault.events` | `monitoring.heartbeat.node.N`, `monitoring.stats.node.N`, `infra.server.started`, `infra.server.stopped`, `infra.server.crashed`, `infra.server.image-updated`, `infra.server.update-failed`, `infra.server.health`, `infra.node.inventory` |
 
@@ -614,9 +614,12 @@ every regex character of the node id, e.g. a `.`):
 
 | | Regex | Why |
 |---|---|---|
-| configure | `^(finvault\.events\|finvault\.events\.dlx\|finvault\.events\.dlq\|nexusinfra\.node-agent\.N)$` | declaring the shared topology and its own queue |
-| write | `^(finvault\.events\|finvault\.events\.dlx\|finvault\.events\.dlq\|nexusinfra\.node-agent\.N)$` | publishing to `finvault.events`; binding a queue needs write on the queue (the DLQ, its own); a queue with a dead-letter exchange needs write on `finvault.events.dlx` |
-| read | `^(finvault\.events\|finvault\.events\.dlx\|nexusinfra\.node-agent\.N)$` | binding reads the exchange; consuming reads its own queue |
+| configure | `^nexusinfra\.node-agent\.N$` | declaring its own queue, and nothing shared: whoever may declare an exchange may delete it |
+| write | `^(finvault\.events\|finvault\.events\.dlx\|nexusinfra\.node-agent\.N)$` | publishing to `finvault.events`; binding a queue needs write on the queue; a queue with a dead-letter exchange needs write on `finvault.events.dlx` |
+| read | `^(finvault\.events\|nexusinfra\.node-agent\.N)$` | binding reads the exchange; consuming reads its own queue |
+
+An agent from before #603 needs the shared names (`finvault\.events`, `finvault\.events\.dlx`, `finvault\.events\.dlq`) in
+configure and write, and `finvault\.events\.dlx` in read: refused a declaration, it never connects.
 
 (In the table `\|` is a plain `|` in the regex.) Topic permissions narrow the routing keys on `finvault.events`
 (`rabbitmqctl set_topic_permissions -p / <user> finvault.events <write> <read>`):
@@ -631,10 +634,10 @@ What that buys, and what not:
 - **Revocable per node.** `rabbitmqctl delete_user` ends that node's access and closes its connections; the others
   keep theirs.
 - **Narrowed per node:** a node can no longer read the orchestrator's, the control room's or another agent's queue,
-  publish billing or payment events, or publish heartbeats as another node.
-- **Not narrowed:** it still reads every node's commands (#604), may publish lifecycle reports about servers on
-  other nodes (the orchestrator matches them by deployment id), and — because declaring needs configure —
-  could delete the shared exchanges and the dead-letter queue (#603).
+  publish billing or payment events, publish heartbeats as another node, or delete the shared exchanges and the
+  dead-letter queue, which would take the whole bus down (#603).
+- **Not narrowed:** it still reads every node's commands (#604), and may publish lifecycle reports about servers on
+  other nodes (the orchestrator matches them by deployment id).
 - Verify a new permission set in a lab before rolling it out: an agent that is refused a declaration loses its
   channel and retries every 1–30 s, which shows up as a node that never turns healthy.
 

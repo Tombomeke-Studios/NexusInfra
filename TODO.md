@@ -431,7 +431,7 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 - [x] Let an administrator give the orchestrator an extra CA for agent URLs: `NODE_EXTRA_CA_CERTS` + a read-only `certs/` folder in the compose files (#581)
 - [x] Give each node its own agent token instead of the shared `INTERNAL_API_TOKEN` (#582) — `orchestrator/src/agentToken.ts`, `POST`/`DELETE /nodes/:id/agent-token`, agent `AGENT_TOKEN`
 - [x] Document the broker facts a per-node RabbitMQ user relies on (#583) — `docs/security.md`
-- [ ] Let an agent run with a broker user that cannot configure the shared exchanges (#603)
+- [x] Let an agent run with a broker user that cannot configure the shared exchanges (#603)
 - [ ] Route server commands to the node they are for (#604)
 
 ### Final Work — the MVP for the March showcase
