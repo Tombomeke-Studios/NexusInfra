@@ -1,4 +1,5 @@
 export * from './events.js';
+export * from './nodeRouting.js';
 export * from './rabbitmq.js';
 export * from './heartbeat.js';
 export * from './edition.js';

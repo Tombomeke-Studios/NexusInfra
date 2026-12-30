@@ -215,6 +215,25 @@ describe('a broker user that may not declare the shared exchanges (#603)', () =>
   });
 });
 
+describe('an optional consumer (#604)', () => {
+  it('tells the consumer which key a message came under', async () => {
+    const h = harness();
+    const keys: string[] = [];
+    await h.broker.consume('q', ['t'], async (_envelope, key) => void keys.push(key));
+    await h.opened[0].consumers[0].onMessage({ content: Buffer.from(JSON.stringify(envelope())), fields: { routingKey: 'infra.server.stopped.web-1' } });
+    expect(keys).toEqual(['infra.server.stopped.web-1']);
+  });
+
+  it('is set up again after a reconnect, as every other', async () => {
+    const h = harness();
+    await h.broker.consume('q', ['t'], async () => undefined);
+    await h.broker.consume('old', ['t'], async () => undefined, { optional: true });
+    h.opened[0].connection.emit('close');
+    await h.runTimers();
+    expect(h.opened[1].consumers.map((c) => c.queue)).toEqual(['q', 'old']);
+  });
+});
+
 describe('publish options (disk writes)', () => {
   // Persistent heartbeats were ~110 MB/hour of broker disk writes for messages
   // that are worthless a few seconds later.

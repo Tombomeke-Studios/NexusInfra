@@ -99,7 +99,8 @@ Contains no sensitive data.
 ```
 
 `features` lists what this control plane supports beyond the basics, so a client can ask instead of
-guessing from a version: `agent-link` means nodes behind NAT may connect outbound (#416,
+guessing from a version: `node-routing` means commands and reports may carry the node id in their routing key (#604);
+`agent-link` means nodes behind NAT may connect outbound (#416,
 [agent-link.md](agent-link.md)).
 
 `edition` ∈ `community | hosted`, resolved from the service's `NEXUS_EDITION` (default `community`).

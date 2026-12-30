@@ -1,4 +1,4 @@
-import { buildEnvelope, type EventEnvelope, type NodeResources } from './events.js';
+import { buildEnvelope, type EventEnvelope, type NodeResources, type NodeRouting } from './events.js';
 import { publishRabbitEvent } from './rabbitmq.js';
 
 export type PublishFn = (routingKey: string, envelope: EventEnvelope) => Promise<boolean>;
@@ -47,6 +47,8 @@ export interface NodeHeartbeatOptions {
    * a node behind NAT, so an address would only be a wrong one.
    */
   outbound?: boolean;
+  /** Which messages carry the node id in their routing key (#604); every pulse says so. */
+  routing?: NodeRouting;
 }
 
 /**
@@ -76,7 +78,7 @@ export function startNodeHeartbeat(
     const resources = withResources ? await collectResources() : undefined;
     const envelope = buildEnvelope(`node-agent:${nodeId}`, {
       type: 'heartbeat.node',
-      payload: { nodeId, status: 'healthy', timestamp: new Date().toISOString(), agentUrl, ...(connection ? { connection } : {}), resources },
+      payload: { nodeId, status: 'healthy', timestamp: new Date().toISOString(), agentUrl, ...(connection ? { connection } : {}), ...(options.routing ? { routing: options.routing } : {}), resources },
     });
     await publish(routingKey, envelope);
   };

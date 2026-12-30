@@ -1,6 +1,6 @@
 import express from 'express';
 import { readDlq, type QueueProbe } from './dlq.js';
-import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, startHeartbeat, readPayload, currentRabbitChannel, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
+import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, startHeartbeat, readPayload, senderOf, currentRabbitChannel, type EventEnvelope, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler } from 'shared';
 import { DEGRADED_MS, Monitor, OFFLINE_MS } from './monitor.js';
 
 // ── Control Room ──────────────────────────────────────────────────────────────
@@ -83,12 +83,13 @@ async function start() {
     await consumeRabbitQueue(
       'nexusinfra.control-room',
       ['monitoring.heartbeat.#'],
-      async (envelope: EventEnvelope) => {
+      async (envelope: EventEnvelope, routingKey: string) => {
         // Payload may be encrypted; readPayload transparently decrypts when a key is set.
         let source = envelope.source;
         try {
           const payload = readPayload(envelope.event) as { name?: string; nodeId?: string };
-          source = payload.name || payload.nodeId || envelope.source;
+          // A node's pulse is that node's, whatever it says inside (#604).
+          source = senderOf(routingKey) || payload.name || payload.nodeId || envelope.source;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           console.warn(`[Control Room] Could not read heartbeat payload from ${envelope.source}: ${message}`);

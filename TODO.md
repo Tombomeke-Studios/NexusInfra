@@ -432,7 +432,7 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 - [x] Give each node its own agent token instead of the shared `INTERNAL_API_TOKEN` (#582) — `orchestrator/src/agentToken.ts`, `POST`/`DELETE /nodes/:id/agent-token`, agent `AGENT_TOKEN`
 - [x] Document the broker facts a per-node RabbitMQ user relies on (#583) — `docs/security.md`
 - [x] Let an agent run with a broker user that cannot configure the shared exchanges (#603)
-- [ ] Route server commands to the node they are for (#604)
+- [x] Route server commands to the node they are for, and believe a node's reports only about its own servers (#604)
 
 ### Final Work — the MVP for the March showcase
 

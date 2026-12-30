@@ -1,4 +1,4 @@
-import type { NodeGpu } from 'shared';
+import type { NodeGpu, NodeRouting } from 'shared';
 import type { NodeRecord, Repository } from './types.js';
 
 // What every node heartbeat says, kept in memory instead of written per beat.
@@ -41,6 +41,8 @@ export interface HeartbeatFields {
    * after a restart before the next beat arrives.
    */
   gpus?: NodeGpu[];
+  /** Which messages carry the node id in their key (#604); an older agent says nothing. In memory only. */
+  routing?: NodeRouting;
 }
 
 const RESOURCE_KEYS = ['cpuPercent', 'cpuCores', 'ramUsedMb', 'ramTotalMb', 'diskUsedGb', 'diskTotalGb'] as const;
@@ -78,12 +80,20 @@ export class LiveNodes {
   private live = new Map<string, Partial<LiveFields> & { lastHeartbeat: string }>();
   private persisted = new Map<string, Persisted>();
   private gpus = new Map<string, NodeGpu[]>();
+  private routing = new Map<string, NodeRouting>();
+
+  /** What the node's last beat said about its keys, or undefined when none arrived since this process started. */
+  routingOf(id: string): NodeRouting | undefined {
+    return this.routing.get(id);
+  }
 
   /** Take in one beat; returns the node's live fields after it, for writing. */
   record(id: string, beat: HeartbeatFields): Partial<LiveFields> & { lastHeartbeat: string } {
     const next = { ...this.live.get(id), lastHeartbeat: beat.lastHeartbeat };
     for (const key of RESOURCE_KEYS) if (beat[key] !== undefined) next[key] = beat[key];
     this.live.set(id, next);
+    // Every beat replaces it: an agent that was rolled back no longer listens on its own key.
+    this.routing.set(id, beat.routing ?? { commands: false, reports: false });
     if (beat.gpus?.length) this.gpus.set(id, beat.gpus);
     else if (beat.gpus) this.gpus.delete(id);
     return next;
@@ -110,6 +120,7 @@ export class LiveNodes {
     this.live.delete(id);
     this.persisted.delete(id);
     this.gpus.delete(id);
+    this.routing.delete(id);
   }
 
   /** `node` with the live heartbeat laid over it; the newer heartbeat time wins. GPUs exist only here. */

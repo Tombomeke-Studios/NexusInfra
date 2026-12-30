@@ -20,7 +20,7 @@ export type NexusInfraEvent =
   // an agent link (#416) and has no address to advertise; absent means direct.
   | {
       type: 'heartbeat.node';
-      payload: { nodeId: string; status: 'healthy'; timestamp: string; agentUrl?: string; connection?: 'outbound'; resources?: NodeResources };
+      payload: { nodeId: string; status: 'healthy'; timestamp: string; agentUrl?: string; connection?: 'outbound'; routing?: NodeRouting; resources?: NodeResources };
     }
   // One minute of every running server's resource use on a node, averaged by the
   // agent (resource history). Published once a minute on
@@ -80,6 +80,16 @@ export type NexusInfraEvent =
   // NexusInfra → FinVault: a monthly invoice record for a closed billing cycle.
   // `customerEmail` is how FinVault finds whose statement it is (#375).
   | { type: 'invoice.generate'; payload: { reference: string; userId: string; periodStart: string; periodEnd: string; amount: number; currency: string; customerEmail?: string } };
+
+/**
+ * Which of a node's messages carry its id in the routing key (#604): `commands` —
+ * its agent listens for `infra.server.start.<nodeId>`; `reports` — it publishes
+ * `infra.server.started.<nodeId>`. An agent from before this says nothing.
+ */
+export interface NodeRouting {
+  commands: boolean;
+  reports: boolean;
+}
 
 /** What an agent needs to start a server's container (see orchestrator startCommand.ts). */
 export interface ServerStartPayload {

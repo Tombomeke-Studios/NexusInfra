@@ -9,6 +9,9 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaRepository } from './db.js';
 import { createLifecycle } from './lifecycle.js';
 import { startCommandFor } from './startCommand.js';
+import { LiveNodes } from './liveNodes.js';
+import { believable, commandKeyFor } from './nodeRouting.js';
+import type { EventEnvelope } from 'shared';
 import { createAgent } from '../../node-agent/src/agent.js';
 import type { ContainerRuntime } from '../../node-agent/src/runtime.js';
 
@@ -32,6 +35,8 @@ describe.skipIf(!URL)('the deployment loop over RabbitMQ and Prisma (#242)', () 
   const nodeId = `node-it-${randomUUID().slice(0, 8)}`;
   const containers = new Map<string, { running: boolean; exitCode: number }>();
   let agent: ReturnType<typeof createAgent>;
+  const live = new LiveNodes();
+  const command = async (key: string, envelope: EventEnvelope) => shared.publishRabbitEvent(await commandKeyFor(key, envelope, live), envelope);
 
   const fakeRuntime = {
     async start() {
@@ -67,10 +72,14 @@ describe.skipIf(!URL)('the deployment loop over RabbitMQ and Prisma (#242)', () 
     client = new PrismaClient({ datasources: { db: { url } } });
     repo = new PrismaRepository(client);
 
-    agent = createAgent({ nodeId, runtime: fakeRuntime, publish: shared.publishRabbitEvent, settleMs: 0 });
-    await shared.consumeRabbitQueue(`nexusinfra.test.agent.${nodeId}`, ['infra.server.start', 'infra.server.stop'], (e) => agent.handleCommand(e));
+    agent = createAgent({ nodeId, runtime: fakeRuntime, publish: (key, e) => shared.publishRabbitEvent(shared.nodeKey(key, nodeId), e), settleMs: 0 });
+    await shared.consumeRabbitQueue(`nexusinfra.test.agent.${nodeId}`, [shared.nodeKey('infra.server.start', nodeId), shared.nodeKey('infra.server.stop', nodeId)], (e) => agent.handleCommand(e));
+    // Every hop under the node's own keys (#604), as an agent with a broker user of its own does it.
+    live.record(nodeId, { lastHeartbeat: new Date().toISOString(), routing: { commands: true, reports: true } });
     const lifecycle = createLifecycle(repo);
-    await shared.consumeRabbitQueue(`nexusinfra.test.orchestrator.${nodeId}`, ['infra.server.started', 'infra.server.stopped', 'infra.server.crashed'], (e) => lifecycle.handleReport(e));
+    await shared.consumeRabbitQueue(`nexusinfra.test.orchestrator.${nodeId}`, ['infra.server.started.#', 'infra.server.stopped.#', 'infra.server.crashed.#'], async (e, key) => {
+      if (await believable(e, key, { repo, live })) await lifecycle.handleReport(e);
+    });
   });
 
   afterAll(async () => {
@@ -84,7 +93,7 @@ describe.skipIf(!URL)('the deployment loop over RabbitMQ and Prisma (#242)', () 
     const { id } = await repo.createDeployment(config.id, nodeId);
 
     // Start: orchestrator → broker → agent → broker → orchestrator.
-    await shared.publishRabbitEvent('infra.server.start', shared.buildEnvelope('orchestrator', { type: 'server.start', payload: startCommandFor(config, id, nodeId) }));
+    await command('infra.server.start', shared.buildEnvelope('orchestrator', { type: 'server.start', payload: startCommandFor(config, id, nodeId) }));
     const running = await until(() => repo.getDeployment(id), (d) => d?.status === 'running', 'running');
     expect(running?.containerId).toMatch(/^c-/);
 
@@ -95,9 +104,9 @@ describe.skipIf(!URL)('the deployment loop over RabbitMQ and Prisma (#242)', () 
     expect(crashed?.events.at(-1)?.message).toBe('exited with code 137');
 
     // Start again, then stop: the id is forgotten on stop (#321).
-    await shared.publishRabbitEvent('infra.server.start', shared.buildEnvelope('orchestrator', { type: 'server.start', payload: startCommandFor(config, id, nodeId) }));
+    await command('infra.server.start', shared.buildEnvelope('orchestrator', { type: 'server.start', payload: startCommandFor(config, id, nodeId) }));
     const again = await until(() => repo.getDeployment(id), (d) => d?.status === 'running', 'running again');
-    await shared.publishRabbitEvent('infra.server.stop', shared.buildEnvelope('orchestrator', { type: 'server.stop', payload: { deploymentId: id, nodeId, containerId: again!.containerId! } }));
+    await command('infra.server.stop', shared.buildEnvelope('orchestrator', { type: 'server.stop', payload: { deploymentId: id, nodeId, containerId: again!.containerId! } }));
     const stopped = await until(() => repo.getDeployment(id), (d) => d?.status === 'stopped', 'stopped');
     expect(stopped?.containerId).toBeNull();
   });

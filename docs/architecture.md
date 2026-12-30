@@ -69,7 +69,7 @@ above is for.
 |---|---|---|
 | `monitoring.heartbeat.service.{name}` | every service (1s) | control-room |
 | `monitoring.heartbeat.node.{id}` | node-agent (1s pulse, resources every 5s) | control-room |
-| `infra.server.start` / `infra.server.stop` / `infra.server.kill` / `infra.server.restart` / `infra.server.update` (#239) | orchestrator | node-agent |
+| `infra.server.start` / `infra.server.stop` / `infra.server.kill` / `infra.server.restart` / `infra.server.update` (#239), each `.{nodeId}` (#604) | orchestrator | that node's agent |
 | `infra.server.started` / `infra.server.stopped` / `infra.server.crashed` | node-agent | orchestrator **and** billing-bridge (runtime intervals, hosted) |
 | `infra.node.inventory` (#244) | node-agent, once at startup | orchestrator |
 | `infra.server.image-updated` / `infra.server.update-failed` (#239) | node-agent | orchestrator (audit trail) |
@@ -85,8 +85,11 @@ above is for.
 | `monitoring.heartbeat.node.{id}` | node-agent | control-room **and** orchestrator (node registry, and the per-minute node history; the node's GPUs, when it has any, ride on the resources and are kept in memory only) |
 | `monitoring.stats.node.{id}` | node-agent, once a minute (`stats.servers`, non-persistent, 2-minute expiry) | orchestrator (resource history of the node's servers) |
 
-Node Agents each bind their own queue `nexusinfra.node-agent.{nodeId}` to the three `infra.server.*`
-command keys and ignore commands whose payload `nodeId` is not theirs. The Orchestrator binds one
+Node Agents each bind their own queue `nexusinfra.node-commands.{nodeId}` to the `infra.server.*` command keys with
+their node id at the end (#604), and, when their broker user may, `nexusinfra.node-agent.{nodeId}` to the same keys
+without it, for an orchestrator from before that. Reports carry the reporting node's id the same way with
+`REPORT_KEYS=node`; consumers bind `infra.server.started.#`, which matches both forms
+([security.md](security.md#what-an-agent-needs-from-the-broker-583)). The Orchestrator binds one
 queue `nexusinfra.orchestrator` to the node heartbeat topic (to maintain its node registry), the
 node stats topic (resource history) and the
 three `infra.server.*` report keys (to update deployment state). In the hosted edition the Billing
