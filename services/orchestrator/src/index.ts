@@ -31,6 +31,7 @@ import { createProxyRouter, createProxySync, logSyncProblems, PROXY_SYNC_EVERY_M
 import { createNodeRegistry } from './nodeRegistry.js';
 import { createHistoryRecorder } from './historyRecorder.js';
 import { LiveNodes, withLiveNodes } from './liveNodes.js';
+import { believable, commandKeyFor } from './nodeRouting.js';
 import { loadRoleTable } from './platform.js';
 import { createRoleRouter } from './roleRoutes.js';
 import { createLifecycle } from './lifecycle.js';
@@ -102,7 +103,8 @@ const reports = metrics.counter('nexusinfra_lifecycle_reports_total', 'Lifecycle
 const notificationOutcomes = metrics.counter('nexusinfra_notifications_total', 'Notification delivery attempts, by outcome and channel kind (#236).');
 /** publishRabbitEvent, counted: a publish that returns false is an event the broker never took. */
 const countedPublish: typeof publishRabbitEvent = async (routingKey, envelope) => {
-  const ok = await publishRabbitEvent(routingKey, envelope);
+  // A command goes to its own node only, when that node listens for it (#604); counted by kind, not per node.
+  const ok = await publishRabbitEvent(await commandKeyFor(routingKey, envelope, liveNodes), envelope);
   published.inc({ routing_key: routingKey, outcome: ok ? 'ok' : 'failed' });
   return ok;
 };
@@ -543,21 +545,26 @@ async function start() {
         'monitoring.heartbeat.node.#',
         // Each node's per-minute summary of its servers (resource history).
         'monitoring.stats.node.#',
-        'infra.server.started',
-        'infra.server.stopped',
-        'infra.server.crashed',
-        'infra.server.health',
+        // `.#`: with or without the reporting node's id at the end (#604).
+        'infra.server.started.#',
+        'infra.server.stopped.#',
+        'infra.server.crashed.#',
+        'infra.server.health.#',
         // Image updates (#239): what was pulled, or why it could not be.
-        'infra.server.image-updated',
-        'infra.server.update-failed',
+        'infra.server.image-updated.#',
+        'infra.server.update-failed.#',
         // What a node reports when its agent restarts, so our records stop
         // describing a machine that no longer matches (#244).
-        'infra.node.inventory',
+        'infra.node.inventory.#',
         'billing.server.suspend',
         // The Billing Bridge's warning that an account's credit is running low (#379).
         'billing.credit.low',
       ],
-      async (envelope: EventEnvelope) => {
+      async (envelope: EventEnvelope, routingKey: string) => {
+        if (!(await believable(envelope, routingKey, { repo, live: liveNodes }))) {
+          console.warn(`[Orchestrator] Ignored ${envelope.event.type} published as ${routingKey}: it is about another node (#604)`);
+          return;
+        }
         if (envelope.event.type === 'heartbeat.node') {
           history.recordNodeBeat(envelope);
           await registry.handleHeartbeat(envelope);

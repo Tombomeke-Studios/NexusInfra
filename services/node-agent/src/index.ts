@@ -2,7 +2,7 @@ import os from 'os';
 import { createServer } from 'http';
 import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { assertEditionIsRunnable, buildInfo, consumeRabbitQueue, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive, SSE_KEEP_ALIVE } from 'shared';
+import { assertEditionIsRunnable, buildInfo, COMMAND_KEYS, consumeRabbitQueue, isReportKey, nodeKey, type EventEnvelope, isDefaultInternalToken, publishRabbitEvent, PublishOutbox, startNodeHeartbeat, startOutboxFlusher, MetricsRegistry, registerBuildInfo, httpMetrics, metricsHandler, keepAlive, SSE_KEEP_ALIVE } from 'shared';
 import { startServerSampler } from './serverSamples.js';
 import { agentAcceptedTokens, agentTokenProblem, requireInternalToken, upgradeAuthorized } from './internalAuth.js';
 import { DockerodeRuntime } from './runtime.js';
@@ -74,7 +74,14 @@ const reportOutbox = new PublishOutbox(publishRabbitEvent, {
 });
 startOutboxFlusher(reportOutbox);
 
-const agent = createAgent({ nodeId: NODE_ID, runtime, publish: (key, envelope) => reportOutbox.publish(key, envelope) });
+// Reports under this node's own key (#604): `infra.server.started.<NODE_ID>`. Only an orchestrator that knows
+// them (GET /config lists `node-routing`) reads those, so whoever installs the agent turns it on.
+const ownReportKeys = process.env.REPORT_KEYS === 'node';
+const agent = createAgent({
+  nodeId: NODE_ID,
+  runtime,
+  publish: (key, envelope) => reportOutbox.publish(ownReportKeys && isReportKey(key) ? nodeKey(key, NODE_ID) : key, envelope),
+});
 
 // Say what this node is actually running (#244). A crashed agent returns with no
 // memory of what it was doing, so rather than guess it reports what Docker can
@@ -296,18 +303,19 @@ server.listen(PORT, () => {
 // ── Event bus: consume server lifecycle commands ──────────────────────────────
 async function start() {
   try {
-    await consumeRabbitQueue(
-      `nexusinfra.node-agent.${NODE_ID}`,
-      ['infra.server.start', 'infra.server.stop', 'infra.server.kill', 'infra.server.restart', 'infra.server.update'],
-      (envelope) => {
-        commandsHandled.inc({ type: envelope.event.type });
-        return agent.handleCommand(envelope);
-      }
-    );
+    const handle = (envelope: EventEnvelope) => {
+      commandsHandled.inc({ type: envelope.event.type });
+      return agent.handleCommand(envelope);
+    };
+    // Commands for this node, under its own keys (#604).
+    await consumeRabbitQueue(`nexusinfra.node-commands.${NODE_ID}`, COMMAND_KEYS.map((key) => nodeKey(key, NODE_ID)), handle);
+    // And under the old keys, which an orchestrator from before #604 uses and every agent reads. A queue of its
+    // own, so a broker user limited to this node's keys is simply refused it.
+    await consumeRabbitQueue(`nexusinfra.node-agent.${NODE_ID}`, [...COMMAND_KEYS], handle, { optional: true });
     console.log(`[Node Agent ${NODE_ID}] Listening for server commands`);
 
     // 1s liveness pulse; CPU/RAM/disk snapshot every 5s. Control Room monitors it.
-    startNodeHeartbeat(NODE_ID, () => runtime.collectResources(), { agentUrl: AGENT_URL, outbound });
+    startNodeHeartbeat(NODE_ID, () => runtime.collectResources(), { agentUrl: AGENT_URL, outbound, routing: { commands: true, reports: ownReportKeys } });
     // Resource history: one averaged summary of every running server per minute.
     startServerSampler({ nodeId: NODE_ID, sampleServers: () => runtime.sampleServers(), publish: publishRabbitEvent });
     console.log(

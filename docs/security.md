@@ -603,41 +603,51 @@ an external broker. Every user is created on vhost `/`.
 | Action | Resource |
 |---|---|
 | Declares (at every connect); refused, it only looks the two exchanges up (#603) | exchanges `finvault.events` (topic) and `finvault.events.dlx` (fanout), queue `finvault.events.dlq`, bound to the DLX |
-| Declares and consumes | its own queue `nexusinfra.node-agent.N` (durable, dead-letters to `finvault.events.dlx`), bound to `finvault.events` with `infra.server.start`, `infra.server.stop`, `infra.server.kill`, `infra.server.restart`, `infra.server.update` |
-| Publishes to `finvault.events` | `monitoring.heartbeat.node.N`, `monitoring.stats.node.N`, `infra.server.started`, `infra.server.stopped`, `infra.server.crashed`, `infra.server.image-updated`, `infra.server.update-failed`, `infra.server.health`, `infra.node.inventory` |
+| Declares and consumes | its own queue `nexusinfra.node-commands.N` (durable, dead-letters to `finvault.events.dlx`), bound to `finvault.events` with `infra.server.start.N`, `.stop.N`, `.kill.N`, `.restart.N`, `.update.N` (#604) |
+| Tries to consume; refused, it goes on without | `nexusinfra.node-agent.N`, bound with the same keys without the node id: what an orchestrator from before #604 sends, to every agent |
+| Publishes to `finvault.events` | `monitoring.heartbeat.node.N`, `monitoring.stats.node.N`, and `infra.server.started`, `.stopped`, `.crashed`, `.image-updated`, `.update-failed`, `.health`, `infra.node.inventory` — with `REPORT_KEYS=node` each followed by `.N` |
 
-Only the queue name and two routing keys carry the node id. Commands are **not** per node: every agent's queue
-binds the same five keys and the agent drops commands for other nodes by `payload.nodeId` (#604 would change that).
+So with `REPORT_KEYS=node` everything an agent reads or sends has its node id in the queue name or the key.
+
+**How the orchestrator uses it (#604).** An agent says in every heartbeat which of its keys carry the node id. A command
+goes to `infra.server.start.N` when N's agent listens there, and to the old key for an older agent. A report is believed
+only when it comes under the key of the node the server lives on: a report or pulse in another node's name is dropped with
+a warning, and so is one under the old key for a node that reports under its own. `GET /config` lists `node-routing`
+when the orchestrator does this. The Billing Bridge (hosted) reads the reports too and does not know which node a server
+is on, so there the broker's topic permissions are the only check.
 
 **The permissions that work** (`rabbitmqctl set_permissions -p / <user> <configure> <write> <read>`; escape
-every regex character of the node id, e.g. a `.`):
+every regex character of the node id, e.g. a `.`), for an agent with `REPORT_KEYS=node`:
 
 | | Regex | Why |
 |---|---|---|
-| configure | `^nexusinfra\.node-agent\.N$` | declaring its own queue, and nothing shared: whoever may declare an exchange may delete it |
-| write | `^(finvault\.events\|finvault\.events\.dlx\|nexusinfra\.node-agent\.N)$` | publishing to `finvault.events`; binding a queue needs write on the queue; a queue with a dead-letter exchange needs write on `finvault.events.dlx` |
-| read | `^(finvault\.events\|nexusinfra\.node-agent\.N)$` | binding reads the exchange; consuming reads its own queue |
-
-An agent from before #603 needs the shared names (`finvault\.events`, `finvault\.events\.dlx`, `finvault\.events\.dlq`) in
-configure and write, and `finvault\.events\.dlx` in read: refused a declaration, it never connects.
+| configure | `^nexusinfra\.node-commands\.N$` | declaring its own queue, and nothing shared: whoever may declare an exchange may delete it |
+| write | `^(nexusinfra\.node-commands\.N\|finvault\.events\|finvault\.events\.dlx)$` | publishing to `finvault.events`; binding a queue needs write on the queue; a queue with a dead-letter exchange needs write on `finvault.events.dlx` |
+| read | `^(nexusinfra\.node-commands\.N\|finvault\.events)$` | binding reads the exchange; consuming reads its own queue |
 
 (In the table `\|` is a plain `|` in the regex.) Topic permissions narrow the routing keys on `finvault.events`
 (`rabbitmqctl set_topic_permissions -p / <user> finvault.events <write> <read>`):
 
 | | Regex |
 |---|---|
-| write (publish) | `^(monitoring\.heartbeat\.node\.N\|monitoring\.stats\.node\.N\|infra\.server\.(started\|stopped\|crashed\|image-updated\|update-failed\|health)\|infra\.node\.inventory)$` |
-| read (binding keys) | `^infra\.server\.(start\|stop\|kill\|restart\|update)$` |
+| write (publish) | `^(monitoring\.(heartbeat\|stats)\.node\.N\|infra\.server\.(started\|stopped\|crashed\|health\|image-updated\|update-failed)\.N\|infra\.node\.inventory\.N)$` |
+| read (binding keys) | `^infra\.server\.(start\|stop\|kill\|restart\|update)\.N$` |
+
+`scripts/ci-node-broker-user.sh` makes exactly this user, and CI checks on a real broker what it is refused.
+
+An agent image from before #603 needs the shared names (`finvault\.events`, `finvault\.events\.dlx`, `finvault\.events\.dlq`)
+in configure and write, `finvault\.events\.dlx` in read, its queue `nexusinfra.node-agent.N` in all three, and the keys
+without the node id: refused a declaration, it never connects.
 
 What that buys, and what not:
 
 - **Revocable per node.** `rabbitmqctl delete_user` ends that node's access and closes its connections; the others
   keep theirs.
-- **Narrowed per node:** a node can no longer read the orchestrator's, the control room's or another agent's queue,
-  publish billing or payment events, publish heartbeats as another node, or delete the shared exchanges and the
-  dead-letter queue, which would take the whole bus down (#603).
-- **Not narrowed:** it still reads every node's commands (#604), and may publish lifecycle reports about servers on
-  other nodes (the orchestrator matches them by deployment id).
+- **Its own commands only** (#604): another node's start command, with that server's environment, never reaches it.
+- **Its own voice only:** it cannot publish commands, billing or payment events, or a heartbeat or report as another node.
+- **Nothing shared to break** (#603): it cannot delete the shared exchanges or the dead-letter queue.
+- **Not narrowed:** it may write to `finvault.events.dlx`, so it can fill the dead-letter queue. The queue
+  `nexusinfra.node-agent.N` an earlier agent left keeps receiving the old keys; delete it once the node has a user of its own.
 - Verify a new permission set in a lab before rolling it out: an agent that is refused a declaration loses its
   channel and retries every 1–30 s, which shows up as a node that never turns healthy.
 

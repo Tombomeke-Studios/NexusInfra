@@ -28,6 +28,8 @@ interface NodeHeartbeatPayload {
   agentUrl?: string;
   /** `outbound`: the agent dials in over an agent link and has no address (#416). */
   connection?: string;
+  /** Which messages carry the node id in their routing key (#604). */
+  routing?: { commands?: unknown; reports?: unknown };
   resources?: {
     cpuPercent?: number;
     cpuCores?: number;
@@ -76,6 +78,7 @@ export function createNodeRegistry(repo: Repository, live: LiveNodes = new LiveN
       // A beat with resources always says what GPUs there are — none included;
       // one without says nothing, and the last known list stands.
       gpus: r ? checkedGpus(r.gpus) : undefined,
+      routing: { commands: payload.routing?.commands === true, reports: payload.routing?.reports === true },
     };
     const current = live.record(nodeId, beat);
     const at = now();

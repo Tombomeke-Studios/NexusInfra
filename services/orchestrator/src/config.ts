@@ -5,7 +5,9 @@ import { getEdition, getVersion, type Edition } from 'shared';
 // exposes only the edition (community|hosted) so the panel knows whether to
 // render billing UI; keep this endpoint free of anything sensitive.
 
-export const FEATURES = ['agent-link'] as const;
+// `node-routing` (#604): commands and reports may carry the node id in their routing key, so a node's broker
+// user can be limited to its own.
+export const FEATURES = ['agent-link', 'node-routing'] as const;
 
 /** Only with FLEET_RUNNER_URL set (#522): the New node form can install a machine through NexusFleet. */
 export const FLEET_INSTALL_FEATURE = 'fleet-install';

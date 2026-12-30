@@ -82,9 +82,10 @@ async function start() {
       [
         'infra.deployment.created',
         'infra.deployment.updated',
-        'infra.server.started',
-        'infra.server.stopped',
-        'infra.server.crashed',
+        // `.#`: with or without the reporting node's id at the end (#604).
+        'infra.server.started.#',
+        'infra.server.stopped.#',
+        'infra.server.crashed.#',
         'bank.payment.confirmed',
         'bank.payment.failed',
         // What FinVault actually publishes on (#298): its gateway routes every event

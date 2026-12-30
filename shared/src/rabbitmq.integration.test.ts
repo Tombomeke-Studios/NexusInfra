@@ -124,12 +124,16 @@ describe.skipIf(!URL || !NODE_URL)('a broker user with one node\'s permissions (
   let shared: typeof import('./index.js');
   let admin: amqp.Connection;
   let raw: amqp.Connection;
+  // What the node's agent would be: one connection as its own user, and the keys of what it received.
+  let broker: ReturnType<typeof import('./index.js').createBroker>;
+  const got: string[] = [];
 
   beforeAll(async () => {
     shared = await import('./index.js');
     await shared.connectRabbitMQ(1, 0); // the shared exchanges, made by a service that may
     admin = await amqp.connect(URL!);
     raw = await amqp.connect(NODE_URL!);
+    broker = shared.createBroker({ url: NODE_URL, connect: (url) => amqp.connect(url), log: () => undefined, warn: () => undefined });
   });
 
   afterAll(async () => {
@@ -153,14 +157,43 @@ describe.skipIf(!URL || !NODE_URL)('a broker user with one node\'s permissions (
   }
 
   it('connects, consumes its own queue and publishes, without declaring the shared exchanges', async () => {
-    const got: string[] = [];
-    const broker = shared.createBroker({ url: NODE_URL, connect: (url) => amqp.connect(url), log: () => undefined, warn: () => undefined });
-    await broker.consume(queue, [`infra.server.stop.${node}`], async (envelope) => void got.push(envelope.event.type));
+    await broker.consume(queue, [`infra.server.stop.${node}`, `infra.server.kill.${node}`], async (_envelope, key) => void got.push(key));
     expect(broker.state().connected).toBe(true);
 
     await shared.publishRabbitEvent(`infra.server.stop.${node}`, shared.buildEnvelope('it', { type: 'server.stop', payload: { deploymentId: 'd', nodeId: node, containerId: 'c' } }));
     for (let i = 0; i < 100 && got.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
-    expect(got).toEqual(['server.stop']);
+    expect(got).toEqual([`infra.server.stop.${node}`]);
+  });
+
+  it('is refused the queue every node\'s commands used to go to, and stays connected (#604)', async () => {
+    got.length = 0;
+    await broker.consume(`nexusinfra.node-agent.${node}`, ['infra.server.kill'], async (_envelope, key) => void got.push(key), { optional: true });
+    expect(broker.state()).toEqual({ connected: true, reconnects: 0 });
+
+    const kill = shared.buildEnvelope('it', { type: 'server.kill', payload: { deploymentId: 'd', nodeId: node, containerId: 'c' } });
+    for (const key of ['infra.server.kill', 'infra.server.kill.other-node', `infra.server.kill.${node}`]) await shared.publishRabbitEvent(key, kill);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(got).toEqual([`infra.server.kill.${node}`]);
+    expect(broker.state().reconnects).toBe(0);
+  });
+
+  it('cannot listen for another node\'s commands (#604)', async () => {
+    for (const key of ['infra.server.start', 'infra.server.start.other-node', 'infra.server.start.*', '#']) {
+      expect(await attempt((ch) => ch.bindQueue(queue, 'finvault.events', key)), key).toBe(403);
+    }
+  });
+
+  it('cannot publish as another node (#604)', async () => {
+    const publish = (key: string) =>
+      attempt(async (ch) => {
+        const closed = new Promise((_, reject) => ch.on('error', reject));
+        ch.publish('finvault.events', key, Buffer.from('{}'));
+        await Promise.race([closed, new Promise((r) => setTimeout(r, 300))]);
+      });
+    expect(await publish(`monitoring.heartbeat.node.${node}`)).toBe('ok');
+    for (const key of ['monitoring.heartbeat.node.other-node', 'infra.server.stopped', 'infra.server.stopped.other-node', 'infra.server.stop.other-node', 'payment.request']) {
+      expect(await publish(key), key).toBe(403);
+    }
   });
 
   it('cannot delete or redeclare what everyone shares', async () => {

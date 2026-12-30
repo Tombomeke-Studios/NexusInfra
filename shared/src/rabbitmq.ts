@@ -92,10 +92,21 @@ export interface BrokerDeps {
   warn?: (message: string) => void;
 }
 
-interface Consumer {
+/** What a consumer does with a message; the key it was published under says who sent it (#604). */
+export type OnMessage = (envelope: EventEnvelope, routingKey: string) => Promise<void>;
+
+export interface ConsumeOptions {
+  /**
+   * The broker may refuse this queue or its keys (403): then go on without it.
+   * It gets a channel of its own, because a refusal closes the channel.
+   */
+  optional?: boolean;
+}
+
+interface Consumer extends ConsumeOptions {
   queueName: string;
   topics: string[];
-  onMessage: (envelope: EventEnvelope) => Promise<void>;
+  onMessage: OnMessage;
 }
 
 /** The delay before reconnect attempt `attempt` (0-based): 1 s, 2 s, 4 s … capped at 30 s. */
@@ -135,7 +146,7 @@ export function createBroker(deps: BrokerDeps) {
       try {
         const envelope = JSON.parse(msg.content.toString()) as EventEnvelope;
         if (logsTraffic(envelope.event.type)) log(`[RabbitMQ Consume] Processing ${envelope.event.type} from queue ${c.queueName}`);
-        await c.onMessage(envelope);
+        await c.onMessage(envelope, msg.fields?.routingKey ?? '');
         ch.ack(msg);
       } catch (error: any) {
         warn(`[RabbitMQ Consume] Error processing message in queue ${c.queueName}: ${error?.message}`);
@@ -143,6 +154,23 @@ export function createBroker(deps: BrokerDeps) {
         ch.nack(msg, false, false);
       }
     });
+  }
+
+  /** Set up `c` where it belongs: on the shared channel, or an optional one on its own. */
+  async function addConsumer(conn: any, ch: any, c: Consumer): Promise<void> {
+    if (!c.optional) return setUpConsumer(ch, c);
+    const own = await conn.createChannel();
+    own.on?.('error', (err: any) => {
+      if (err?.code !== ACCESS_REFUSED) warn(`[RabbitMQ] Channel error: ${err?.message ?? err}`);
+    });
+    try {
+      await setUpConsumer(own, c);
+    } catch (err: any) {
+      if (err?.code !== ACCESS_REFUSED) throw err;
+      log(`[RabbitMQ Consume] This broker user may not read ${c.queueName}; going on without it.`);
+      return;
+    }
+    own.on?.('close', () => lost(conn, 'channel closed'));
   }
 
   function lost(conn: any, why: string) {
@@ -199,7 +227,7 @@ export function createBroker(deps: BrokerDeps) {
     try {
       const ch = await topologyChannel(conn);
       ready = new Set();
-      for (const c of consumers) await setUpConsumer(ch, c);
+      for (const c of consumers) await addConsumer(conn, ch, c);
 
       // An 'error' with no listener would end the process; a 'close' with none
       // used to leave it running deaf. Either way: reopen.
@@ -289,8 +317,8 @@ export function createBroker(deps: BrokerDeps) {
      * be reached at start the consumer is kept and set up once it can — it used
      * to be dropped for good after the first attempts.
      */
-    async consume(queueName: string, topics: string[], onMessage: (envelope: EventEnvelope) => Promise<void>): Promise<void> {
-      const consumer: Consumer = { queueName, topics, onMessage };
+    async consume(queueName: string, topics: string[], onMessage: OnMessage, options: ConsumeOptions = {}): Promise<void> {
+      const consumer: Consumer = { queueName, topics, onMessage, ...options };
       consumers.push(consumer);
       if (!deps.url) {
         consumers.pop();
@@ -298,13 +326,13 @@ export function createBroker(deps: BrokerDeps) {
         return;
       }
       if (channel) {
-        await setUpConsumer(channel, consumer);
+        await addConsumer(connection, channel, consumer);
       } else {
         try {
           // A fresh open sets up every registered consumer, this one included.
           // One try: from here the backoff keeps trying for as long as it takes.
-          const { channel: ch } = await this.connect(1, 0);
-          if (!ready.has(consumer)) await setUpConsumer(ch, consumer);
+          const { connection: conn, channel: ch } = await this.connect(1, 0);
+          if (!ready.has(consumer)) await addConsumer(conn, ch, consumer);
         } catch (error: any) {
           warn(`[RabbitMQ Consume] Broker not reachable yet (${error?.message}); ${queueName} will be consumed once it is.`);
           scheduleReconnect();
@@ -336,8 +364,8 @@ export function publishRabbitEvent(routingKey: string, envelope: EventEnvelope):
   return broker.publish(routingKey, envelope);
 }
 
-export function consumeRabbitQueue(queueName: string, topics: string[], onMessage: (envelope: EventEnvelope) => Promise<void>): Promise<void> {
-  return broker.consume(queueName, topics, onMessage);
+export function consumeRabbitQueue(queueName: string, topics: string[], onMessage: OnMessage, options?: ConsumeOptions): Promise<void> {
+  return broker.consume(queueName, topics, onMessage, options);
 }
 
 /** The live channel, or null while reconnecting (#448) — for passive checks like the DLQ depth. */
