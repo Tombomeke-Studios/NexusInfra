@@ -158,6 +158,8 @@ model Node {
   // This node's own agent token (#582), sealed with SECRETS_KEY — the orchestrator
   // sends it, so it is kept openable, never as a digest. Null: the shared token.
   agentTokenSealed String?
+  // The CA of this node's agent (#608), a public certificate in PEM. Null: the public CAs.
+  agentCa        String?
   // The built-in reverse proxy: this node's role in it ("off", "entry": takes
   // the cluster's web traffic, "internal": only serves its own servers to the
   // entry nodes), the LAN address other proxies reach it on, and what counts

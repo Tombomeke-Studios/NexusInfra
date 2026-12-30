@@ -433,6 +433,7 @@ _Editing and deleting an account moved to `feature/LS/platform-roles` below._
 - [x] Document the broker facts a per-node RabbitMQ user relies on (#583) — `docs/security.md`
 - [x] Let an agent run with a broker user that cannot configure the shared exchanges (#603)
 - [x] Route server commands to the node they are for, and believe a node's reports only about its own servers (#604)
+- [x] Trust the CA of one node's agent through the API, without a file or a restart (#608) — `orchestrator/src/agentCa.ts`, `PUT`/`DELETE /nodes/:id/agent-ca`
 
 ### Final Work — the MVP for the March showcase
 

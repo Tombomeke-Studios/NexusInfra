@@ -11,14 +11,14 @@ describe('GET /config', () => {
     const app = express().use(createConfigRouter('community'));
     const res = await request(app).get('/config');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ edition: 'community', passwordResetByEmail: false, sftpPort: null, emailVerification: false, features: ['agent-link', 'node-routing'], panelUrl: null, version: expect.any(String) });
+    expect(res.body).toEqual({ edition: 'community', passwordResetByEmail: false, sftpPort: null, emailVerification: false, features: ['agent-link', 'node-routing', 'agent-ca'], panelUrl: null, version: expect.any(String) });
   });
 
   it('reports the hosted edition when configured', async () => {
     const app = express().use(createConfigRouter('hosted'));
     const res = await request(app).get('/config');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ edition: 'hosted', passwordResetByEmail: false, sftpPort: null, emailVerification: false, features: ['agent-link', 'node-routing'], panelUrl: null, version: expect.any(String) });
+    expect(res.body).toEqual({ edition: 'hosted', passwordResetByEmail: false, sftpPort: null, emailVerification: false, features: ['agent-link', 'node-routing', 'agent-ca'], panelUrl: null, version: expect.any(String) });
   });
 
   it('says whether a forgotten password can be reset by email (#344)', async () => {
@@ -44,7 +44,7 @@ describe('GET /config', () => {
   it('lists fleet-install only when NexusFleet’s runner is configured (#522)', async () => {
     expect((await request(express().use(createConfigRouter('community'))).get('/config')).body.features).not.toContain('fleet-install');
     const on = await request(express().use(createConfigRouter('community', { fleetInstall: true }))).get('/config');
-    expect(on.body.features).toEqual(['agent-link', 'node-routing', 'fleet-install']);
+    expect(on.body.features).toEqual(['agent-link', 'node-routing', 'agent-ca', 'fleet-install']);
   });
 
   it('requires no authentication', async () => {

@@ -100,6 +100,7 @@ Contains no sensitive data.
 
 `features` lists what this control plane supports beyond the basics, so a client can ask instead of
 guessing from a version: `node-routing` means commands and reports may carry the node id in their routing key (#604);
+`agent-ca` means a node may carry the CA of its agent (`PUT /nodes/:id/agent-ca`, #608);
 `agent-link` means nodes behind NAT may connect outbound (#416,
 [agent-link.md](agent-link.md)).
 
@@ -1360,6 +1361,20 @@ node forgets the token. `404` for an unknown node; `503` without a usable `SECRE
 
 Forget the node's own token (#582): calls to it carry the shared token again, which its agent accepts only once
 `AGENT_TOKEN` is removed there. `204`; `404` for an unknown node.
+
+### `PUT /nodes/:id/agent-ca`  *(platform administrators · API token scope `write`)*
+
+Trust a CA for this node's agent (#608, [security.md](security.md#a-ca-per-node-608)). Body
+`{ "certificate": "-----BEGIN CERTIFICATE-----…" }`: exactly one CA certificate in PEM, never a key. From this
+answer on, `https://` and `wss://` calls to that node accept only certificates of that CA. `200` with
+`{ "agentCa": "<sha-256>", "previous": "<PEM>" | null }`. `400` when it is not one valid CA certificate; `404`
+for an unknown node.
+
+### `DELETE /nodes/:id/agent-ca`  *(platform administrators · API token scope `write`)*
+
+Forget it: the public CAs count again for this node. `204`; `404` for an unknown node.
+
+`GET /nodes` answers `agentCa` per node to callers with `nodes.network`: the CA's SHA-256 fingerprint, or `null`.
 
 `GET /nodes` (and the node write routes) answer `agentToken: true|false` per node to callers with
 `nodes.network` — whether the node has a token of its own, never the token.
